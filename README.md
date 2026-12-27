@@ -1,6 +1,6 @@
 # accounts-go
 
-Add password signup, optional TOTP and browser sessions to a Go app with PostgreSQL.
+Add password signup, passkeys, optional TOTP and browser sessions to a Go app with PostgreSQL.
 The app supplies its own admission policy and rate limiter. Compatibility
 starts at 1.0.0. See the [concept](CONCEPT.md), [design](docs/design.md)
 and [HTTP contract](api/openapi.yaml).
@@ -26,7 +26,7 @@ go run ./examples/basic &
 ```
 
 Wait for the server to start. The example listens on loopback, admits
-everyone and shares a limit of 20 password attempts per minute. Use only
+everyone and shares a limit of 20 attempts per minute. Use only
 synthetic data. Keep the cookie jar private and remove it after testing.
 
 ```sh
@@ -77,6 +77,10 @@ in your app. A 202 login response requires another step. Only a 200 response
 starts a session. Follow the [HTTP contract](api/openapi.yaml) for request
 bodies and [German setup guide](docs/de/design.md) for German instructions.
 
+The example enables [passkeys](docs/design.md#passkeys) on localhost.
+Use a browser that trusts your HTTPS certificate. Register a passkey while
+signed in. After logout, sign in without entering an email address.
+
 ## Integrate
 
 Import `github.com/ostendorf-cloud/accounts-go`. Follow the
@@ -84,9 +88,10 @@ Import `github.com/ostendorf-cloud/accounts-go`. Follow the
 `accounts.Migrate(ctx, pool)` once per deployment before serving requests.
 It supports out-of-order migrations and tracks them in accounts_go_version.
 Use a trusted public search path. To reverse one migration, stop traffic and
-call `accounts.Rollback(ctx, pool)`. The first rollback moves TOTP tables to accounts_go_totp_rollback.
+call `accounts.Rollback(ctx, pool)`. The first rollback moves passkey tables
+to accounts_go_passkey_rollback. The second moves TOTP tables to accounts_go_totp_rollback.
 Keep traffic stopped until you restore factor enforcement. Never run an old
-password-only binary against enrolled accounts. A second rollback moves the foundation tables
+password-only binary against enrolled accounts. A third rollback moves the foundation tables
 to accounts_go_rollback. Reapply with Migrate to recover them.
 
 Mount the handler directly or use `http.StripPrefix("/auth", handler)`

@@ -90,6 +90,12 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s, err = s.WithPasskeys(accounts.PasskeyConfig{
+		RPID: "localhost", DisplayName: "Example", Origins: []string{"https://localhost:8443"}, CookieName: "__Host-passkey",
+	})
+	if err != nil {
+		return err
+	}
 	h, err := s.Handler("https://localhost:8443", "__Host-session", "__Host-csrf")
 	if err != nil {
 		return err

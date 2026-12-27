@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
 )
 
@@ -47,8 +48,9 @@ type Store interface {
 var (
 	// ErrUnauthorized hides which credential failed.
 	ErrUnauthorized = errors.New("authentication required")
-	// ErrConflict indicates a duplicate email key or an already confirmed TOTP enrollment.
-	ErrConflict = errors.New("email or authenticator already registered")
+	// ErrConflict indicates a duplicate email key or passkey, an already confirmed
+	// TOTP enrollment, or an attempt to remove the last sign-in method.
+	ErrConflict = errors.New("account or sign-in method conflict")
 )
 
 // TOTPStore extends Store. Issue must refuse confirmed factors even when the
@@ -87,3 +89,40 @@ type SealedFactor struct {
 // A non-nil digest requires constant-time matching and spending an unused code.
 // ErrUnauthorized counts as a failed proof. Other errors abort the transaction.
 type FactorVerifier func(SealedFactor, int64, time.Time) (step int64, recovery *[32]byte, err error)
+
+// Ceremony holds private state. Registration also binds the authorizing session.
+type Ceremony struct {
+	Kind, RPID, Origin   string
+	AccountID, SessionID uuid.UUID
+	Data                 []byte `json:"-"`
+	ExpiresAt            time.Time
+}
+
+// PasskeyStore serializes credential changes and grants under the active
+// account lock. Recheck session validity under lock for management. Consume
+// commits independently of validation. Authenticate must verify the locked
+// key and commit its update with either a grant or a key-bound challenge.
+// Return true only for a pending challenge. Never retain the verifier.
+type PasskeyStore interface {
+	Store
+	SaveCeremony(context.Context, [32]byte, Ceremony, time.Time) error
+	ConsumeCeremony(context.Context, [32]byte) (Ceremony, error)
+	// Passkeys returns the session ID and up to limit keys after the raw ID
+	// in ascending byte order. A zero limit requests all registration exclusions.
+	Passkeys(ctx context.Context, c Credential, hash [32]byte, clock Clock, after []byte, limit int32) (uuid.UUID, []Passkey, error)
+	RegisterPasskey(context.Context, Credential, [32]byte, Clock, Ceremony, webauthn.Credential) (Passkey, error)
+	RemovePasskey(context.Context, Credential, [32]byte, Clock, []byte) error
+	PasskeyOwner(context.Context, []byte) (Credential, error)
+	AuthenticatePasskey(context.Context, Credential, Clock, PasskeyAttempt, Session) (bool, error)
+}
+
+// PasskeyAttempt binds verification to the signed count, flags and deadline.
+// A nil ChallengeHash disables pending challenges.
+type PasskeyAttempt struct {
+	ID                    []byte
+	Count                 uint32
+	Verified, BackupState bool
+	ExpiresAt             time.Time
+	ChallengeHash         *[32]byte
+	Verify                func(webauthn.Credential) error
+}

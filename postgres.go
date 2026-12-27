@@ -61,7 +61,7 @@ func (p postgresStore) Find(ctx context.Context, key string) (Credential, error)
 func (p postgresStore) locked(ctx context.Context, c Credential, fn func(*db.Queries) error) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
-		if _, err := q.LockAccount(ctx, db.LockAccountParams{ID: c.ID, PasswordHash: c.PasswordHash}); err != nil {
+		if _, err := q.LockAccount(ctx, db.LockAccountParams{ID: c.ID, Email: c.Email, EmailKey: c.EmailKey, PasswordHash: c.PasswordHash}); err != nil {
 			return lookupError(err)
 		}
 		return fn(q)
@@ -69,6 +69,9 @@ func (p postgresStore) locked(ctx context.Context, c Credential, fn func(*db.Que
 }
 
 func (p postgresStore) Issue(ctx context.Context, c Credential, s Session) error {
+	if c.PasswordHash == nil {
+		return ErrUnauthorized
+	}
 	return p.locked(ctx, c, func(q *db.Queries) error {
 		active, err := q.HasFactor(ctx, c.ID)
 		if err != nil {
@@ -94,6 +97,9 @@ func (p postgresStore) Revoke(ctx context.Context, h [32]byte, now time.Time) er
 }
 
 func (p postgresStore) ReplacePassword(ctx context.Context, c Credential, h [32]byte, hash string, now time.Time) error {
+	if c.PasswordHash == nil {
+		return ErrUnauthorized
+	}
 	return p.locked(ctx, c, func(q *db.Queries) error {
 		if _, err := q.LockSession(ctx, db.LockSessionParams{AccountID: c.ID, TokenHash: h[:], ExpiresAt: now}); err != nil {
 			return lookupError(err)
@@ -211,12 +217,8 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 			if err != nil {
 				return lookupError(err)
 			}
-			if c.PasswordHash == nil {
-				return ErrUnauthorized
-			}
-			digest := sha256.Sum256([]byte(*c.PasswordHash))
-			if subtle.ConstantTimeCompare(digest[:], ch.PasswordDigest) != 1 {
-				return ErrUnauthorized
+			if err = checkBinding(ctx, q, c, ch.PasswordDigest); err != nil {
+				return err
 			}
 		}
 		now := clock.Now().UTC()

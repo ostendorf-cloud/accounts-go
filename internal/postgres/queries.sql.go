@@ -187,6 +187,23 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 	return err
 }
 
+const deleteKey = `-- name: DeleteKey :execrows
+DELETE FROM public.passkey_credentials WHERE credential_id=$1 AND account_id=$2
+`
+
+type DeleteKeyParams struct {
+	CredentialID []byte
+	AccountID    uuid.UUID
+}
+
+func (q *Queries) DeleteKey(ctx context.Context, arg DeleteKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteKey, arg.CredentialID, arg.AccountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const failFactor = `-- name: FailFactor :exec
 UPDATE public.totp_enrollments SET failed_attempts=$2,locked_until=$3,updated_at=$4 WHERE id=$1
 `
@@ -243,17 +260,134 @@ func (q *Queries) HasFactor(ctx context.Context, accountID uuid.UUID) (bool, err
 	return exists, err
 }
 
+const keyBindings = `-- name: KeyBindings :many
+SELECT credential_id,public_key,created_at FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3
+`
+
+type KeyBindingsParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
+	Limit        int32
+}
+
+type KeyBindingsRow struct {
+	CredentialID []byte
+	PublicKey    []byte
+	CreatedAt    time.Time
+}
+
+func (q *Queries) KeyBindings(ctx context.Context, arg KeyBindingsParams) ([]KeyBindingsRow, error) {
+	rows, err := q.db.Query(ctx, keyBindings, arg.AccountID, arg.CredentialID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KeyBindingsRow
+	for rows.Next() {
+		var i KeyBindingsRow
+		if err := rows.Scan(&i.CredentialID, &i.PublicKey, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const keyMaterial = `-- name: KeyMaterial :many
+SELECT credential_id,public_key FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3
+`
+
+type KeyMaterialParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
+	Limit        int32
+}
+
+type KeyMaterialRow struct {
+	CredentialID []byte
+	PublicKey    []byte
+}
+
+func (q *Queries) KeyMaterial(ctx context.Context, arg KeyMaterialParams) ([]KeyMaterialRow, error) {
+	rows, err := q.db.Query(ctx, keyMaterial, arg.AccountID, arg.CredentialID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KeyMaterialRow
+	for rows.Next() {
+		var i KeyMaterialRow
+		if err := rows.Scan(&i.CredentialID, &i.PublicKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const keyMetadata = `-- name: KeyMetadata :many
+SELECT credential_id,created_at FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3
+`
+
+type KeyMetadataParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
+	Limit        int32
+}
+
+type KeyMetadataRow struct {
+	CredentialID []byte
+	CreatedAt    time.Time
+}
+
+func (q *Queries) KeyMetadata(ctx context.Context, arg KeyMetadataParams) ([]KeyMetadataRow, error) {
+	rows, err := q.db.Query(ctx, keyMetadata, arg.AccountID, arg.CredentialID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KeyMetadataRow
+	for rows.Next() {
+		var i KeyMetadataRow
+		if err := rows.Scan(&i.CredentialID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAccount = `-- name: LockAccount :one
-SELECT id FROM public.accounts WHERE id=$1 AND password_hash=$2 AND deleted_at IS NULL FOR UPDATE
+SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
+AND password_hash IS NOT DISTINCT FROM $4::text AND email_key=$2 AND email=$3 FOR UPDATE
 `
 
 type LockAccountParams struct {
 	ID           uuid.UUID
+	EmailKey     string
+	Email        string
 	PasswordHash *string
 }
 
 func (q *Queries) LockAccount(ctx context.Context, arg LockAccountParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockAccount, arg.ID, arg.PasswordHash)
+	row := q.db.QueryRow(ctx, lockAccount,
+		arg.ID,
+		arg.EmailKey,
+		arg.Email,
+		arg.PasswordHash,
+	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -337,6 +471,36 @@ func (q *Queries) LockFactor(ctx context.Context, accountID uuid.UUID) (LockFact
 	return i, err
 }
 
+const lockKey = `-- name: LockKey :one
+SELECT credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at
+FROM public.passkey_credentials WHERE account_id=$1 AND credential_id=$2 FOR UPDATE
+`
+
+type LockKeyParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
+}
+
+func (q *Queries) LockKey(ctx context.Context, arg LockKeyParams) (PasskeyCredential, error) {
+	row := q.db.QueryRow(ctx, lockKey, arg.AccountID, arg.CredentialID)
+	var i PasskeyCredential
+	err := row.Scan(
+		&i.CredentialID,
+		&i.AccountID,
+		&i.PublicKey,
+		&i.SignCount,
+		&i.Transports,
+		&i.Aaguid,
+		&i.BackupEligible,
+		&i.BackupState,
+		&i.UvInitialized,
+		&i.AttestationType,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const lockSession = `-- name: LockSession :one
 SELECT id FROM public.sessions WHERE account_id=$1 AND token_hash=$2
 AND revoked_at IS NULL AND expires_at>$3 FOR UPDATE
@@ -353,6 +517,39 @@ func (q *Queries) LockSession(ctx context.Context, arg LockSessionParams) (uuid.
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const passkeyOwner = `-- name: PasskeyOwner :one
+SELECT a.id,a.email,a.email_key,a.password_hash FROM public.accounts a
+JOIN public.passkey_credentials k ON k.account_id=a.id WHERE k.credential_id=$1 AND a.deleted_at IS NULL
+`
+
+type PasskeyOwnerRow struct {
+	ID           uuid.UUID
+	Email        string
+	EmailKey     string
+	PasswordHash *string
+}
+
+func (q *Queries) PasskeyOwner(ctx context.Context, credentialID []byte) (PasskeyOwnerRow, error) {
+	row := q.db.QueryRow(ctx, passkeyOwner, credentialID)
+	var i PasskeyOwnerRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailKey,
+		&i.PasswordHash,
+	)
+	return i, err
+}
+
+const pruneCeremonies = `-- name: PruneCeremonies :exec
+DELETE FROM public.passkey_ceremonies WHERE expires_at<=$1
+`
+
+func (q *Queries) PruneCeremonies(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneCeremonies, expiresAt)
+	return err
 }
 
 const replace = `-- name: Replace :exec
@@ -430,6 +627,38 @@ func (q *Queries) RevokeOthers(ctx context.Context, arg RevokeOthersParams) erro
 	return err
 }
 
+const saveCeremony = `-- name: SaveCeremony :exec
+INSERT INTO public.passkey_ceremonies(browser_hash,kind,rp_id,origin,account_id,session_id,session_data,created_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+`
+
+type SaveCeremonyParams struct {
+	BrowserHash []byte
+	Kind        string
+	RpID        string
+	Origin      string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+	SessionData []byte
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+func (q *Queries) SaveCeremony(ctx context.Context, arg SaveCeremonyParams) error {
+	_, err := q.db.Exec(ctx, saveCeremony,
+		arg.BrowserHash,
+		arg.Kind,
+		arg.RpID,
+		arg.Origin,
+		arg.AccountID,
+		arg.SessionID,
+		arg.SessionData,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const saveCodes = `-- name: SaveCodes :exec
 INSERT INTO public.totp_recovery_codes(id,enrollment_id,code_hash,created_at,updated_at)
 SELECT unnest($3::uuid[]),$1,unnest($4::bytea[]),$2,$2
@@ -450,6 +679,45 @@ func (q *Queries) SaveCodes(ctx context.Context, arg SaveCodesParams) error {
 		arg.Hashes,
 	)
 	return err
+}
+
+const saveKey = `-- name: SaveKey :execrows
+INSERT INTO public.passkey_credentials(credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11) ON CONFLICT DO NOTHING
+`
+
+type SaveKeyParams struct {
+	CredentialID    []byte
+	AccountID       uuid.UUID
+	PublicKey       []byte
+	SignCount       int64
+	Transports      []string
+	Aaguid          []byte
+	BackupEligible  bool
+	BackupState     bool
+	UvInitialized   bool
+	AttestationType string
+	CreatedAt       time.Time
+}
+
+func (q *Queries) SaveKey(ctx context.Context, arg SaveKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveKey,
+		arg.CredentialID,
+		arg.AccountID,
+		arg.PublicKey,
+		arg.SignCount,
+		arg.Transports,
+		arg.Aaguid,
+		arg.BackupEligible,
+		arg.BackupState,
+		arg.UvInitialized,
+		arg.AttestationType,
+		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const spendCode = `-- name: SpendCode :exec
@@ -492,6 +760,36 @@ func (q *Queries) StartChallenge(ctx context.Context, arg StartChallengeParams) 
 	return err
 }
 
+const takeCeremony = `-- name: TakeCeremony :one
+DELETE FROM public.passkey_ceremonies WHERE browser_hash=$1
+RETURNING kind,rp_id,origin,account_id,session_id,session_data,expires_at
+`
+
+type TakeCeremonyRow struct {
+	Kind        string
+	RpID        string
+	Origin      string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+	SessionData []byte
+	ExpiresAt   time.Time
+}
+
+func (q *Queries) TakeCeremony(ctx context.Context, browserHash []byte) (TakeCeremonyRow, error) {
+	row := q.db.QueryRow(ctx, takeCeremony, browserHash)
+	var i TakeCeremonyRow
+	err := row.Scan(
+		&i.Kind,
+		&i.RpID,
+		&i.Origin,
+		&i.AccountID,
+		&i.SessionID,
+		&i.SessionData,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const unusedCodes = `-- name: UnusedCodes :many
 SELECT id,code_hash FROM public.totp_recovery_codes WHERE enrollment_id=$1 AND used_at IS NULL ORDER BY id LIMIT 10 FOR UPDATE
 `
@@ -519,4 +817,27 @@ func (q *Queries) UnusedCodes(ctx context.Context, enrollmentID uuid.UUID) ([]Un
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateKey = `-- name: UpdateKey :exec
+UPDATE public.passkey_credentials SET sign_count=$2,backup_state=$3,updated_at=$4 WHERE credential_id=$1 AND account_id=$5
+`
+
+type UpdateKeyParams struct {
+	CredentialID []byte
+	SignCount    int64
+	BackupState  bool
+	UpdatedAt    time.Time
+	AccountID    uuid.UUID
+}
+
+func (q *Queries) UpdateKey(ctx context.Context, arg UpdateKeyParams) error {
+	_, err := q.db.Exec(ctx, updateKey,
+		arg.CredentialID,
+		arg.SignCount,
+		arg.BackupState,
+		arg.UpdatedAt,
+		arg.AccountID,
+	)
+	return err
 }

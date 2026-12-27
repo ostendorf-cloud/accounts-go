@@ -12,9 +12,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$6);
 SELECT id,email,email_key,password_hash FROM public.accounts
 WHERE email_key=$1 AND deleted_at IS NULL;
 
--- name: LockAccount :one
-SELECT id FROM public.accounts WHERE id=$1 AND password_hash=$2 AND deleted_at IS NULL FOR UPDATE;
-
 -- name: Active :one
 SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash FROM public.sessions s
 JOIN public.accounts a ON a.id=s.account_id
@@ -88,3 +85,48 @@ WHERE enrollment_id=$1 AND challenge_hash=$2 AND consumed_at IS NULL FOR UPDATE;
 
 -- name: ConsumeChallenge :exec
 UPDATE public.totp_challenges SET consumed_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time) WHERE id=$1;
+
+-- name: LockAccount :one
+SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
+AND password_hash IS NOT DISTINCT FROM sqlc.narg(password_hash)::text AND email_key=$2 AND email=$3 FOR UPDATE;
+
+-- name: SaveCeremony :exec
+INSERT INTO public.passkey_ceremonies(browser_hash,kind,rp_id,origin,account_id,session_id,session_data,created_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9);
+
+-- name: PruneCeremonies :exec
+DELETE FROM public.passkey_ceremonies WHERE expires_at<=$1;
+
+-- name: TakeCeremony :one
+DELETE FROM public.passkey_ceremonies WHERE browser_hash=$1
+RETURNING kind,rp_id,origin,account_id,session_id,session_data,expires_at;
+
+-- name: PasskeyOwner :one
+SELECT a.id,a.email,a.email_key,a.password_hash FROM public.accounts a
+JOIN public.passkey_credentials k ON k.account_id=a.id WHERE k.credential_id=$1 AND a.deleted_at IS NULL;
+
+-- name: KeyMetadata :many
+SELECT credential_id,created_at FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3;
+
+-- name: KeyMaterial :many
+SELECT credential_id,public_key FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3;
+
+-- name: KeyBindings :many
+SELECT credential_id,public_key,created_at FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3;
+
+-- name: SaveKey :execrows
+INSERT INTO public.passkey_credentials(credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11) ON CONFLICT DO NOTHING;
+
+-- name: UpdateKey :exec
+UPDATE public.passkey_credentials SET sign_count=$2,backup_state=$3,updated_at=$4 WHERE credential_id=$1 AND account_id=$5;
+
+-- name: DeleteKey :execrows
+DELETE FROM public.passkey_credentials WHERE credential_id=$1 AND account_id=$2;
+
+-- name: LockKey :one
+SELECT credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at
+FROM public.passkey_credentials WHERE account_id=$1 AND credential_id=$2 FOR UPDATE;
