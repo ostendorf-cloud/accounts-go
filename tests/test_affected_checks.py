@@ -61,6 +61,24 @@ class Affected(unittest.TestCase):
 
 
 class CheckJobs(unittest.TestCase):
+    def test_scanner_inputs_and_checkers(self):
+        checks = affected_checks.load_map(ROOT)
+        for check, paths in {
+            "spelling": ["accounts.go", "internal/query.sql", "scripts/check_spelling.py"],
+            "wording": [
+                "README.md",
+                "docs/page.mdx",
+                "locales/en.json",
+                "app/lang/en.yml",
+                "app/i18n/en.yaml",
+                "scripts/check_wording.py",
+            ],
+            "renovate-config": ["renovate.json", "scripts/check_renovate_config.py"],
+        }.items():
+            for path in paths:
+                with self.subTest(path=path):
+                    self.assertIn(check, affected_checks.affected(checks, [path]))
+
     def test_every_job_has_a_key_in_the_map(self):
         workflow = ROOT / ".github" / "workflows" / "check.yaml"
         jobs = workflow.read_text(encoding="utf-8").partition("\njobs:\n")[2]

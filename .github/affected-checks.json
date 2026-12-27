@@ -33,7 +33,8 @@
     "**"
   ],
   "renovate-config": [
-    "renovate.json"
+    "renovate.json",
+    "scripts/check_renovate_config.py"
   ],
   "scripts-lint": [
     "**/*.py",
@@ -43,14 +44,21 @@
     "**/*.py"
   ],
   "spelling": [
-    "**/*.md",
-    "**/*.yaml",
-    "**/*.json"
+    "**"
   ],
   "wording": [
     "**/*.md",
-    "**/*.yaml",
-    "**/*.json"
+    "**/*.mdx",
+    "**/i18n/**/*.json",
+    "**/i18n/**/*.yaml",
+    "**/i18n/**/*.yml",
+    "**/lang/**/*.json",
+    "**/lang/**/*.yaml",
+    "**/lang/**/*.yml",
+    "**/locales/**/*.json",
+    "**/locales/**/*.yaml",
+    "**/locales/**/*.yml",
+    "scripts/check_wording.py"
   ],
   "build": [
     "**/*.go",
