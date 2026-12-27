@@ -64,16 +64,21 @@ type Account struct {
 	Id openapi_types.UUID `json:"id"`
 }
 
-// Credentials Password login or registration input.
+// Credentials Password login input.
 type Credentials struct {
-	// Email Example: reader@example.org
-	Email string `json:"email"`
-
-	// Password New passwords require 10 to 200 characters.
+	// Email At most 254 UTF-8 bytes before trimming whitespace.
 	//
-	// Example: synthetic example
+	// Example: reader@example.org
+	Email Email `json:"email"`
+
+	// Password Example: synthetic example
 	Password string `json:"password"`
 }
+
+// Email At most 254 UTF-8 bytes before trimming whitespace.
+//
+// Example: reader@example.org
+type Email = string
 
 // Problem Clients branch on code. Detail is for display.
 type Problem struct {
@@ -89,6 +94,17 @@ type Problem struct {
 
 // ProblemCode Example: unauthorized
 type ProblemCode string
+
+// Registration Password signup input.
+type Registration struct {
+	// Email At most 254 UTF-8 bytes before trimming whitespace.
+	//
+	// Example: reader@example.org
+	Email Email `json:"email"`
+
+	// Password Example: synthetic example
+	Password string `json:"password"`
+}
 
 // Replacement Proof of the current password and its replacement.
 type Replacement struct {
@@ -130,7 +146,7 @@ type LogoutParams struct {
 }
 
 // SignupJSONRequestBody defines body for Signup for application/json ContentType.
-type SignupJSONRequestBody = Credentials
+type SignupJSONRequestBody = Registration
 
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = Replacement

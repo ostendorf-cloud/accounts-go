@@ -31,7 +31,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Credentials'
+              $ref: '#/components/schemas/Registration'
       responses:
         '201':
           description: Account created with its first session.
@@ -236,19 +236,34 @@ components:
         email:
           type: string
           example: reader@example.org
-    Credentials:
-      description: Password login or registration input.
+    Email:
+      type: string
+      description: At most 254 UTF-8 bytes before trimming whitespace.
+      maxLength: 254
+      example: reader@example.org
+    Registration:
+      description: Password signup input.
       type: object
       additionalProperties: false
       required: [email, password]
       properties:
         email:
-          type: string
-          maxLength: 254
-          example: reader@example.org
+          $ref: '#/components/schemas/Email'
         password:
           type: string
-          description: New passwords require 10 to 200 characters.
+          minLength: 10
+          maxLength: 200
+          example: synthetic example
+    Credentials:
+      description: Password login input.
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          $ref: '#/components/schemas/Email'
+        password:
+          type: string
           minLength: 1
           maxLength: 200
           example: synthetic example

@@ -113,6 +113,18 @@ func TestHTTP(t *testing.T) {
 	allow = false
 	request("POST", login, `{"email":"user\u0000@example.org","password":"example password"}`, 400, "invalid")
 	request("POST", signup, body, 429, "limited")
+	for _, path := range []string{signup, login} {
+		email := strings.Repeat("é", 121) + "@example.org"
+		request("POST", path, strings.Replace(body, "user@example.org", email, 1), 429, "limited")
+		request("POST", path, strings.Replace(body, "user@example.org", "a"+email, 1), 400, "invalid")
+	}
+	withPassword := func(value string) string {
+		return strings.Replace(body, "example password", value, 1)
+	}
+	request("POST", signup, withPassword("123456789"), 400, "invalid")
+	request("POST", signup, withPassword("1234567890"), 429, "limited")
+	request("POST", login, withPassword(""), 400, "invalid")
+	request("POST", login, withPassword("a"), 429, "limited")
 	allow = true
 	admit = false
 	request("POST", signup, body, 403, "forbidden")
