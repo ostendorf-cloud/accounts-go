@@ -855,6 +855,17 @@ func (q *Queries) LockAccount(ctx context.Context, arg LockAccountParams) (uuid.
 	return id, err
 }
 
+const lockActiveOwner = `-- name: LockActiveOwner :one
+SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE
+`
+
+func (q *Queries) LockActiveOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockActiveOwner, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const lockAuthorizer = `-- name: LockAuthorizer :one
 SELECT id,expires_at FROM public.sessions WHERE account_id=$1 AND token_hash=$2 AND revoked_at IS NULL FOR UPDATE
 `

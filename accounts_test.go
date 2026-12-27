@@ -104,7 +104,9 @@ func TestStaleLogin(t *testing.T) {
 			if change == "password" {
 				err = s.ChangePassword(ctx, g.Token, g.CSRF, value, "updated phrase")
 			} else {
-				_, err = pool.Exec(ctx, "UPDATE accounts SET deleted_at=now()")
+				owner, e := New(config(d.Store))
+				must(t, e)
+				err = deleting(t, owner).DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: value})
 			}
 			close(d.resume)
 			must(t, err)

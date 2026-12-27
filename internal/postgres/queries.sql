@@ -301,3 +301,6 @@ DELETE FROM public.api_keys WHERE account_id=$1;
 
 -- name: EraseSessions :exec
 DELETE FROM public.sessions WHERE account_id=$1;
+
+-- name: LockActiveOwner :one
+SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE;

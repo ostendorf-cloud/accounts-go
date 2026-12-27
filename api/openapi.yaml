@@ -20,6 +20,175 @@ tags:
   - name: Accounts
     description: Password accounts and browser sessions.
 paths:
+  /v1/accounts/current/deletion:
+    post:
+      tags: [Accounts]
+      operationId: DeleteAccount
+      summary: Request account deletion
+      description: Supply the current password or a deletion challenge and any required second factor.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Supply the current password or a deletion challenge and any required second factor.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeletionProof'
+      responses:
+        '202':
+          description: Account disabled and cleanup pending.
+          headers:
+            Set-Cookie:
+              description: Clear session and CSRF cookies.
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/Error'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/deletion/passkeys/begin:
+    post:
+      tags: [Accounts]
+      operationId: BeginDeletionPasskey
+      summary: Start a passkey assertion for deletion
+      description: Pass publicKey to navigator.credentials.get.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '200':
+          description: Start a passkey assertion for deletion.
+          headers:
+            Set-Cookie:
+              description: Five-minute Secure HttpOnly SameSite=Strict path / ceremony cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestOptions'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/deletion/passkeys/finish:
+    post:
+      tags: [Accounts]
+      operationId: FinishDeletionPasskey
+      summary: Verify a passkey for deletion
+      description: Send the browser assertion JSON. Enrolled accounts need verified enrollment and current verification to skip the second factor.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+          Ceremony: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: PublicKeyCredential.toJSON() up to 65536 bytes.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assertion'
+      responses:
+        '202':
+          description: Submit the challenge to DeleteAccount before expiry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Challenge'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/deletion/oidc/start:
+    post:
+      tags: [Accounts]
+      operationId: StartDeletionOIDC
+      summary: Reauthenticate for deletion
+      description: Choose a linked provider. The callback returns a challenge for DeleteAccount. Navigate to the returned authorization URL.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: Trusted provider ID.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderChoice'
+      responses:
+        '200':
+          description: Authorization URL and a five-minute browser proof.
+          headers:
+            Set-Cookie:
+              description: Secure HttpOnly path / host cookie, SameSite=Lax or None for Apple.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /v1/accounts/current/api-keys:
     get:
       tags: [Accounts]
@@ -970,7 +1139,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Account'
         '202':
-          description: Complete within five minutes. Only the browser proof is cleared.
+          description: Use CompleteLogin for login or DeleteAccount for deletion before expiry. Only the browser proof is cleared.
           content:
             application/json:
               schema:
@@ -1028,7 +1197,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Account'
         '202':
-          description: Complete within five minutes. Only the browser proof is cleared.
+          description: Use CompleteLogin for login or DeleteAccount for deletion before expiry. Only the browser proof is cleared.
           content:
             application/json:
               schema:
@@ -1353,7 +1522,7 @@ components:
             attestationObject:
               type: string
     ChallengeValue:
-      description: Opaque login proof bound to the first credential and enrollment.
+      description: Opaque proof bound to the first credential and operation.
       type: string
       pattern: '^[A-Za-z0-9_-]{43}$'
       example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
@@ -1395,7 +1564,7 @@ components:
             type: string
             example: abcde-23456-789ab-cdefg
     Challenge:
-      description: First factor accepted. A second factor is required.
+      description: First factor accepted. Complete sign-in or submit the deletion proof for the initiating session.
       type: object
       additionalProperties: false
       required: [challenge, expires_at]
@@ -1430,6 +1599,30 @@ components:
       properties:
         challenge:
           $ref: '#/components/schemas/ChallengeValue'
+        totp_code:
+          $ref: '#/components/schemas/AuthenticatorCode'
+        recovery_code:
+          type: string
+          description: Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+          minLength: 10
+          maxLength: 64
+          example: abcde-23456
+    DeletionProof:
+      description: Use one first factor and at most one code.
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 2
+      example:
+        current_password: synthetic example
+      properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: synthetic example
         totp_code:
           $ref: '#/components/schemas/AuthenticatorCode'
         recovery_code:

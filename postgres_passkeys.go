@@ -27,8 +27,25 @@ func (p postgresStore) SaveCeremony(ctx context.Context, h [32]byte, c Ceremony,
 	if err := q.PruneCeremonies(ctx, now); err != nil {
 		return err
 	}
-	register := c.Kind == "register"
-	return q.SaveCeremony(ctx, db.SaveCeremonyParams{BrowserHash: h[:], Kind: c.Kind, RpID: c.RPID, Origin: c.Origin, AccountID: pgtype.UUID{Bytes: c.AccountID, Valid: register}, SessionID: pgtype.UUID{Bytes: c.SessionID, Valid: register}, SessionData: c.Data, CreatedAt: now, ExpiresAt: c.ExpiresAt})
+	bound := c.Kind != "login"
+	params := db.SaveCeremonyParams{BrowserHash: h[:], Kind: c.Kind, RpID: c.RPID, Origin: c.Origin, AccountID: pgtype.UUID{Bytes: c.AccountID, Valid: bound}, SessionID: pgtype.UUID{Bytes: c.SessionID, Valid: bound}, SessionData: c.Data, CreatedAt: now, ExpiresAt: c.ExpiresAt}
+	if !bound {
+		return q.SaveCeremony(ctx, params)
+	}
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		if _, err := q.LockActiveOwner(ctx, c.AccountID); err != nil {
+			return lookupError(err)
+		}
+		expiry, err := q.LockLinkSession(ctx, db.LockLinkSessionParams{AccountID: c.AccountID, ID: c.SessionID})
+		if err != nil {
+			return lookupError(err)
+		}
+		if !now.Before(expiry) {
+			return ErrUnauthorized
+		}
+		return q.SaveCeremony(ctx, params)
+	})
 }
 
 func (p postgresStore) ConsumeCeremony(ctx context.Context, h [32]byte) (Ceremony, error) {
@@ -214,23 +231,11 @@ func storedKey(k db.PasskeyCredential) webauthn.Credential {
 func (p postgresStore) AuthenticatePasskey(ctx context.Context, c Credential, clock Clock, a PasskeyAttempt, g Session) (bool, error) {
 	pending := false
 	err := p.locked(ctx, c, func(q *db.Queries) error {
-		k, err := q.LockKey(ctx, db.LockKeyParams{AccountID: c.ID, CredentialID: a.ID})
+		k, err := verifyPasskey(ctx, q, c, clock, a, g.ExpiresAt)
 		if err != nil {
-			return lookupError(err)
-		}
-		if k.SignCount != 0 && int64(a.Count) <= k.SignCount {
-			return ErrUnauthorized
-		}
-		if err = a.Verify(storedKey(k)); err != nil {
 			return err
 		}
 		now := clock.Now().UTC()
-		if !now.Before(a.ExpiresAt) || !now.Before(g.ExpiresAt) {
-			return ErrUnauthorized
-		}
-		if err = q.UpdateKey(ctx, db.UpdateKeyParams{AccountID: c.ID, CredentialID: k.CredentialID, SignCount: int64(a.Count), BackupState: a.BackupState, UpdatedAt: now}); err != nil {
-			return err
-		}
 		if !a.Verified || !k.UvInitialized {
 			e, err := q.LockFactor(ctx, c.ID)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -253,4 +258,25 @@ func (p postgresStore) AuthenticatePasskey(ctx context.Context, c Credential, cl
 		return insert(ctx, q, c.ID, g)
 	})
 	return pending, err
+}
+
+func verifyPasskey(ctx context.Context, q *db.Queries, c Credential, clock Clock, a PasskeyAttempt, expiry time.Time) (db.PasskeyCredential, error) {
+	k, err := q.LockKey(ctx, db.LockKeyParams{AccountID: c.ID, CredentialID: a.ID})
+	if err != nil {
+		return k, lookupError(err)
+	}
+	if k.SignCount != 0 && int64(a.Count) <= k.SignCount {
+		return k, ErrUnauthorized
+	}
+	if err = a.Verify(storedKey(k)); err != nil {
+		return k, err
+	}
+	now := clock.Now().UTC()
+	if !now.Before(a.ExpiresAt) || !now.Before(expiry) {
+		return k, ErrUnauthorized
+	}
+	if err = q.UpdateKey(ctx, db.UpdateKeyParams{AccountID: c.ID, CredentialID: k.CredentialID, SignCount: int64(a.Count), BackupState: a.BackupState, UpdatedAt: now}); err != nil {
+		return k, err
+	}
+	return k, nil
 }

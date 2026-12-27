@@ -90,7 +90,7 @@ type SealedFactor struct {
 // ErrUnauthorized counts as a failed proof. Other errors abort the transaction.
 type FactorVerifier func(SealedFactor, int64, time.Time) (step int64, recovery *[32]byte, err error)
 
-// Ceremony holds private state. Registration also binds the authorizing session.
+// Ceremony holds private state. Registration and deletion bind a live session.
 type Ceremony struct {
 	Kind, RPID, Origin   string
 	AccountID, SessionID uuid.UUID
@@ -130,8 +130,9 @@ type PasskeyAttempt struct {
 // Identity is the exact OIDC ownership key.
 type Identity struct{ Issuer, Subject string }
 
-// OIDCAttempt binds one browser to a provider and, for links, a live session.
-// SaveAttempt sets SessionID under lock for links. Only Apple omits Verifier.
+// OIDCAttempt binds one browser to a provider. Links and deletion also bind a live session.
+// SaveAttempt sets SessionID under lock for both. TakeAttempt must preserve the
+// deletion kind and both timestamps. Only Apple omits Verifier.
 type OIDCAttempt struct {
 	State, Browser, Nonce, Config                         [32]byte
 	Provider, Issuer, ClientID, RedirectURI, Kind, Method string
@@ -201,4 +202,22 @@ type APIKeyStore interface {
 	RemoveAPIKey(context.Context, Credential, [32]byte, Clock, uuid.UUID) error
 	APIKeyCandidate(context.Context, [32]byte) (Account, APIKey, error)
 	UseAPIKey(context.Context, Account, APIKey, [32]byte, time.Time) error
+}
+
+// DeletionStore binds verified first factors to the initiating live session.
+// Lock the active credential before the session. Recheck ownership, expiry
+// and any required factor under lock. Never retain a verifier. A nil challenge
+// in AcceptDeletion means the service verified the supplied password snapshot.
+type DeletionStore interface {
+	VerifyDeletionPasskey(context.Context, Credential, [32]byte, Clock, uuid.UUID, PasskeyAttempt) error
+	VerifyDeletionIdentity(context.Context, Credential, Clock, OIDCAttempt, Identity, [32]byte) error
+	// AcceptDeletion atomically spends proofs, disables access, invalidates flows,
+	// revokes all sessions and keys and records one pending request.
+	AcceptDeletion(context.Context, Credential, [32]byte, Clock, *[32]byte, FactorVerifier) error
+	// PendingDeletions returns at most limit rows ordered by request time then
+	// UUID, strictly after the cursor. A nil cursor starts the first page.
+	PendingDeletions(context.Context, *DeletionRequest, int32) ([]DeletionRequest, error)
+	// CompleteDeletion atomically erases a disabled account and completes the
+	// locked request. A completed request succeeds without touching accounts.
+	CompleteDeletion(context.Context, uuid.UUID, time.Time) error
 }

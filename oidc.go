@@ -213,15 +213,23 @@ func (OIDCStart) String() string   { return "[OIDC start]" }
 
 // StartOIDC starts a login without choosing an account.
 func (s *Service) StartOIDC(ctx context.Context, id string) (OIDCStart, error) {
-	return s.startOIDC(ctx, id, "", nil)
+	return s.startOIDC(ctx, id, "", nil, "login")
 }
 
 // StartOIDCLink binds the attempt to the current session.
 func (s *Service) StartOIDCLink(ctx context.Context, id, token, csrf string) (OIDCStart, error) {
-	return s.startOIDC(ctx, id, token, &csrf)
+	return s.startOIDC(ctx, id, token, &csrf, "link")
 }
 
-func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string) (OIDCStart, error) {
+// StartDeletionOIDC requests fresh authentication from a linked provider.
+func (s *Service) StartDeletionOIDC(ctx context.Context, id, token, csrf string) (OIDCStart, error) {
+	if s.deletion == nil {
+		return OIDCStart{}, ErrForbidden
+	}
+	return s.startOIDC(ctx, id, token, &csrf, "deletion")
+}
+
+func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string, kind string) (OIDCStart, error) {
 	if s.oidc == nil || s.oidc.providers[id] == nil {
 		return OIDCStart{}, ErrInvalid
 	}
@@ -233,7 +241,7 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string)
 	if !p.usable(now) {
 		return OIDCStart{}, ErrUnauthorized
 	}
-	a := OIDCAttempt{Kind: "login", Provider: id, Issuer: p.Issuer, ClientID: p.ClientID, RedirectURI: p.RedirectURI, Config: p.binding, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)}
+	a := OIDCAttempt{Kind: kind, Provider: id, Issuer: p.Issuer, ClientID: p.ClientID, RedirectURI: p.RedirectURI, Config: p.binding, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)}
 	var c Credential
 	var h [32]byte
 	if csrf != nil {
@@ -242,7 +250,7 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string)
 		if err != nil {
 			return OIDCStart{}, err
 		}
-		a.Kind = "link"
+
 		a.AccountID = c.ID
 	}
 	state, nonce, browser := session.New(), session.New(), session.New()
@@ -250,6 +258,9 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string)
 	a.Nonce, _ = session.Digest(nonce)
 	a.Browser, _ = session.Digest(browser)
 	opts := []oauth2.AuthCodeOption{oidc.Nonce(nonce)}
+	if kind == "deletion" {
+		opts = append(opts, oauth2.SetAuthURLParam("max_age", "0"), oauth2.SetAuthURLParam("prompt", "login"))
+	}
 	if p.Issuer == appleIssuer {
 		a.Method = "apple"
 		opts = append(opts, oauth2.SetAuthURLParam("response_mode", "form_post"))
@@ -266,6 +277,7 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string)
 }
 
 // CompleteOIDC consumes a callback, including refusals (empty code).
+// Deletion returns a *DeletionChallenge error for the original session.
 // A successful link returns an empty grant. Login can return ChallengeRequired.
 func (s *Service) CompleteOIDC(ctx context.Context, id, browser, state, code string) (Grant, error) {
 	b, ok := session.Digest(browser)
@@ -288,13 +300,24 @@ func (s *Service) CompleteOIDC(ctx context.Context, id, browser, state, code str
 	if err != nil {
 		return Grant{}, ErrUnauthorized
 	}
-	if a.Kind == "link" {
+	if a.Kind == "link" || a.Kind == "deletion" {
 		c, err := s.oidc.LinkTarget(ctx, a.AccountID)
 		if err != nil {
 			return Grant{}, err
 		}
 		if !s.cfg.Admit(ctx, c.Account) {
 			return Grant{}, ErrForbidden
+		}
+		if a.Kind == "deletion" {
+			if s.deletion == nil {
+				return Grant{}, ErrForbidden
+			}
+			challenge := session.New()
+			digest, _ := session.Digest(challenge)
+			if err = s.deletion.VerifyDeletionIdentity(ctx, c, s.cfg.Clock, a, i, digest); err != nil {
+				return Grant{}, err
+			}
+			return Grant{}, &DeletionChallenge{challenge, a.ExpiresAt}
 		}
 		return Grant{}, s.oidc.LinkIdentity(ctx, c, a.SessionID, i, s.cfg.Clock)
 	}
@@ -331,6 +354,15 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 	}
 	if token.Claims(&claims) != nil || p.tenant != "" && claims.Tenant != p.tenant {
 		return Identity{}, "", ErrUnauthorized
+	}
+	if a.Kind == "deletion" {
+		var auth struct {
+			Time int64 `json:"auth_time"`
+		}
+		now := clock.Now()
+		if a.CreatedAt.IsZero() || !now.Before(a.ExpiresAt) || token.Claims(&auth) != nil || auth.Time <= 0 || time.Unix(auth.Time, 0).Before(a.CreatedAt) || auth.Time > now.Unix() {
+			return Identity{}, "", ErrUnauthorized
+		}
 	}
 	var party string
 	if (claims.Party != nil || len(token.Audience) > 1) && (json.Unmarshal(claims.Party, &party) != nil || party != p.ClientID) {

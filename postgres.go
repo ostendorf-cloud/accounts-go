@@ -59,7 +59,8 @@ func (p postgresStore) Find(ctx context.Context, key string) (Credential, error)
 }
 
 func (p postgresStore) locked(ctx context.Context, c Credential, fn func(*db.Queries) error) error {
-	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+	// Read dependent rows with a fresh snapshot after waiting for the owner.
+	return pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		if _, err := q.LockAccount(ctx, db.LockAccountParams{ID: c.ID, Email: c.Email, EmailKey: c.EmailKey, PasswordHash: c.PasswordHash}); err != nil {
 			return lookupError(err)
@@ -182,9 +183,12 @@ func (p postgresStore) BeginEnrollment(ctx context.Context, c Credential, h [32]
 }
 
 type factorAttempt struct {
-	session *Session
-	hashes  [][32]byte
-	verify  FactorVerifier
+	deletion  bool
+	deadline  time.Time
+	challenge *[32]byte
+	session   *Session
+	hashes    [][32]byte
+	verify    FactorVerifier
 }
 
 func (p postgresStore) ConfirmEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, hashes [][32]byte) error {
@@ -215,6 +219,23 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 				return lookupError(err)
 			}
 		}
+		if a.deletion {
+			proof, err := checkDeletionProof(ctx, q, c, s, a.challenge)
+			if err != nil {
+				return err
+			}
+			a.deadline = proof.ExpiresAt
+			if proof.Verified {
+				now := clock.Now().UTC()
+				if !now.Before(s.ExpiresAt) || a.challenge != nil && !now.Before(a.deadline) {
+					return ErrUnauthorized
+				}
+				return disableAccount(ctx, q, c.ID, now)
+			}
+			if a.verify == nil {
+				return ErrUnauthorized
+			}
+		}
 		e, err := q.LockFactor(ctx, c.ID)
 		if err != nil {
 			return lookupError(err)
@@ -229,6 +250,9 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 			}
 		}
 		now := clock.Now().UTC()
+		if a.challenge != nil && !now.Before(a.deadline) {
+			return ErrUnauthorized
+		}
 		if a.session == nil && !now.Before(s.ExpiresAt) || a.session != nil && (!now.Before(ch.ExpiresAt) || !now.Before(a.session.ExpiresAt)) {
 			return ErrUnauthorized
 		}
@@ -275,6 +299,8 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 			return err
 		}
 		switch {
+		case a.deletion:
+			return disableAccount(ctx, q, c.ID, now)
 		case a.session != nil:
 			if err = q.ConsumeChallenge(ctx, db.ConsumeChallengeParams{ID: ch.ID, AtTime: now}); err != nil {
 				return err
@@ -473,4 +499,152 @@ func (p postgresStore) UseAPIKey(ctx context.Context, a Account, k APIKey, diges
 		return ErrUnauthorized
 	}
 	return err
+}
+
+func (p postgresStore) AcceptDeletion(ctx context.Context, c Credential, h [32]byte, clock Clock, challenge *[32]byte, v FactorVerifier) error {
+	return p.attempt(ctx, c, h, clock, factorAttempt{deletion: true, challenge: challenge, verify: v})
+}
+
+// Verified means the first factor alone meets the current sign-in policy.
+func checkDeletionProof(ctx context.Context, q *db.Queries, c Credential, s db.LockAuthorizerRow, challenge *[32]byte) (db.LockDeletionChallengeRow, error) {
+	var proof db.LockDeletionChallengeRow
+	if challenge != nil {
+		var err error
+		proof, err = q.LockDeletionChallenge(ctx, db.LockDeletionChallengeParams{ChallengeHash: challenge[:], AccountID: c.ID, SessionID: s.ID})
+		if err != nil {
+			return proof, lookupError(err)
+		}
+		if err = checkBinding(ctx, q, c, proof.CredentialDigest); err != nil {
+			return proof, err
+		}
+	} else if c.PasswordHash == nil {
+		return proof, ErrUnauthorized
+	}
+	enrolled, err := q.HasFactor(ctx, c.ID)
+	if err != nil {
+		return proof, err
+	}
+	proof.Verified = proof.Verified || !enrolled
+	return proof, nil
+}
+
+func disableAccount(ctx context.Context, q *db.Queries, id uuid.UUID, now time.Time) error {
+	if err := q.DisableAccount(ctx, db.DisableAccountParams{ID: id, UpdatedAt: now}); err != nil {
+		return err
+	}
+	if err := q.RevokeAll(ctx, db.RevokeAllParams{AccountID: id, AtTime: now}); err != nil {
+		return err
+	}
+	if err := revokeAccountKeys(ctx, q, id, now); err != nil {
+		return err
+	}
+	owner := pgtype.UUID{Bytes: id, Valid: true}
+	if err := q.EraseOidcAttempts(ctx, owner); err != nil {
+		return err
+	}
+	if err := q.ErasePasskeyCeremonies(ctx, owner); err != nil {
+		return err
+	}
+	for _, erase := range []func(context.Context, uuid.UUID) error{q.EraseDeletionChallenges, q.EraseTotpChallenges, q.EraseAccountMailTokens} {
+		if err := erase(ctx, id); err != nil {
+			return err
+		}
+	}
+	return q.RequestDeletion(ctx, db.RequestDeletionParams{AccountID: id, RequestedAt: now})
+}
+
+func (p postgresStore) PendingDeletions(ctx context.Context, cursor *DeletionRequest, limit int32) ([]DeletionRequest, error) {
+	params := db.PendingDeletionsParams{PageSize: limit, FirstPage: cursor == nil}
+	if cursor != nil {
+		params.AfterID = cursor.AccountID
+		params.AfterTime = cursor.RequestedAt
+	}
+	rows, err := db.New(p.pool).PendingDeletions(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	requests := make([]DeletionRequest, len(rows))
+	for i, r := range rows {
+		requests[i] = DeletionRequest{r.AccountID, r.RequestedAt.UTC()}
+	}
+	return requests, nil
+}
+
+func (p postgresStore) CompleteDeletion(ctx context.Context, id uuid.UUID, now time.Time) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		marker, err := q.LockDeletion(ctx, id)
+		if err != nil {
+			return lookupError(err)
+		}
+		if marker.CompletedAt.Valid {
+			return nil
+		}
+		if _, err = q.LockDeletedAccount(ctx, db.LockDeletedAccountParams{ID: id, RequestedAt: marker.RequestedAt}); err != nil {
+			return lookupError(err)
+		}
+		for _, erase := range []func(context.Context, uuid.UUID) error{q.EraseTotpRecoveryCodes, q.EraseTotpEnrollments, q.ErasePasskeyCredentials, q.EraseOidcIdentities, q.EraseApiKeys, q.EraseSessions} {
+			if err = erase(ctx, id); err != nil {
+				return err
+			}
+		}
+		n, err := q.EraseAccount(ctx, id)
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrUnauthorized
+		}
+		n, err = q.MarkCompleted(ctx, db.MarkCompletedParams{AccountID: id, CompletedAt: now})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrUnauthorized
+		}
+		return nil
+	})
+}
+
+func (p postgresStore) VerifyDeletionPasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, sid uuid.UUID, a PasskeyAttempt) error {
+	return p.manage(ctx, c, h, clock, func(q *db.Queries, id uuid.UUID, _ time.Time) error {
+		if sid != id || a.ChallengeHash == nil {
+			return ErrUnauthorized
+		}
+		k, err := verifyPasskey(ctx, q, c, clock, a, a.ExpiresAt)
+		if err != nil {
+			return err
+		}
+		digest := keyDigest(k.CredentialID, k.PublicKey, k.CreatedAt)
+		return saveDeletionProof(ctx, q, clock, db.SaveDeletionChallengeParams{AccountID: c.ID, SessionID: id, ChallengeHash: a.ChallengeHash[:], CredentialDigest: digest[:], Verified: k.UvInitialized && a.Verified, ExpiresAt: a.ExpiresAt})
+	})
+}
+
+func (p postgresStore) VerifyDeletionIdentity(ctx context.Context, c Credential, clock Clock, a OIDCAttempt, i Identity, h [32]byte) error {
+	return p.locked(ctx, c, func(q *db.Queries) error {
+		expiry, err := q.LockLinkSession(ctx, db.LockLinkSessionParams{AccountID: c.ID, ID: a.SessionID})
+		if err != nil {
+			return lookupError(err)
+		}
+		owner, err := q.IdentityOwner(ctx, db.IdentityOwnerParams{Issuer: i.Issuer, Subject: i.Subject})
+		if err != nil {
+			return lookupError(err)
+		}
+		if owner.ID != c.ID || c.ID != a.AccountID || owner.CreatedAt.After(a.CreatedAt) || !clock.Now().Before(expiry) {
+			return ErrUnauthorized
+		}
+		digest := identityDigest(i, owner.CreatedAt)
+		return saveDeletionProof(ctx, q, clock, db.SaveDeletionChallengeParams{AccountID: c.ID, SessionID: a.SessionID, ChallengeHash: h[:], CredentialDigest: digest[:], ExpiresAt: a.ExpiresAt})
+	})
+}
+
+func saveDeletionProof(ctx context.Context, q *db.Queries, clock Clock, proof db.SaveDeletionChallengeParams) error {
+	now := clock.Now()
+	if !now.Before(proof.ExpiresAt) {
+		return ErrUnauthorized
+	}
+	if err := q.PruneDeletionChallenges(ctx, now); err != nil {
+		return err
+	}
+	return q.SaveDeletionChallenge(ctx, proof)
 }

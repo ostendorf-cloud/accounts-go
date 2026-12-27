@@ -916,3 +916,77 @@ func TestForeignAPIKeyHTTP(t *testing.T) {
 		t.Fatal("wrong key owner or ID")
 	}
 }
+
+func TestDeletionHTTP(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g, _ := passkeySetup(t)
+	s, _ = testProvider(t, s, "https://accounts.google.com")
+	const path = "/v1/accounts/current/deletion"
+	const data = `{"current_password":"synthetic example"}`
+	origin, csrf, token := appOrigin, g.CSRF, g.Token
+	service := s
+	request := func(suffix, body string, want int) {
+		t.Helper()
+		handler, err := service.Handler(appOrigin, "__Host-sid", "__Host-proof")
+		must(t, err)
+		r := httptest.NewRequest("POST", path+suffix, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-CSRF-Token", csrf)
+		r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: token})
+		r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: g.CSRF})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s got %d want %d", suffix, w.Code, want)
+		}
+		cookies := w.Result().Cookies()
+		if want == 202 {
+			if len(cookies) != 2 {
+				t.Fatal("missing clears")
+			}
+			for _, c := range cookies {
+				if c.MaxAge >= 0 || c.Value != "" {
+					t.Fatal("cookie retained")
+				}
+			}
+		} else {
+			if w.Header().Get("Content-Type") != "application/problem+json" {
+				t.Fatal("expected problem")
+			}
+			for _, c := range cookies {
+				if c.Name == "__Host-sid" || c.Name == "__Host-proof" {
+					t.Fatal("premature clear")
+				}
+			}
+		}
+	}
+	request("", data, 404)
+	service = deleting(t, s)
+	for suffix, body := range map[string]string{"": data, "/passkeys/begin": "", "/passkeys/finish": "{}", "/oidc/start": `{"provider":"demo"}`} {
+		origin = "https://other.example.org"
+		request(suffix, body, 403)
+		origin = appOrigin
+		token = ""
+		request(suffix, body, 401)
+		token = g.Token
+		csrf = ""
+		request(suffix, body, 403)
+		csrf = g.CSRF
+	}
+	request("", `{"account":"other"}`, 400)
+	request("", `{"current_password":"incorrect"}`, 401)
+	service.cfg.Allow = func(context.Context, string) bool { return false }
+	request("", data, 429)
+	service.cfg.Allow = s.cfg.Allow
+	service.cfg.Admit = func(context.Context, Account) bool { return false }
+	request("", data, 403)
+	service.cfg.Admit = s.cfg.Admit
+	_, err := pool.Exec(ctx, "ALTER TABLE account_deletions ADD CONSTRAINT refuse CHECK (false)")
+	must(t, err)
+	request("", data, 500)
+	_, err = pool.Exec(ctx, "ALTER TABLE account_deletions DROP CONSTRAINT refuse")
+	must(t, err)
+	request("", data, 202)
+	request("", data, 401)
+}
