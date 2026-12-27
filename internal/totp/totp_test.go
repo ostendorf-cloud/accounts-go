@@ -61,3 +61,11 @@ func TestFormats(t *testing.T) {
 		t.Fatal("count")
 	}
 }
+
+func TestHighestMatch(t *testing.T) {
+	t.Parallel()
+	step, ok := matchWindow("123456", 10, 9, func(uint64) (string, error) { return "123456", nil })
+	if !ok || step != 11 {
+		t.Fatal("did not spend highest matching step")
+	}
+}

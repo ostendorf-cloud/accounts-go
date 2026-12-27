@@ -50,3 +50,40 @@ var (
 	// ErrConflict indicates an existing email key.
 	ErrConflict = errors.New("email unavailable")
 )
+
+// TOTPStore extends Store. Issue must refuse confirmed factors even when the
+// caller uses New. Serialize changes on the active account, compare the password
+// snapshot, then lock the authorizing session and current enrollment. Check time
+// under lock. Never retain a verifier. Commit failed attempts even on refusal.
+// The fifth failure locks both proofs for 15 minutes across all operations.
+// Reset on success or lock expiry. Roll back all changes on storage errors.
+type TOTPStore interface {
+	Store
+	// BeginEnrollment replaces only pending setup, preserving its throttle.
+	BeginEnrollment(context.Context, Credential, [32]byte, Clock, SealedFactor, time.Time) error
+	// ConfirmEnrollment requires the initiating session before expiry. Spend
+	// the step, install the hashes and revoke other sessions atomically.
+	ConfirmEnrollment(context.Context, Credential, [32]byte, Clock, FactorVerifier, [][32]byte) error
+	// StartChallenge returns false for an unenrolled account. Bind the digest
+	// to the current enrollment and a SHA-256 digest of the password hash.
+	StartChallenge(context.Context, Credential, [32]byte, Clock, time.Time) (bool, error)
+	// ChallengeCredential supplies the identity for a fresh admission decision.
+	ChallengeCredential(context.Context, [32]byte) (Credential, error)
+	// FinishChallenge rechecks binding and expiry, spends the proof, consumes
+	// the challenge and inserts the session in a single transaction.
+	FinishChallenge(context.Context, Credential, [32]byte, Clock, FactorVerifier, Session) error
+	// DisableEnrollment spends the proof and retires the enrollment with all
+	// its challenges and recovery codes in one transaction.
+	DisableEnrollment(context.Context, Credential, [32]byte, Clock, FactorVerifier) error
+}
+
+// SealedFactor holds a versioned, account-bound authenticator secret.
+type SealedFactor struct {
+	Version    string
+	Ciphertext []byte `json:"-"`
+}
+
+// FactorVerifier checks the locked secret and last step at the supplied time.
+// A non-nil digest requires constant-time matching and spending an unused code.
+// ErrUnauthorized counts as a failed proof. Other errors abort the transaction.
+type FactorVerifier func(SealedFactor, int64, time.Time) (step int64, recovery *[32]byte, err error)

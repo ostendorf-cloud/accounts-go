@@ -56,13 +56,16 @@ func Open(key []byte, id uuid.UUID, sealed []byte) ([]byte, error) {
 // Match checks every candidate even when one already matched.
 func Match(raw []byte, code string, now time.Time, last int64) (int64, bool) {
 	secret := base32.StdEncoding.EncodeToString(raw)
-	current := now.Unix() / 30
+	return matchWindow(code, now.Unix()/30, last, func(step uint64) (string, error) { return hotp.GenerateCode(secret, step) })
+}
+
+func matchWindow(code string, current, last int64, generate func(uint64) (string, error)) (int64, bool) {
 	best := last
 	for step := current - 1; step <= current+1; step++ {
 		if step < 0 {
 			continue
 		}
-		expected, err := hotp.GenerateCode(secret, uint64(step))
+		expected, err := generate(uint64(step))
 		if err == nil && subtle.ConstantTimeCompare([]byte(code), []byte(expected)) == 1 && step > best {
 			best = step
 		}
