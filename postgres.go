@@ -36,7 +36,10 @@ func lookupError(err error) error {
 }
 
 func insert(ctx context.Context, q *db.Queries, id uuid.UUID, s Session) error {
-	return q.CreateSession(ctx, db.CreateSessionParams{ID: s.ID, AccountID: id, TokenHash: s.TokenHash[:], CsrfHash: s.CSRFHash[:], CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt})
+	if err := q.CreateSession(ctx, db.CreateSessionParams{ID: s.ID, AccountID: id, TokenHash: s.TokenHash[:], CsrfHash: s.CSRFHash[:], CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt}); err != nil {
+		return err
+	}
+	return saveAuthorization(ctx, q, db.SaveAuthorizationParams{Stage: "session", Operation: "session", AccountID: id, SessionID: s.ID, CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt})
 }
 
 func (p postgresStore) Create(ctx context.Context, c Credential, s Session) error {
@@ -97,19 +100,16 @@ func (p postgresStore) Revoke(ctx context.Context, h [32]byte, now time.Time) er
 	return db.New(p.pool).Revoke(ctx, db.RevokeParams{TokenHash: h[:], AtTime: now})
 }
 
-func (p postgresStore) ReplacePassword(ctx context.Context, c Credential, h [32]byte, hash string, now time.Time) error {
-	if c.PasswordHash == nil {
-		return ErrUnauthorized
-	}
-	return p.locked(ctx, c, func(q *db.Queries) error {
-		if _, err := q.LockSession(ctx, db.LockSessionParams{AccountID: c.ID, TokenHash: h[:], ExpiresAt: now}); err != nil {
-			return lookupError(err)
-		}
-		return replacePassword(ctx, q, c.ID, hash, now)
+func (p postgresStore) ReplacePassword(ctx context.Context, c Credential, h [32]byte, hash string, clock Clock, a Authorization) error {
+	return p.change(ctx, c, h, clock, ChangePassword, a, func(q *db.Queries, r db.SaveAuthorizationParams) error {
+		return replacePassword(ctx, q, c.ID, hash, r.CreatedAt)
 	})
 }
 
 func replacePassword(ctx context.Context, q *db.Queries, id uuid.UUID, hash string, now time.Time) error {
+	if err := invalidate(ctx, q, id); err != nil {
+		return err
+	}
 	if err := q.ForgetReset(ctx, id); err != nil {
 		return err
 	}
@@ -149,57 +149,12 @@ func (p postgresStore) ChallengeCredential(ctx context.Context, h [32]byte) (Cre
 	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
 }
 
-func (p postgresStore) BeginEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, f SealedFactor, expiry time.Time) error {
-	return p.locked(ctx, c, func(q *db.Queries) error {
-		s, err := q.LockAuthorizer(ctx, db.LockAuthorizerParams{AccountID: c.ID, TokenHash: h[:]})
-		if err != nil {
-			return lookupError(err)
-		}
-		old, err := q.LockFactor(ctx, c.ID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		now := clock.Now().UTC()
-		if !now.Before(s.ExpiresAt) || !now.Before(expiry) {
-			return ErrUnauthorized
-		}
-		if err == nil {
-			if old.ConfirmedAt.Valid {
-				return ErrConflict
-			}
-			if old.LockedUntil.Valid && now.Before(old.LockedUntil.Time) {
-				return ErrLimited
-			}
-			if err = q.RetireFactor(ctx, db.RetireFactorParams{ID: old.ID, AtTime: now}); err != nil {
-				return err
-			}
-		}
-		id, err := uuid.NewV7()
-		if err != nil {
-			return err
-		}
-		return q.BeginFactor(ctx, db.BeginFactorParams{ID: id, AccountID: c.ID, SessionID: pgtype.UUID{Bytes: s.ID, Valid: true}, KeyVersion: f.Version, SecretCiphertext: f.Ciphertext, PendingExpiresAt: expiry, FailedAttempts: old.FailedAttempts, LockedUntil: old.LockedUntil, CreatedAt: now})
-	})
-}
-
 type factorAttempt struct {
 	deletion  bool
 	deadline  time.Time
 	challenge *[32]byte
 	session   *Session
-	hashes    [][32]byte
 	verify    FactorVerifier
-}
-
-func (p postgresStore) ConfirmEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, hashes [][32]byte) error {
-	if len(hashes) != 10 {
-		return ErrInvalid
-	}
-	return p.attempt(ctx, c, h, clock, factorAttempt{hashes: hashes, verify: v})
-}
-
-func (p postgresStore) DisableEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier) error {
-	return p.attempt(ctx, c, h, clock, factorAttempt{verify: v})
 }
 
 func (p postgresStore) FinishChallenge(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, s Session) error {
@@ -256,78 +211,51 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 		if a.session == nil && !now.Before(s.ExpiresAt) || a.session != nil && (!now.Before(ch.ExpiresAt) || !now.Before(a.session.ExpiresAt)) {
 			return ErrUnauthorized
 		}
-		if a.hashes != nil {
-			if e.ConfirmedAt.Valid {
-				return ErrConflict
-			}
-			if !e.SessionID.Valid || e.SessionID.Bytes != s.ID || !now.Before(e.PendingExpiresAt) {
-				return ErrUnauthorized
-			}
-		} else if !e.ConfirmedAt.Valid {
+		if !e.ConfirmedAt.Valid {
 			return ErrUnauthorized
 		}
-		if e.LockedUntil.Valid {
-			if now.Before(e.LockedUntil.Time) {
-				return ErrLimited
-			}
-			e.FailedAttempts = 0
-		}
-		step, recovery, err := a.verify(SealedFactor{e.KeyVersion, e.SecretCiphertext}, e.LastUsedStep, now)
-		if err == nil {
-			switch {
-			case recovery == nil && step <= e.LastUsedStep, recovery != nil && a.hashes != nil:
-				err = ErrUnauthorized
-			case recovery != nil:
-				step = e.LastUsedStep
-				err = spendCode(ctx, q, e.ID, *recovery, now)
-			}
-		}
-		if errors.Is(err, ErrUnauthorized) {
-			refusal = ErrUnauthorized
-			failures := e.FailedAttempts + 1
-			var until pgtype.Timestamptz
-			if failures >= 5 {
-				until = pgtype.Timestamptz{Time: now.Add(15 * time.Minute), Valid: true}
-				refusal = ErrLimited
-			}
-			return q.FailFactor(ctx, db.FailFactorParams{ID: e.ID, FailedAttempts: failures, LockedUntil: until, UpdatedAt: now})
-		}
-		if err != nil {
+		if err = verifyFactor(ctx, q, e, now, a.verify, &refusal); err != nil || refusal != nil {
 			return err
 		}
-		if err = q.AcceptFactor(ctx, db.AcceptFactorParams{ID: e.ID, LastUsedStep: step, UpdatedAt: now}); err != nil {
-			return err
-		}
-		switch {
-		case a.deletion:
+		if a.deletion {
 			return disableAccount(ctx, q, c.ID, now)
-		case a.session != nil:
-			if err = q.ConsumeChallenge(ctx, db.ConsumeChallengeParams{ID: ch.ID, AtTime: now}); err != nil {
-				return err
-			}
-			return insert(ctx, q, c.ID, *a.session)
-		case a.hashes != nil:
-			codes := db.SaveCodesParams{EnrollmentID: e.ID, CreatedAt: now}
-			for _, hash := range a.hashes {
-				id, err := uuid.NewV7()
-				if err != nil {
-					return err
-				}
-				codes.Ids = append(codes.Ids, id)
-				codes.Hashes = append(codes.Hashes, hash[:])
-			}
-			if err = q.SaveCodes(ctx, codes); err != nil {
-				return err
-			}
-			return q.RevokeOthers(ctx, db.RevokeOthersParams{AccountID: c.ID, ID: s.ID, AtTime: now})
-		default:
-			return q.RetireFactor(ctx, db.RetireFactorParams{ID: e.ID, AtTime: now})
 		}
+		if err = q.ConsumeChallenge(ctx, db.ConsumeChallengeParams{ID: ch.ID, AtTime: now}); err != nil {
+			return err
+		}
+		return insert(ctx, q, c.ID, *a.session)
 	})
 	if err != nil {
 		return err
 	}
 	return refusal
+}
+
+func verifyFactor(ctx context.Context, q *db.Queries, e db.LockFactorRow, now time.Time, verify FactorVerifier, refusal *error) error {
+	if e.LockedUntil.Valid {
+		if now.Before(e.LockedUntil.Time) {
+			return ErrLimited
+		}
+		e.FailedAttempts = 0
+	}
+	step, recovery, err := verify(SealedFactor{e.KeyVersion, e.SecretCiphertext}, e.LastUsedStep, now)
+	if err == nil {
+		switch {
+		case recovery == nil && step <= e.LastUsedStep:
+			err = ErrUnauthorized
+		case recovery != nil:
+			step = e.LastUsedStep
+			err = spendCode(ctx, q, e.ID, *recovery, now)
+		}
+	}
+	if errors.Is(err, ErrUnauthorized) {
+		failures, until := failedFactor(now, e.FailedAttempts, refusal)
+		return q.FailFactor(ctx, db.FailFactorParams{ID: e.ID, FailedAttempts: failures, LockedUntil: until, UpdatedAt: now})
+	}
+	if err != nil {
+		return err
+	}
+	return q.AcceptFactor(ctx, db.AcceptFactorParams{ID: e.ID, LastUsedStep: step, UpdatedAt: now})
 }
 
 func spendCode(ctx context.Context, q *db.Queries, id uuid.UUID, h [32]byte, now time.Time) error {
@@ -437,8 +365,9 @@ func revokeAccountKeys(ctx context.Context, q *db.Queries, id uuid.UUID, now tim
 	return q.RevokeAccountKeys(ctx, db.RevokeAccountKeysParams{AccountID: id, RevokedAt: pgtype.Timestamptz{Time: now, Valid: true}})
 }
 
-func (p postgresStore) SaveAPIKey(ctx context.Context, c Credential, h [32]byte, clock Clock, k APIKey, digest [32]byte, limit int) error {
-	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
+func (p postgresStore) SaveAPIKey(ctx context.Context, c Credential, h [32]byte, clock Clock, k APIKey, digest [32]byte, limit int, a Authorization) error {
+	return p.change(ctx, c, h, clock, CreateAPIKey, a, func(q *db.Queries, r db.SaveAuthorizationParams) error {
+		now := r.CreatedAt
 		var expiry pgtype.Timestamptz
 		if k.ExpiresAt != nil {
 			if !now.Before(*k.ExpiresAt) {
@@ -529,6 +458,9 @@ func checkDeletionProof(ctx context.Context, q *db.Queries, c Credential, s db.L
 }
 
 func disableAccount(ctx context.Context, q *db.Queries, id uuid.UUID, now time.Time) error {
+	if err := q.ClearAuthorizations(ctx, db.ClearAuthorizationsParams{AccountID: id, IncludeSessions: true}); err != nil {
+		return err
+	}
 	if err := q.DisableAccount(ctx, db.DisableAccountParams{ID: id, UpdatedAt: now}); err != nil {
 		return err
 	}
@@ -607,6 +539,14 @@ func (p postgresStore) CompleteDeletion(ctx context.Context, id uuid.UUID, now t
 }
 
 func (p postgresStore) VerifyDeletionPasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, sid uuid.UUID, a PasskeyAttempt) error {
+	return p.verifyAssertion(ctx, c, h, clock, sid, a, nil)
+}
+
+func (p postgresStore) VerifyCredentialPasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, state Ceremony, a PasskeyAttempt) error {
+	return p.verifyAssertion(ctx, c, h, clock, state.SessionID, a, &state.Binding)
+}
+
+func (p postgresStore) verifyAssertion(ctx context.Context, c Credential, h [32]byte, clock Clock, sid uuid.UUID, a PasskeyAttempt, binding *[32]byte) error {
 	return p.manage(ctx, c, h, clock, func(q *db.Queries, id uuid.UUID, _ time.Time) error {
 		if sid != id || a.ChallengeHash == nil {
 			return ErrUnauthorized
@@ -616,11 +556,23 @@ func (p postgresStore) VerifyDeletionPasskey(ctx context.Context, c Credential, 
 			return err
 		}
 		digest := keyDigest(k.CredentialID, k.PublicKey, k.CreatedAt)
-		return saveDeletionProof(ctx, q, clock, db.SaveDeletionChallengeParams{AccountID: c.ID, SessionID: id, ChallengeHash: a.ChallengeHash[:], CredentialDigest: digest[:], Verified: k.UvInitialized && a.Verified, ExpiresAt: a.ExpiresAt})
+		proof := db.SaveDeletionChallengeParams{AccountID: c.ID, SessionID: id, ChallengeHash: a.ChallengeHash[:], CredentialDigest: digest[:], Verified: k.UvInitialized && a.Verified, ExpiresAt: a.ExpiresAt}
+		if binding != nil {
+			return saveCredentialProof(ctx, q, c, clock, *binding, proof)
+		}
+		return saveDeletionProof(ctx, q, clock, proof)
 	})
 }
 
 func (p postgresStore) VerifyDeletionIdentity(ctx context.Context, c Credential, clock Clock, a OIDCAttempt, i Identity, h [32]byte) error {
+	return p.verifyIdentity(ctx, c, clock, a, i, h, nil)
+}
+
+func (p postgresStore) VerifyCredentialIdentity(ctx context.Context, c Credential, clock Clock, a OIDCAttempt, i Identity, h [32]byte) error {
+	return p.verifyIdentity(ctx, c, clock, a, i, h, &a.State)
+}
+
+func (p postgresStore) verifyIdentity(ctx context.Context, c Credential, clock Clock, a OIDCAttempt, i Identity, h [32]byte, binding *[32]byte) error {
 	return p.locked(ctx, c, func(q *db.Queries) error {
 		expiry, err := q.LockLinkSession(ctx, db.LockLinkSessionParams{AccountID: c.ID, ID: a.SessionID})
 		if err != nil {
@@ -634,7 +586,11 @@ func (p postgresStore) VerifyDeletionIdentity(ctx context.Context, c Credential,
 			return ErrUnauthorized
 		}
 		digest := identityDigest(i, owner.CreatedAt)
-		return saveDeletionProof(ctx, q, clock, db.SaveDeletionChallengeParams{AccountID: c.ID, SessionID: a.SessionID, ChallengeHash: h[:], CredentialDigest: digest[:], ExpiresAt: a.ExpiresAt})
+		proof := db.SaveDeletionChallengeParams{AccountID: c.ID, SessionID: a.SessionID, ChallengeHash: h[:], CredentialDigest: digest[:], ExpiresAt: a.ExpiresAt}
+		if binding != nil {
+			return saveCredentialProof(ctx, q, c, clock, *binding, proof)
+		}
+		return saveDeletionProof(ctx, q, clock, proof)
 	})
 }
 

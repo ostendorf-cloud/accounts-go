@@ -270,7 +270,7 @@ func TestFactorHTTP(t *testing.T) {
 	if len(codes.RecoveryCodes) != 10 {
 		t.Fatal("recovery count")
 	}
-	post(begin, "", 409, "conflict", nil)
+	post(begin, "", 403, "fresh_authentication_required", nil)
 	cookies = nil
 	csrf = ""
 	var ch api.Challenge
@@ -293,15 +293,20 @@ func TestFactorHTTP(t *testing.T) {
 		t.Fatal("completion")
 	}
 	post(complete, body, 401, "unauthorized", nil)
+	var regenerated api.RecoveryCodes
+	post("/v1/accounts/current/totp/recovery-codes", "", 200, "", &regenerated)
+	if len(regenerated.RecoveryCodes) != 10 {
+		t.Fatal("missing replacement codes")
+	}
 	post(login, credentials, 202, "", &ch)
-	replay := `{"challenge":"` + ch.Challenge + `","recovery_code":"` + codes.RecoveryCodes[0] + `"}`
+	replay := `{"challenge":"` + ch.Challenge + `","recovery_code":"` + codes.RecoveryCodes[1] + `"}`
 	for range 4 {
 		post(complete, replay, 401, "unauthorized", nil)
 	}
 	post(complete, replay, 429, "limited", nil)
 	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(15 * time.Minute)
 	post(complete, replay, 401, "unauthorized", nil)
-	post(disable, `{"current_password":"synthetic example","recovery_code":"`+codes.RecoveryCodes[1]+`"}`, 204, "", nil)
+	post(disable, `{"current_password":"synthetic example","recovery_code":"`+regenerated.RecoveryCodes[1]+`"}`, 204, "", nil)
 	post(login, credentials, 200, "", &account)
 }
 
@@ -426,7 +431,18 @@ func TestPasskeyHTTP(t *testing.T) {
 	for _, query := range []string{"limit=0", "limit=-1", "limit=65", "limit=x", "limit=", "limit=1&limit=2", "cursor=", "cursor=A", "cursor=AB", "cursor=AA==", "cursor=AA&cursor=AQ", "cursor=%zz"} {
 		request("GET", keys+"?"+query, nil, 400)
 	}
-	request("DELETE", keys+"/"+encodeID(extra.id), nil, 204)
+	const proofPath = "/v1/accounts/current/credential-changes/passkeys"
+	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(11 * time.Minute)
+	target := keys + "/" + encodeID(extra.id)
+	request("DELETE", target, nil, 403)
+	request("POST", proofPath+"/begin", []byte(`{"operation":"unknown"}`), 400)
+	opts = request("POST", proofPath+"/begin", []byte(`{"operation":"remove_passkey"}`), 200)
+	var challenge api.Challenge
+	must(t, json.Unmarshal(request("POST", proofPath+"/finish", f.response(t, opts, 13, 0), 202), &challenge))
+	proofBody := []byte(`{"challenge":"` + challenge.Challenge + `"}`)
+	request("POST", reg+"/begin", proofBody, 401)
+	request("DELETE", target, proofBody, 204)
+	request("DELETE", keys+"/"+key.Id, proofBody, 401)
 	another, err := s.Signup(ctx, "other@example.org", factorPassword)
 	must(t, err)
 	token, csrf = another.Token, another.CSRF
@@ -460,7 +476,7 @@ func TestPasskeyHTTP(t *testing.T) {
 	request("POST", login+"/finish", make([]byte, 65537), 413)
 	checkFinishOrigin(login, 9)
 	signIn(9, 200)
-	setup, err := s.BeginTOTP(ctx, token, csrf)
+	setup, err := s.BeginTOTP(ctx, token, csrf, CredentialProof{})
 	must(t, err)
 	codes, err := s.ConfirmTOTP(ctx, token, csrf, authenticator(t, setup.URI, s.cfg.Clock.Now()))
 	must(t, err)
@@ -519,7 +535,7 @@ func TestOIDCHTTP(t *testing.T) {
 				if browser != nil {
 					r.AddCookie(browser)
 				}
-				if target == link && current.Token != "" {
+				if strings.HasPrefix(target, "/v1/accounts/current/") && current.Token != "" {
 					r.AddCookie(&http.Cookie{Name: "__Host-session", Value: current.Token})
 					r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: current.CSRF})
 					r.Header.Set("X-CSRF-Token", current.CSRF)
@@ -536,9 +552,17 @@ func TestOIDCHTTP(t *testing.T) {
 			call("POST", login, "https://other.example.org", choice, 403)
 			call("POST", login, appOrigin, `{"provider":"other"}`, 400)
 			call("POST", link, appOrigin, choice, 401)
+			linkChoice := choice
 			start := func(target string) string {
 				t.Helper()
-				res := call("POST", target, appOrigin, choice, 200)
+				input := choice
+				if target == link {
+					input = linkChoice
+				}
+				if strings.Contains(target, "credential-changes") {
+					input = `{"provider":"demo","operation":"link_oidc"}`
+				}
+				res := call("POST", target, appOrigin, input, 200)
 				var data api.Authorization
 				must(t, json.NewDecoder(res.Body).Decode(&data))
 				f.prepare(t, data.AuthorizationUrl)
@@ -598,14 +622,26 @@ func TestOIDCHTTP(t *testing.T) {
 				}
 			}
 			finish(state+"&code=approved", 401)
+			call("POST", "/v1/accounts/current/oidc/unlink", appOrigin, `{"provider":"demo","subject":"person"}`, 409)
 			f.claims["sub"] = "second"
 			state = start(link)
 			finish(state+"&code=approved", 204)
-			setup, err := s.BeginTOTP(ctx, current.Token, current.CSRF)
+			setup, err := s.BeginTOTP(ctx, current.Token, current.CSRF, CredentialProof{})
 			must(t, err)
-			_, err = s.ConfirmTOTP(ctx, current.Token, current.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+			codes, err := s.ConfirmTOTP(ctx, current.Token, current.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
 			must(t, err)
 			finish(start(login)+"&code=approved", 202)
+			call("POST", link, appOrigin, choice, 403)
+			const reauth = "/v1/accounts/current/credential-changes/oidc/start"
+			f.claims["auth_time"] = s.cfg.Clock.Now().Unix()
+			res := finish(start(reauth)+"&code=approved", 202)
+			var auth api.Challenge
+			must(t, json.NewDecoder(res.Body).Decode(&auth))
+			if auth.Challenge == "" {
+				t.Fatal("missing proof")
+			}
+			call("POST", link, appOrigin, `{"provider":"demo","challenge":"`+auth.Challenge+`"}`, 401)
+			linkChoice = `{"provider":"demo","challenge":"` + auth.Challenge + `","recovery_code":"` + codes.Codes[0] + `"}`
 			state = start(link)
 			must(t, s.Logout(ctx, current.Token, current.CSRF))
 			f.claims["sub"] = "third"
@@ -791,7 +827,11 @@ func TestResetResponseBeforeLookupCompletes(t *testing.T) {
 
 func TestAPIKeyHTTP(t *testing.T) {
 	t.Parallel()
-	s, g := keySetup(t)
+	base, _, g, _ := passkeySetup(t)
+	policy := keyPolicy()
+	policy.Limit = 1
+	s, err := base.WithAPIKeys(policy)
+	must(t, err)
 	const origin = "https://example.org"
 	const path = "/v1/accounts/current/api-keys"
 	const body = `{"name":"demo","scope":"read","expires_at":"2031-01-01T00:00:00Z"}`
@@ -848,6 +888,10 @@ func TestAPIKeyHTTP(t *testing.T) {
 	for _, data := range []string{`{}`, `{"name":" ","scope":"read"}`, `{"name":"x","scope":"read","expires_at":"bad"}`, `{"name":"x","scope":"read","scope":"write"}`} {
 		request("POST", path, data, 400)
 	}
+	request("POST", path, `{"name":"x","scope":"read","current_password":"wrong"}`, 401)
+	for _, fields := range []string{`"totp_code":"123456"`, `"current_password":null`, `"current_password":""`, `"current_password":"wrong","challenge":"wrong"`} {
+		request("POST", path, `{"name":"x","scope":"read",`+fields+`}`, 400)
+	}
 	request("POST", path, `{"name":"x","scope":"admin"}`, 403)
 	var grant api.APIKeyGrant
 	must(t, json.Unmarshal(request("POST", path, body, 201).Body.Bytes(), &grant))
@@ -880,6 +924,13 @@ func TestAPIKeyHTTP(t *testing.T) {
 	proof = g.CSRF
 	request("DELETE", path+"/54e54171-64ac-4739-a5b1-bb88ee9a78a3", "", 204)
 	request("DELETE", item, "", 204)
+	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(11 * time.Minute)
+	var refusal api.Problem
+	must(t, json.Unmarshal(request("POST", path, body, 403).Body.Bytes(), &refusal))
+	if refusal.Code != "fresh_authentication_required" {
+		t.Fatal(refusal.Code)
+	}
+	request("POST", path, `{"name":"demo","scope":"read","current_password":"synthetic example"}`, 201)
 	_, err = s.VerifyAPIKey(t.Context(), secret, "mcp", "read")
 	expectError(t, err, ErrUnauthorized)
 }
@@ -895,7 +946,7 @@ func TestForeignAPIKeyHTTP(t *testing.T) {
 	must(t, err)
 	other, err := s.Signup(ctx, "another@example.org", factorPassword)
 	must(t, err)
-	grant, err := s.CreateAPIKey(ctx, owner.Token, owner.CSRF, "demo", "read", nil)
+	grant, err := s.CreateAPIKey(ctx, owner.Token, owner.CSRF, "demo", "read", nil, CredentialProof{})
 	must(t, err)
 	const origin = "https://example.org"
 	h, err := s.Handler(origin, "__Host-sid", "__Host-proof")
@@ -987,7 +1038,7 @@ func TestDeletionHTTP(t *testing.T) {
 	request("", data, 500)
 	_, err = pool.Exec(ctx, "ALTER TABLE account_deletions DROP CONSTRAINT refuse")
 	must(t, err)
-	pending, err := service.BeginTOTP(ctx, g.Token, g.CSRF)
+	pending, err := service.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 	must(t, err)
 	clock := service.cfg.Clock.(*clock)
 	spent := authenticator(t, pending.URI, clock.now)

@@ -30,7 +30,7 @@ func TestDeletionLifecycle(t *testing.T) {
 	expectError(t, err, ErrInvalid)
 	keys, err := s.WithAPIKeys(keyPolicy())
 	must(t, err)
-	k, err := keys.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil)
+	k, err := keys.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
 	must(t, err)
 	other, err := s.Login(ctx, factorEmail, factorPassword)
 	must(t, err)
@@ -84,6 +84,7 @@ func TestDeletionLifecycle(t *testing.T) {
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	must(t, restarted.RunPendingDeletions(ctx))
@@ -103,7 +104,7 @@ func TestDeletionLifecycle(t *testing.T) {
 
 func confirmForDeletion(t *testing.T, s *Service, g Grant) RecoveryCodes {
 	t.Helper()
-	pending, err := s.BeginTOTP(t.Context(), g.Token, g.CSRF)
+	pending, err := s.BeginTOTP(t.Context(), g.Token, g.CSRF, CredentialProof{})
 	must(t, err)
 	codes, err := s.ConfirmTOTP(t.Context(), g.Token, g.CSRF, authenticator(t, pending.URI, s.cfg.Clock.Now()))
 	must(t, err)
@@ -231,11 +232,11 @@ func TestDeletionOIDC(t *testing.T) {
 }
 
 func TestDeletionRaces(t *testing.T) {
-	for _, operation := range []string{"logout", "change", "reset", "factor", "key", "delete"} {
+	for _, operation := range []string{"logout", "change", "reset", "factor", "key", "registration", "delete"} {
 		for _, first := range []string{"deletion", "other"} {
 			t.Run(operation+"/"+first, func(t *testing.T) {
 				ctx := t.Context()
-				s, pool, g, _ := passkeySetup(t)
+				s, pool, g, f := passkeySetup(t)
 				s = deleting(t, s)
 				s, err := s.WithAPIKeys(keyPolicy())
 				must(t, err)
@@ -244,6 +245,13 @@ func TestDeletionRaces(t *testing.T) {
 				must(t, err)
 				p := DeletionProof{Password: factorPassword}
 				var challenge, reset string
+				var registration PasskeyOptions
+				var body []byte
+				if operation == "registration" {
+					registration, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, CredentialProof{})
+					must(t, err)
+					body = f.response(t, registration.Options, 77, 0)
+				}
 				var factor Proof
 				if operation == "factor" {
 					codes := confirmForDeletion(t, s, g)
@@ -263,14 +271,17 @@ func TestDeletionRaces(t *testing.T) {
 					case "logout":
 						return s.Logout(ctx, g.Token, g.CSRF)
 					case "change":
-						return s.ChangePassword(ctx, g.Token, g.CSRF, factorPassword, "replacement phrase")
+						return s.ChangePassword(ctx, g.Token, g.CSRF, "replacement phrase", CredentialProof{Password: factorPassword})
 					case "reset":
 						return s.ResetPassword(ctx, reset, "replacement phrase")
 					case "factor":
 						_, err := s.CompleteLogin(ctx, challenge, factor)
 						return err
+					case "registration":
+						_, err := s.FinishRegistration(ctx, g.Token, g.CSRF, rpOrigin, registration.Browser, body)
+						return err
 					case "key":
-						_, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil)
+						_, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
 						return err
 					default:
 						return remove(s)
@@ -295,9 +306,9 @@ func TestDeletionRaces(t *testing.T) {
 				close(resume)
 				must(t, err)
 				err = <-result
-				accepted := first == "deletion" || operation == "key" || operation == "factor" || operation == "delete"
+				accepted := first == "deletion" || operation == "registration" || operation == "key" || operation == "factor" || operation == "delete"
 				switch {
-				case first == "deletion" && operation == "logout", first == "other" && (operation == "key" || operation == "factor"):
+				case first == "deletion" && operation == "logout", first == "other" && (operation == "registration" || operation == "key" || operation == "factor"):
 					must(t, err)
 				case first == "deletion" && operation == "reset":
 					expectError(t, err, ErrInvalid)
@@ -403,12 +414,21 @@ func TestDeletionBinding(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	ch, err := s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, a.Options, 13, 1))
 	must(t, err)
 	proof := DeletionProof{Challenge: ch.Challenge}
+	_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof(proof))
+	expectError(t, err, ErrUnauthorized)
+	change, err := s.BeginCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, SetupTOTP)
+	must(t, err)
+	result, err := s.FinishCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, change.Browser, f.response(t, change.Options, 13, 2))
+	must(t, err)
+	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: result.Challenge}), ErrUnauthorized)
+	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{}), ErrInvalid)
 	expectError(t, s.DeleteAccount(ctx, second.Token, second.CSRF, proof), ErrUnauthorized)
-	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id)))
+	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}))
 	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, proof), ErrUnauthorized)
 	s.cfg.Allow = func(context.Context, string) bool { s.cfg.Clock.(*clock).now = g.ExpiresAt; return true }
 	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}), ErrUnauthorized)
@@ -419,8 +439,7 @@ func TestDeletionUpgrade(t *testing.T) {
 	pool := databaseAt(t, 20261227135804)
 	base, err := New(config(NewPostgres(pool)))
 	must(t, err)
-	g, err := base.Signup(ctx, factorEmail, factorPassword)
-	must(t, err)
+	g := legacySignup(t, pool, base)
 	_, err = pool.Exec(ctx, "CREATE TABLE account_deletions(id int)")
 	must(t, err)
 	if Migrate(ctx, pool) == nil {

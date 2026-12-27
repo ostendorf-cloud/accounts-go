@@ -129,7 +129,7 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != "GET" && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != expectedOrigin) {
 		switch r.URL.Path {
-		case "/v1/accounts/current/deletion/passkeys/finish", "/v1/accounts/current/passkeys/registration/finish", "/v1/sessions/passkeys/finish":
+		case "/v1/accounts/current/credential-changes/passkeys/finish", "/v1/accounts/current/deletion/passkeys/finish", "/v1/accounts/current/passkeys/registration/finish", "/v1/sessions/passkeys/finish":
 			a.ceremonyCookie(w, "")
 			if !a.discardCeremony(w, r, cookie(r, a.service.passkeys.cookie)) {
 				return
@@ -153,6 +153,8 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 400, "invalid")
 	case errors.Is(err, ErrUnauthorized):
 		problem(w, 401, "unauthorized")
+	case errors.Is(err, ErrFreshAuthenticationRequired):
+		problem(w, 403, "fresh_authentication_required")
 	case errors.Is(err, ErrForbidden):
 		problem(w, 403, "forbidden")
 	case errors.Is(err, ErrConflict):
@@ -165,15 +167,22 @@ func failure(w http.ResponseWriter, err error) {
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, dst any, fields ...string) bool {
-	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" {
-		problem(w, 415, "media")
-		return false
-	}
+	return readJSON(w, r, dst, false, fields...)
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, dst any, optional bool, fields ...string) bool {
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 	var large *http.MaxBytesError
 	if errors.As(err, &large) {
 		problem(w, 413, "large")
+		return false
+	}
+	if optional && err == nil && len(b) == 0 {
+		return true
+	}
+	media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaErr != nil || media != "application/json" {
+		problem(w, 415, "media")
 		return false
 	}
 	if len(fields) > 0 && !validFields(b, fields) {
@@ -281,10 +290,10 @@ func (a *adapter) Logout(w http.ResponseWriter, r *http.Request, _ api.LogoutPar
 
 func (a *adapter) ChangePassword(w http.ResponseWriter, r *http.Request, _ api.ChangePasswordParams) {
 	var v api.Replacement
-	if !readBody(w, r, &v) {
+	if !readBody(w, r, &v, "new_password", "current_password", "challenge", "totp_code", "recovery_code") {
 		return
 	}
-	a.finish(w, a.service.ChangePassword(r.Context(), cookie(r, a.token), a.proof(r), v.CurrentPassword, v.NewPassword))
+	a.finish(w, a.service.ChangePassword(r.Context(), cookie(r, a.token), a.proof(r), v.NewPassword, credentialInput(v.CurrentPassword, v.Challenge, v.TotpCode, v.RecoveryCode)))
 }
 
 // Reject null, duplicate and case-folded proof fields before decoding pointers.
@@ -346,10 +355,12 @@ func (a *adapter) CompleteLogin(w http.ResponseWriter, r *http.Request, _ api.Co
 }
 
 func (a *adapter) BeginTOTP(w http.ResponseWriter, r *http.Request, _ api.BeginTOTPParams) {
-	if !emptyBody(w, r) {
+	proof, ok := optionalProof(w, r)
+	if !ok {
 		return
 	}
-	v, err := a.service.BeginTOTP(r.Context(), cookie(r, a.token), a.proof(r))
+
+	v, err := a.service.BeginTOTP(r.Context(), cookie(r, a.token), a.proof(r), proof)
 	if err != nil {
 		failure(w, err)
 		return
@@ -371,11 +382,12 @@ func (a *adapter) ConfirmTOTP(w http.ResponseWriter, r *http.Request, _ api.Conf
 }
 
 func (a *adapter) DisableTOTP(w http.ResponseWriter, r *http.Request, _ api.DisableTOTPParams) {
-	var v api.Disablement
-	if !readBody(w, r, &v, "current_password", "totp_code", "recovery_code") {
+	proof, ok := optionalProof(w, r)
+	if !ok {
 		return
 	}
-	err := a.service.DisableTOTP(r.Context(), cookie(r, a.token), a.proof(r), v.CurrentPassword, proofInput(v.TotpCode, v.RecoveryCode))
+
+	err := a.service.DisableTOTP(r.Context(), cookie(r, a.token), a.proof(r), proof)
 	if err != nil {
 		failure(w, err)
 		return
@@ -415,10 +427,12 @@ func (a *adapter) options(w http.ResponseWriter, v PasskeyOptions, err error) {
 }
 
 func (a *adapter) BeginRegistration(w http.ResponseWriter, r *http.Request, _ api.BeginRegistrationParams) {
-	if !emptyBody(w, r) {
+	proof, ok := optionalProof(w, r)
+	if !ok {
 		return
 	}
-	v, err := a.service.BeginRegistration(r.Context(), cookie(r, a.token), a.proof(r), a.origin)
+
+	v, err := a.service.BeginRegistration(r.Context(), cookie(r, a.token), a.proof(r), a.origin, proof)
 	a.options(w, v, err)
 }
 
@@ -512,10 +526,12 @@ func (a *adapter) ListPasskeys(w http.ResponseWriter, r *http.Request, params ap
 }
 
 func (a *adapter) RemovePasskey(w http.ResponseWriter, r *http.Request, id api.CredentialID, _ api.RemovePasskeyParams) {
-	if !emptyBody(w, r) {
+	proof, ok := optionalProof(w, r)
+	if !ok {
 		return
 	}
-	if err := a.service.RemovePasskey(r.Context(), cookie(r, a.token), a.proof(r), id); err != nil {
+
+	if err := a.service.RemovePasskey(r.Context(), cookie(r, a.token), a.proof(r), id, proof); err != nil {
 		failure(w, err)
 		return
 	}
@@ -543,7 +559,7 @@ func (a *adapter) StartOIDCLink(w http.ResponseWriter, r *http.Request, _ api.St
 
 func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, kind string) {
 	var choice api.ProviderChoice
-	if !readBody(w, r, &choice, "provider") {
+	if kind != "link" && kind != "credential" && !readBody(w, r, &choice, "provider") {
 		return
 	}
 	var start OIDCStart
@@ -551,8 +567,20 @@ func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, kind str
 	switch kind {
 	case "deletion":
 		start, err = a.service.StartDeletionOIDC(r.Context(), choice.Provider, cookie(r, a.token), a.proof(r))
+	case "credential":
+		var v api.CredentialProvider
+		if !readBody(w, r, &v, "provider", "operation") {
+			return
+		}
+		choice.Provider = v.Provider
+		start, err = a.service.StartCredentialOIDC(r.Context(), v.Provider, cookie(r, a.token), a.proof(r), CredentialOperation(v.Operation))
 	case "link":
-		start, err = a.service.StartOIDCLink(r.Context(), choice.Provider, cookie(r, a.token), a.proof(r))
+		var v api.LinkInput
+		if !readBody(w, r, &v, "provider", "current_password", "challenge", "totp_code", "recovery_code") {
+			return
+		}
+		choice.Provider = v.Provider
+		start, err = a.service.StartOIDCLink(r.Context(), v.Provider, cookie(r, a.token), a.proof(r), credentialInput(v.CurrentPassword, v.Challenge, v.TotpCode, v.RecoveryCode))
 	default:
 		start, err = a.service.StartOIDC(r.Context(), choice.Provider)
 	}
@@ -603,6 +631,11 @@ func (a *adapter) callback(w http.ResponseWriter, r *http.Request, id, raw strin
 		return
 	}
 	g, err := a.service.CompleteOIDC(r.Context(), id, cookie(r, a.service.oidc.cookie), v.Get("state"), v.Get("code"))
+	var credential *CredentialChallenge
+	if errors.As(err, &credential) {
+		respond(w, 202, api.Challenge{Challenge: credential.Challenge, ExpiresAt: credential.ExpiresAt})
+		return
+	}
 	var challenge *DeletionChallenge
 	if errors.As(err, &challenge) {
 		respond(w, 202, api.Challenge{Challenge: challenge.Challenge, ExpiresAt: challenge.ExpiresAt})
@@ -656,10 +689,10 @@ func apiKeyMetadata(k APIKey) api.APIKey {
 
 func (a *adapter) CreateAPIKey(w http.ResponseWriter, r *http.Request, _ api.CreateAPIKeyParams) {
 	var body api.APIKeyInput
-	if !readBody(w, r, &body, "name", "scope", "expires_at") {
+	if !readBody(w, r, &body, "name", "scope", "expires_at", "current_password", "challenge", "totp_code", "recovery_code") {
 		return
 	}
-	g, err := a.service.CreateAPIKey(r.Context(), cookie(r, a.token), a.proof(r), body.Name, body.Scope, body.ExpiresAt)
+	g, err := a.service.CreateAPIKey(r.Context(), cookie(r, a.token), a.proof(r), body.Name, body.Scope, body.ExpiresAt, credentialInput(body.CurrentPassword, body.Challenge, body.TotpCode, body.RecoveryCode))
 	if err != nil {
 		failure(w, err)
 		return
@@ -752,4 +785,74 @@ func (a *adapter) FinishDeletionPasskey(w http.ResponseWriter, r *http.Request, 
 
 func (a *adapter) StartDeletionOIDC(w http.ResponseWriter, r *http.Request, _ api.StartDeletionOIDCParams) {
 	a.providerStart(w, r, "deletion")
+}
+
+func (a *adapter) BeginCredentialPasskey(w http.ResponseWriter, r *http.Request, _ api.BeginCredentialPasskeyParams) {
+	var v api.CredentialIntent
+	if !readBody(w, r, &v, "operation") {
+		return
+	}
+	options, err := a.service.BeginCredentialPasskey(r.Context(), cookie(r, a.token), a.proof(r), a.origin, CredentialOperation(v.Operation))
+	a.options(w, options, err)
+}
+
+func (a *adapter) FinishCredentialPasskey(w http.ResponseWriter, r *http.Request, _ api.FinishCredentialPasskeyParams) {
+	browser, body, ok := a.credentialBody(w, r)
+	if !ok {
+		return
+	}
+	challenge, err := a.service.FinishCredentialPasskey(r.Context(), cookie(r, a.token), a.proof(r), a.origin, browser, body)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 202, api.Challenge{Challenge: challenge.Challenge, ExpiresAt: challenge.ExpiresAt})
+}
+
+func (a *adapter) StartCredentialOIDC(w http.ResponseWriter, r *http.Request, _ api.StartCredentialOIDCParams) {
+	a.providerStart(w, r, "credential")
+}
+
+func credentialInput(password, challenge, code, recovery *string) CredentialProof {
+	p := CredentialProof{Factor: proofInput(code, recovery)}
+	if password != nil {
+		p.Password = *password
+	}
+	if challenge != nil {
+		p.Challenge = *challenge
+	}
+	return p
+}
+
+func optionalProof(w http.ResponseWriter, r *http.Request) (CredentialProof, bool) {
+	var v api.CredentialProof
+	if !readJSON(w, r, &v, true, "current_password", "challenge", "totp_code", "recovery_code") {
+		return CredentialProof{}, false
+	}
+	return credentialInput(v.CurrentPassword, v.Challenge, v.TotpCode, v.RecoveryCode), true
+}
+
+func (a *adapter) UnlinkOIDC(w http.ResponseWriter, r *http.Request, _ api.UnlinkOIDCParams) {
+	var v api.UnlinkInput
+	if !readBody(w, r, &v, "provider", "subject", "current_password", "challenge", "totp_code", "recovery_code") {
+		return
+	}
+	if err := a.service.UnlinkOIDC(r.Context(), v.Provider, v.Subject, cookie(r, a.token), a.proof(r), credentialInput(v.CurrentPassword, v.Challenge, v.TotpCode, v.RecoveryCode)); err != nil {
+		failure(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (a *adapter) RegenerateRecoveryCodes(w http.ResponseWriter, r *http.Request, _ api.RegenerateRecoveryCodesParams) {
+	proof, ok := optionalProof(w, r)
+	if !ok {
+		return
+	}
+	codes, err := a.service.RegenerateRecoveryCodes(r.Context(), cookie(r, a.token), a.proof(r), proof)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 200, api.RecoveryCodes{RecoveryCodes: codes.Codes})
 }

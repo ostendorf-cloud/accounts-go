@@ -40,7 +40,7 @@ func (m *keyMemory) Active(_ context.Context, h [32]byte, _ time.Time) (Credenti
 	return Credential{Account: m.g.Account}, sha256.Sum256([]byte(m.g.CSRF)), nil
 }
 
-func (m *keyMemory) SaveAPIKey(_ context.Context, _ Credential, _ [32]byte, _ Clock, k APIKey, h [32]byte, limit int) error {
+func (m *keyMemory) SaveAPIKey(_ context.Context, _ Credential, _ [32]byte, _ Clock, k APIKey, h [32]byte, limit int, _ Authorization) error {
 	if limit == 1 && m.key.ID != uuid.Nil {
 		return ErrConflict
 	}
@@ -95,7 +95,7 @@ func TestAPIKeys(t *testing.T) {
 	s, g := keySetup(t)
 	off, err := New(s.cfg)
 	must(t, err)
-	_, err = off.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil)
+	_, err = off.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
 	expectError(t, err, ErrForbidden)
 	cfg := keyPolicy()
 	for _, bad := range []APIKeyConfig{{Prefix: "demo", Use: cfg.Use}, {Prefix: "demo", Create: cfg.Create}, {Create: cfg.Create, Use: cfg.Use}, {Prefix: " ", Create: cfg.Create, Use: cfg.Use}, {Prefix: "x", Limit: -1, Create: cfg.Create, Use: cfg.Use}} {
@@ -110,14 +110,14 @@ func TestAPIKeys(t *testing.T) {
 	}{
 		{" ", "read", nil, ErrInvalid}, {"demo", "", nil, ErrInvalid}, {"demo", "admin", nil, ErrForbidden}, {"demo", "read", &now.now, ErrInvalid},
 	} {
-		grant, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, tc.name, tc.scope, tc.expiry)
+		grant, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, tc.name, tc.scope, tc.expiry, CredentialProof{})
 		expectError(t, err, tc.want)
 		if grant.Secret() != "" {
 			t.Fatal("failed grant")
 		}
 	}
 	expiry := now.now.Add(time.Minute)
-	k, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", &expiry)
+	k, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", &expiry, CredentialProof{})
 	must(t, err)
 	secret := k.Secret()
 	b, err := json.Marshal(k)
@@ -163,5 +163,55 @@ func TestAPIKeys(t *testing.T) {
 	must(t, err)
 	if len(keys) != 0 {
 		t.Fatal("revoked key visible")
+	}
+}
+
+func TestFreshSignIn(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	cfg.FreshAuthMaxAge = -1
+	_, err := New(cfg)
+	expectError(t, err, ErrInvalid)
+	for _, window := range []time.Duration{0, time.Minute} {
+		t.Run(window.String(), func(t *testing.T) {
+			cfg.FreshAuthMaxAge = window
+			base, err := New(cfg)
+			must(t, err)
+			s, err := base.WithAPIKeys(keyPolicy())
+			must(t, err)
+			c := cfg.Clock.(*clock)
+			at := c.now.Truncate(time.Microsecond)
+			c.now = at
+			g, err := s.Signup(ctx, "user"+window.String()+"@example.org", factorPassword)
+			must(t, err)
+			issue := func(p CredentialProof) error {
+				_, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, p)
+				return err
+			}
+			if window == 0 {
+				window = 10 * time.Minute
+			}
+			for _, tc := range []struct {
+				age  time.Duration
+				want error
+			}{
+				{-time.Nanosecond, ErrFreshAuthenticationRequired}, {0, nil}, {window, nil}, {window + time.Nanosecond, ErrFreshAuthenticationRequired},
+			} {
+				c.now = at.Add(tc.age)
+				err = issue(CredentialProof{})
+				if tc.want == nil {
+					must(t, err)
+				} else {
+					expectError(t, err, tc.want)
+				}
+			}
+			must(t, issue(CredentialProof{Password: factorPassword}))
+			expectError(t, issue(CredentialProof{}), ErrFreshAuthenticationRequired)
+			keys, _, err := s.ListAPIKeys(ctx, g.Token, 10, "")
+			must(t, err)
+			if len(keys) != 3 {
+				t.Fatal("unexpected key count", len(keys))
+			}
+		})
 	}
 }

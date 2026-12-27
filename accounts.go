@@ -27,11 +27,13 @@ type Clock interface{ Now() time.Time }
 // or "password_reset". Include client identity in the limit. With mail,
 // Admit must also work in a background context without a browser session.
 type Config struct {
-	Store    Store
-	Clock    Clock
-	Lifetime time.Duration
-	Admit    func(context.Context, Account) bool
-	Allow    func(context.Context, string) bool
+	// FreshAuthMaxAge defaults to ten minutes. Negative values are invalid.
+	FreshAuthMaxAge time.Duration
+	Store           Store
+	Clock           Clock
+	Lifetime        time.Duration
+	Admit           func(context.Context, Account) bool
+	Allow           func(context.Context, string) bool
 }
 
 // Service manages accounts and sessions. Use New to construct one.
@@ -68,7 +70,10 @@ var (
 
 // New validates the required dependencies.
 func New(c Config) (*Service, error) {
-	if c.Store == nil || c.Clock == nil || c.Admit == nil || c.Allow == nil || c.Lifetime < time.Second {
+	if c.FreshAuthMaxAge == 0 {
+		c.FreshAuthMaxAge = 10 * time.Minute
+	}
+	if c.FreshAuthMaxAge < 0 || c.Store == nil || c.Clock == nil || c.Admit == nil || c.Allow == nil || c.Lifetime < time.Second {
 		return nil, ErrInvalid
 	}
 	return &Service{cfg: c}, nil
@@ -196,23 +201,23 @@ func (s *Service) Logout(ctx context.Context, token, csrf string) error {
 	return s.cfg.Store.Revoke(ctx, h, s.cfg.Clock.Now())
 }
 
-// ChangePassword verifies the old password and ends all sessions.
-func (s *Service) ChangePassword(ctx context.Context, token, csrf, old, next string) error {
+// ChangePassword sets or replaces the password and ends all sessions.
+func (s *Service) ChangePassword(ctx context.Context, token, csrf, next string, proof CredentialProof) error {
 	c, h, err := s.authorize(ctx, token, &csrf)
 	if err != nil {
 		return err
 	}
-	if !valid(old, 1) || !valid(next, 10) {
+	if !valid(next, 10) {
 		return ErrInvalid
 	}
-	if !s.cfg.Allow(ctx, c.EmailKey) {
+	if proof == (CredentialProof{}) && !s.cfg.Allow(ctx, c.EmailKey) {
 		return ErrLimited
 	}
-	if !password.Verify(c.PasswordHash, old) {
-		return ErrUnauthorized
+	a, err := s.authorization(ctx, c, proof)
+	if err != nil {
+		return err
 	}
-	hash := password.Hash(next)
-	return s.cfg.Store.ReplacePassword(ctx, c, h, hash, s.cfg.Clock.Now())
+	return factorError(s.cfg.Store.ReplacePassword(ctx, c, h, password.Hash(next), s.cfg.Clock, a))
 }
 
 func validAddress(email string) bool {

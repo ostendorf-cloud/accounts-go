@@ -17,10 +17,6 @@ SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash FROM public.sessions
 JOIN public.accounts a ON a.id=s.account_id
 WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>$2 AND a.deleted_at IS NULL;
 
--- name: LockSession :one
-SELECT id FROM public.sessions WHERE account_id=$1 AND token_hash=$2
-AND revoked_at IS NULL AND expires_at>$3 FOR UPDATE;
-
 -- name: Revoke :exec
 UPDATE public.sessions SET revoked_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time)
 WHERE token_hash=$1 AND revoked_at IS NULL;
@@ -124,8 +120,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11) ON CONFLICT DO NOTHING;
 -- name: UpdateKey :exec
 UPDATE public.passkey_credentials SET sign_count=$2,backup_state=$3,updated_at=$4 WHERE credential_id=$1 AND account_id=$5;
 
--- name: DeleteKey :execrows
-DELETE FROM public.passkey_credentials WHERE credential_id=$1 AND account_id=$2;
+-- name: DeleteKey :one
+DELETE FROM public.passkey_credentials WHERE credential_id=$1 AND account_id=$2 RETURNING public_key,created_at;
 
 -- name: LockKey :one
 SELECT credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at
@@ -302,5 +298,42 @@ DELETE FROM public.api_keys WHERE account_id=$1;
 -- name: EraseSessions :exec
 DELETE FROM public.sessions WHERE account_id=$1;
 
--- name: LockActiveOwner :one
-SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE;
+-- name: SaveAuthorization :exec
+INSERT INTO public.credential_authorizations
+(id,account_id,session_id,created_at,updated_at,expires_at,stage,operation,binding,credential_digest,verified,key_version,secret_ciphertext,failed_attempts,locked_until)
+VALUES ($1,$2,$3,$4,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14);
+
+-- name: RecentSignIn :one
+SELECT created_at,expires_at FROM public.credential_authorizations
+WHERE session_id=$1 AND account_id=$2 AND stage='session';
+
+-- name: Authorization :one
+SELECT id,operation,expires_at,credential_digest,verified FROM public.credential_authorizations
+WHERE session_id=$1 AND account_id=$2 AND stage=$3 AND binding=$4 FOR UPDATE;
+
+-- name: Setup :one
+SELECT id,session_id,created_at,expires_at,key_version,secret_ciphertext,failed_attempts,locked_until,credential_digest
+FROM public.credential_authorizations WHERE account_id=$1 AND key_version IS NOT NULL FOR UPDATE;
+
+-- name: FailSetup :exec
+UPDATE public.credential_authorizations SET failed_attempts=$2,locked_until=$3,updated_at=$4 WHERE id=$1;
+
+-- name: ConsumeAuthorization :exec
+DELETE FROM public.credential_authorizations WHERE id=$1;
+
+-- name: ClearAuthorizations :exec
+DELETE FROM public.credential_authorizations WHERE account_id=$1 AND (stage<>'session' OR sqlc.arg(include_sessions)::boolean);
+
+-- name: PruneAuthorizations :exec
+DELETE FROM public.credential_authorizations WHERE expires_at<=$1
+AND (failed_attempts=0 OR locked_until<=$1);
+
+-- name: UnlinkIdentity :one
+DELETE FROM public.oidc_identities WHERE account_id=$1 AND issuer=$2 AND subject=$3 RETURNING created_at;
+
+-- name: ForgetCredentialLogin :exec
+DELETE FROM public.totp_challenges WHERE password_digest=$1
+AND enrollment_id IN (SELECT id FROM public.totp_enrollments WHERE account_id=$2);
+
+-- name: ForgetCredentialDeletion :exec
+DELETE FROM public.deletion_challenges WHERE account_id=$1 AND credential_digest=$2;

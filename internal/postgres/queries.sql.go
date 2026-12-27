@@ -121,6 +121,44 @@ func (q *Queries) AttachIdentity(ctx context.Context, arg AttachIdentityParams) 
 	return result.RowsAffected(), nil
 }
 
+const authorization = `-- name: Authorization :one
+SELECT id,operation,expires_at,credential_digest,verified FROM public.credential_authorizations
+WHERE session_id=$1 AND account_id=$2 AND stage=$3 AND binding=$4 FOR UPDATE
+`
+
+type AuthorizationParams struct {
+	SessionID uuid.UUID
+	AccountID uuid.UUID
+	Stage     string
+	Binding   []byte
+}
+
+type AuthorizationRow struct {
+	ID               uuid.UUID
+	Operation        string
+	ExpiresAt        time.Time
+	CredentialDigest []byte
+	Verified         *bool
+}
+
+func (q *Queries) Authorization(ctx context.Context, arg AuthorizationParams) (AuthorizationRow, error) {
+	row := q.db.QueryRow(ctx, authorization,
+		arg.SessionID,
+		arg.AccountID,
+		arg.Stage,
+		arg.Binding,
+	)
+	var i AuthorizationRow
+	err := row.Scan(
+		&i.ID,
+		&i.Operation,
+		&i.ExpiresAt,
+		&i.CredentialDigest,
+		&i.Verified,
+	)
+	return i, err
+}
+
 const beginFactor = `-- name: BeginFactor :exec
 INSERT INTO public.totp_enrollments(id,account_id,session_id,key_version,secret_ciphertext,pending_expires_at,failed_attempts,locked_until,created_at,updated_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
@@ -176,6 +214,29 @@ func (q *Queries) ChallengeAccount(ctx context.Context, challengeHash []byte) (C
 		&i.PasswordHash,
 	)
 	return i, err
+}
+
+const clearAuthorizations = `-- name: ClearAuthorizations :exec
+DELETE FROM public.credential_authorizations WHERE account_id=$1 AND (stage<>'session' OR $2::boolean)
+`
+
+type ClearAuthorizationsParams struct {
+	AccountID       uuid.UUID
+	IncludeSessions bool
+}
+
+func (q *Queries) ClearAuthorizations(ctx context.Context, arg ClearAuthorizationsParams) error {
+	_, err := q.db.Exec(ctx, clearAuthorizations, arg.AccountID, arg.IncludeSessions)
+	return err
+}
+
+const consumeAuthorization = `-- name: ConsumeAuthorization :exec
+DELETE FROM public.credential_authorizations WHERE id=$1
+`
+
+func (q *Queries) ConsumeAuthorization(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, consumeAuthorization, id)
+	return err
 }
 
 const consumeChallenge = `-- name: ConsumeChallenge :exec
@@ -310,8 +371,8 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 	return err
 }
 
-const deleteKey = `-- name: DeleteKey :execrows
-DELETE FROM public.passkey_credentials WHERE credential_id=$1 AND account_id=$2
+const deleteKey = `-- name: DeleteKey :one
+DELETE FROM public.passkey_credentials WHERE credential_id=$1 AND account_id=$2 RETURNING public_key,created_at
 `
 
 type DeleteKeyParams struct {
@@ -319,12 +380,16 @@ type DeleteKeyParams struct {
 	AccountID    uuid.UUID
 }
 
-func (q *Queries) DeleteKey(ctx context.Context, arg DeleteKeyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteKey, arg.CredentialID, arg.AccountID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type DeleteKeyRow struct {
+	PublicKey []byte
+	CreatedAt time.Time
+}
+
+func (q *Queries) DeleteKey(ctx context.Context, arg DeleteKeyParams) (DeleteKeyRow, error) {
+	row := q.db.QueryRow(ctx, deleteKey, arg.CredentialID, arg.AccountID)
+	var i DeleteKeyRow
+	err := row.Scan(&i.PublicKey, &i.CreatedAt)
+	return i, err
 }
 
 const disableAccount = `-- name: DisableAccount :exec
@@ -473,6 +538,27 @@ func (q *Queries) FailFactor(ctx context.Context, arg FailFactorParams) error {
 	return err
 }
 
+const failSetup = `-- name: FailSetup :exec
+UPDATE public.credential_authorizations SET failed_attempts=$2,locked_until=$3,updated_at=$4 WHERE id=$1
+`
+
+type FailSetupParams struct {
+	ID             uuid.UUID
+	FailedAttempts int32
+	LockedUntil    pgtype.Timestamptz
+	UpdatedAt      time.Time
+}
+
+func (q *Queries) FailSetup(ctx context.Context, arg FailSetupParams) error {
+	_, err := q.db.Exec(ctx, failSetup,
+		arg.ID,
+		arg.FailedAttempts,
+		arg.LockedUntil,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
 const find = `-- name: Find :one
 SELECT id,email,email_key,password_hash FROM public.accounts
 WHERE email_key=$1 AND deleted_at IS NULL
@@ -495,6 +581,35 @@ func (q *Queries) Find(ctx context.Context, emailKey string) (FindRow, error) {
 		&i.PasswordHash,
 	)
 	return i, err
+}
+
+const forgetCredentialDeletion = `-- name: ForgetCredentialDeletion :exec
+DELETE FROM public.deletion_challenges WHERE account_id=$1 AND credential_digest=$2
+`
+
+type ForgetCredentialDeletionParams struct {
+	AccountID        uuid.UUID
+	CredentialDigest []byte
+}
+
+func (q *Queries) ForgetCredentialDeletion(ctx context.Context, arg ForgetCredentialDeletionParams) error {
+	_, err := q.db.Exec(ctx, forgetCredentialDeletion, arg.AccountID, arg.CredentialDigest)
+	return err
+}
+
+const forgetCredentialLogin = `-- name: ForgetCredentialLogin :exec
+DELETE FROM public.totp_challenges WHERE password_digest=$1
+AND enrollment_id IN (SELECT id FROM public.totp_enrollments WHERE account_id=$2)
+`
+
+type ForgetCredentialLoginParams struct {
+	PasswordDigest []byte
+	AccountID      uuid.UUID
+}
+
+func (q *Queries) ForgetCredentialLogin(ctx context.Context, arg ForgetCredentialLoginParams) error {
+	_, err := q.db.Exec(ctx, forgetCredentialLogin, arg.PasswordDigest, arg.AccountID)
+	return err
 }
 
 const forgetMail = `-- name: ForgetMail :exec
@@ -855,17 +970,6 @@ func (q *Queries) LockAccount(ctx context.Context, arg LockAccountParams) (uuid.
 	return id, err
 }
 
-const lockActiveOwner = `-- name: LockActiveOwner :one
-SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE
-`
-
-func (q *Queries) LockActiveOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockActiveOwner, id)
-	var id_2 uuid.UUID
-	err := row.Scan(&id_2)
-	return id_2, err
-}
-
 const lockAuthorizer = `-- name: LockAuthorizer :one
 SELECT id,expires_at FROM public.sessions WHERE account_id=$1 AND token_hash=$2 AND revoked_at IS NULL FOR UPDATE
 `
@@ -1081,24 +1185,6 @@ func (q *Queries) LockMail(ctx context.Context, arg LockMailParams) (time.Time, 
 	return expires_at, err
 }
 
-const lockSession = `-- name: LockSession :one
-SELECT id FROM public.sessions WHERE account_id=$1 AND token_hash=$2
-AND revoked_at IS NULL AND expires_at>$3 FOR UPDATE
-`
-
-type LockSessionParams struct {
-	AccountID uuid.UUID
-	TokenHash []byte
-	ExpiresAt time.Time
-}
-
-func (q *Queries) LockSession(ctx context.Context, arg LockSessionParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockSession, arg.AccountID, arg.TokenHash, arg.ExpiresAt)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const mailAddress = `-- name: MailAddress :one
 SELECT email,(email_verified_at IS NOT NULL)::boolean AS verified
 FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
@@ -1234,6 +1320,16 @@ func (q *Queries) PendingDeletions(ctx context.Context, arg PendingDeletionsPara
 	return items, nil
 }
 
+const pruneAuthorizations = `-- name: PruneAuthorizations :exec
+DELETE FROM public.credential_authorizations WHERE expires_at<=$1
+AND (failed_attempts=0 OR locked_until<=$1)
+`
+
+func (q *Queries) PruneAuthorizations(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneAuthorizations, expiresAt)
+	return err
+}
+
 const pruneCeremonies = `-- name: PruneCeremonies :exec
 DELETE FROM public.passkey_ceremonies WHERE expires_at<=$1
 `
@@ -1259,6 +1355,28 @@ DELETE FROM public.oidc_attempts WHERE expires_at<=$1
 func (q *Queries) PruneOIDC(ctx context.Context, expiresAt time.Time) error {
 	_, err := q.db.Exec(ctx, pruneOIDC, expiresAt)
 	return err
+}
+
+const recentSignIn = `-- name: RecentSignIn :one
+SELECT created_at,expires_at FROM public.credential_authorizations
+WHERE session_id=$1 AND account_id=$2 AND stage='session'
+`
+
+type RecentSignInParams struct {
+	SessionID uuid.UUID
+	AccountID uuid.UUID
+}
+
+type RecentSignInRow struct {
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+func (q *Queries) RecentSignIn(ctx context.Context, arg RecentSignInParams) (RecentSignInRow, error) {
+	row := q.db.QueryRow(ctx, recentSignIn, arg.SessionID, arg.AccountID)
+	var i RecentSignInRow
+	err := row.Scan(&i.CreatedAt, &i.ExpiresAt)
+	return i, err
 }
 
 const replace = `-- name: Replace :exec
@@ -1378,6 +1496,49 @@ type RevokeOthersParams struct {
 
 func (q *Queries) RevokeOthers(ctx context.Context, arg RevokeOthersParams) error {
 	_, err := q.db.Exec(ctx, revokeOthers, arg.AccountID, arg.ID, arg.AtTime)
+	return err
+}
+
+const saveAuthorization = `-- name: SaveAuthorization :exec
+INSERT INTO public.credential_authorizations
+(id,account_id,session_id,created_at,updated_at,expires_at,stage,operation,binding,credential_digest,verified,key_version,secret_ciphertext,failed_attempts,locked_until)
+VALUES ($1,$2,$3,$4,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+`
+
+type SaveAuthorizationParams struct {
+	ID               uuid.UUID
+	AccountID        uuid.UUID
+	SessionID        uuid.UUID
+	CreatedAt        time.Time
+	ExpiresAt        time.Time
+	Stage            string
+	Operation        string
+	Binding          []byte
+	CredentialDigest []byte
+	Verified         *bool
+	KeyVersion       *string
+	SecretCiphertext []byte
+	FailedAttempts   int32
+	LockedUntil      pgtype.Timestamptz
+}
+
+func (q *Queries) SaveAuthorization(ctx context.Context, arg SaveAuthorizationParams) error {
+	_, err := q.db.Exec(ctx, saveAuthorization,
+		arg.ID,
+		arg.AccountID,
+		arg.SessionID,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+		arg.Stage,
+		arg.Operation,
+		arg.Binding,
+		arg.CredentialDigest,
+		arg.Verified,
+		arg.KeyVersion,
+		arg.SecretCiphertext,
+		arg.FailedAttempts,
+		arg.LockedUntil,
+	)
 	return err
 }
 
@@ -1573,6 +1734,40 @@ func (q *Queries) SaveOIDC(ctx context.Context, arg SaveOIDCParams) error {
 	return err
 }
 
+const setup = `-- name: Setup :one
+SELECT id,session_id,created_at,expires_at,key_version,secret_ciphertext,failed_attempts,locked_until,credential_digest
+FROM public.credential_authorizations WHERE account_id=$1 AND key_version IS NOT NULL FOR UPDATE
+`
+
+type SetupRow struct {
+	ID               uuid.UUID
+	SessionID        uuid.UUID
+	CreatedAt        time.Time
+	ExpiresAt        time.Time
+	KeyVersion       *string
+	SecretCiphertext []byte
+	FailedAttempts   int32
+	LockedUntil      pgtype.Timestamptz
+	CredentialDigest []byte
+}
+
+func (q *Queries) Setup(ctx context.Context, accountID uuid.UUID) (SetupRow, error) {
+	row := q.db.QueryRow(ctx, setup, accountID)
+	var i SetupRow
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.KeyVersion,
+		&i.SecretCiphertext,
+		&i.FailedAttempts,
+		&i.LockedUntil,
+		&i.CredentialDigest,
+	)
+	return i, err
+}
+
 const spendCode = `-- name: SpendCode :exec
 UPDATE public.totp_recovery_codes SET used_at=$2::timestamptz,updated_at=$2 WHERE id=$1
 `
@@ -1673,6 +1868,23 @@ func (q *Queries) TouchAPIKey(ctx context.Context, arg TouchAPIKeyParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const unlinkIdentity = `-- name: UnlinkIdentity :one
+DELETE FROM public.oidc_identities WHERE account_id=$1 AND issuer=$2 AND subject=$3 RETURNING created_at
+`
+
+type UnlinkIdentityParams struct {
+	AccountID uuid.UUID
+	Issuer    string
+	Subject   string
+}
+
+func (q *Queries) UnlinkIdentity(ctx context.Context, arg UnlinkIdentityParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, unlinkIdentity, arg.AccountID, arg.Issuer, arg.Subject)
+	var created_at time.Time
+	err := row.Scan(&created_at)
+	return created_at, err
 }
 
 const unusedCodes = `-- name: UnusedCodes :many

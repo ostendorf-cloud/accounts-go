@@ -25,7 +25,7 @@ type clock struct{ now time.Time }
 func (c *clock) Now() time.Time { return c.now }
 
 func config(store Store) Config {
-	return Config{store, &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, time.Hour, func(context.Context, Account) bool { return true }, func(context.Context, string) bool { return true }}
+	return Config{0, store, &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, time.Hour, func(context.Context, Account) bool { return true }, func(context.Context, string) bool { return true }}
 }
 
 func TestLegacy(t *testing.T) {
@@ -102,7 +102,7 @@ func TestStaleLogin(t *testing.T) {
 				t.Fatal(err)
 			}
 			if change == "password" {
-				err = s.ChangePassword(ctx, g.Token, g.CSRF, value, "updated phrase")
+				err = s.ChangePassword(ctx, g.Token, g.CSRF, "updated phrase", CredentialProof{Password: value})
 			} else {
 				owner, e := New(config(d.Store))
 				must(t, e)
@@ -134,7 +134,7 @@ func TestRevokedSnapshot(t *testing.T) {
 	c, _, err := store.Active(ctx, h, now)
 	must(t, err)
 	must(t, s.Logout(ctx, g.Token, g.CSRF))
-	if err = store.ReplacePassword(ctx, c, h, "unused", now); !errors.Is(err, ErrUnauthorized) {
+	if err = store.ReplacePassword(ctx, c, h, "unused", cfg.Clock, Authorization{MaxAge: time.Minute}); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("revoked change", err)
 	}
 }
@@ -214,7 +214,7 @@ func TestFactorLifecycle(t *testing.T) {
 	must(t, err)
 	other, err := s.Login(ctx, factorEmail, factorPassword)
 	must(t, err)
-	pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 	must(t, err)
 	code := authenticator(t, pending.URI, clock.now)
 	_, err = s.ConfirmTOTP(ctx, other.Token, other.CSRF, code)
@@ -222,7 +222,7 @@ func TestFactorLifecycle(t *testing.T) {
 	clock.now = pending.ExpiresAt
 	_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, pending.URI, clock.now))
 	expectError(t, err, ErrUnauthorized)
-	pending, err = s.BeginTOTP(ctx, g.Token, g.CSRF)
+	pending, err = s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 	must(t, err)
 	code = authenticator(t, pending.URI, clock.now)
 	delayed := delayedStore{cfg.Store, make(chan struct{}), make(chan struct{})}
@@ -237,11 +237,8 @@ func TestFactorLifecycle(t *testing.T) {
 	expectError(t, <-result, ErrUnauthorized)
 	_, err = s.Current(ctx, other.Token)
 	expectError(t, err, ErrUnauthorized)
-	_, err = s.BeginTOTP(ctx, g.Token, g.CSRF)
-	expectError(t, err, ErrConflict)
-	if err.Error() != "account or sign-in method conflict" {
-		t.Fatal("unexpected enrollment conflict message", err)
-	}
+	_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+	expectError(t, err, ErrFreshAuthenticationRequired)
 	h := challengeFor(t, s)
 	_, err = s.Current(ctx, h)
 	expectError(t, err, ErrUnauthorized)
@@ -260,7 +257,7 @@ func TestFactorLifecycle(t *testing.T) {
 			expectError(t, err, ErrUnauthorized)
 		}
 	}
-	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, factorPassword, proof), ErrLimited)
+	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword, Factor: proof}), ErrLimited)
 	_, err = s.CompleteLogin(ctx, challengeFor(t, s), proof)
 	expectError(t, err, ErrLimited)
 	clock.now = clock.now.Add(15 * time.Minute)
@@ -268,14 +265,14 @@ func TestFactorLifecycle(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 	h = challengeFor(t, s)
 	allowed = false
-	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, factorPassword, proof), ErrLimited)
+	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword, Factor: proof}), ErrLimited)
 	allowed = true
-	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, "wrong", proof), ErrUnauthorized)
-	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, factorPassword, Proof{}), ErrInvalid)
-	must(t, s.DisableTOTP(ctx, g.Token, g.CSRF, factorPassword, proof))
+	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: "wrong", Factor: proof}), ErrUnauthorized)
+	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword, Factor: Proof{}}), ErrUnauthorized)
+	must(t, s.DisableTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword, Factor: proof}))
 	_, err = s.Login(ctx, factorEmail, factorPassword)
 	must(t, err)
-	next, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	next, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
 	fresh, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, next.URI, clock.now))
 	must(t, err)
@@ -285,7 +282,7 @@ func TestFactorLifecycle(t *testing.T) {
 	h = challengeFor(t, s)
 	_, err = s.CompleteLogin(ctx, h, Proof{RecoveryCode: codes.Codes[1]})
 	expectError(t, err, ErrUnauthorized)
-	must(t, s.ChangePassword(ctx, g.Token, g.CSRF, factorPassword, "replacement phrase"))
+	must(t, s.ChangePassword(ctx, g.Token, g.CSRF, "replacement phrase", CredentialProof{Password: factorPassword, Factor: proof}))
 	_, err = s.CompleteLogin(ctx, h, proof)
 	expectError(t, err, ErrUnauthorized)
 }
@@ -323,7 +320,7 @@ func TestPendingAttempts(t *testing.T) {
 	g, err := s.Signup(ctx, factorEmail, factorPassword)
 	must(t, err)
 	for i := range 5 {
-		pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+		pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 		must(t, err)
 		wrong := wrongAuthenticatorCode(t, pending.URI, cfg.Clock.Now())
 		_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, wrong)
@@ -333,10 +330,10 @@ func TestPendingAttempts(t *testing.T) {
 			expectError(t, err, ErrUnauthorized)
 		}
 	}
-	_, err = s.BeginTOTP(ctx, g.Token, g.CSRF)
+	_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 	expectError(t, err, ErrLimited)
 	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(15 * time.Minute)
-	pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
 	cfg.Store = revokingStore{cfg.Store.(TOTPStore), func() error { return s.Logout(ctx, g.Token, g.CSRF) }}
 	replica, err := NewWithTOTP(cfg, testKeys())
@@ -566,7 +563,7 @@ func TestMail(t *testing.T) {
 	enabled, err := s.WithAPIKeys(keyPolicy())
 	must(t, err)
 	issue := func(g Grant) (APIKeyGrant, error) {
-		return enabled.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil)
+		return enabled.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
 	}
 	key, err := issue(g)
 	must(t, err)
@@ -623,7 +620,7 @@ func TestMail(t *testing.T) {
 	link = reset()
 	preserved, err := issue(g)
 	must(t, err)
-	must(t, s.ChangePassword(ctx, g.Token, g.CSRF, next, factorPassword))
+	must(t, s.ChangePassword(ctx, g.Token, g.CSRF, factorPassword, CredentialProof{Password: next}))
 	_, err = enabled.VerifyAPIKey(ctx, preserved.Secret(), "mcp", "read")
 	must(t, err)
 	expectError(t, s.ResetPassword(ctx, link.Token, next), ErrInvalid)
@@ -648,7 +645,7 @@ func TestMailFactors(t *testing.T) {
 	_, err = assertion(t, s, key, 13, 1)()
 	must(t, err)
 	b.take(t, NewSignIn, factorEmail)
-	p, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	p, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 	must(t, err)
 	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, p.URI, cfg.Clock.Now()))
 	must(t, err)
@@ -682,4 +679,97 @@ func TestMailProvider(t *testing.T) {
 	_, err = f.login(t, s)
 	must(t, err)
 	b.take(t, NewSignIn, g.Account.Email)
+}
+
+func TestFactorReplacement(t *testing.T) {
+	ctx := t.Context()
+	s, _, g, _ := passkeySetup(t)
+	old := confirmForDeletion(t, s, g)
+	proof := func(i int) CredentialProof {
+		return CredentialProof{Password: factorPassword, Factor: Proof{RecoveryCode: old.Codes[i]}}
+	}
+	_, err := s.RegenerateRecoveryCodes(ctx, g.Token, g.CSRF, CredentialProof{})
+	expectError(t, err, ErrFreshAuthenticationRequired)
+	pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF, proof(0))
+	must(t, err)
+	now := s.cfg.Clock.Now()
+	_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, wrongAuthenticatorCode(t, pending.URI, now))
+	expectError(t, err, ErrUnauthorized)
+	other, err := s.CompleteLogin(ctx, challengeFor(t, s), proof(1).Factor)
+	must(t, err)
+	before := challengeFor(t, s)
+	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, pending.URI, now))
+	must(t, err)
+	_, err = s.Current(ctx, other.Token)
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.CompleteLogin(ctx, before, proof(2).Factor)
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.RegenerateRecoveryCodes(ctx, g.Token, g.CSRF, proof(2))
+	expectError(t, err, ErrUnauthorized)
+	p := CredentialProof{Password: factorPassword, Factor: Proof{RecoveryCode: codes.Codes[0]}}
+	next, err := s.RegenerateRecoveryCodes(ctx, g.Token, g.CSRF, p)
+	must(t, err)
+	p.Factor.RecoveryCode = codes.Codes[1]
+	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, p), ErrUnauthorized)
+	fresh, err := s.CompleteLogin(ctx, challengeFor(t, s), Proof{RecoveryCode: next.Codes[0]})
+	must(t, err)
+	_, err = s.RegenerateRecoveryCodes(ctx, fresh.Token, fresh.CSRF, CredentialProof{})
+	must(t, err)
+	must(t, s.DisableTOTP(ctx, fresh.Token, fresh.CSRF, CredentialProof{}))
+	_, err = s.BeginTOTP(ctx, fresh.Token, fresh.CSRF, CredentialProof{})
+	expectError(t, err, ErrFreshAuthenticationRequired)
+}
+
+func TestCredentialChanges(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _, g, f := passkeySetup(t)
+	s, _ = testProvider(t, s, "https://accounts.google.com")
+	s, err := s.WithAPIKeys(keyPolicy())
+	must(t, err)
+	c := s.cfg.Clock.(*clock)
+	c.now = c.now.Add(11 * time.Minute)
+	for _, tc := range []struct {
+		operation CredentialOperation
+		run       func(CredentialProof) error
+	}{
+		{RegisterPasskey, func(p CredentialProof) error {
+			_, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, p)
+			return err
+		}},
+		{RemovePasskey, func(p CredentialProof) error { return s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), p) }},
+		{LinkOIDC, func(p CredentialProof) error { _, err := s.StartOIDCLink(ctx, "demo", g.Token, g.CSRF, p); return err }},
+		{UnlinkOIDC, func(p CredentialProof) error { return s.UnlinkOIDC(ctx, "demo", "person", g.Token, g.CSRF, p) }},
+		{ChangePassword, func(p CredentialProof) error { return s.ChangePassword(ctx, g.Token, g.CSRF, "updated password", p) }},
+		{SetupTOTP, func(p CredentialProof) error { _, err := s.BeginTOTP(ctx, g.Token, g.CSRF, p); return err }},
+		{DisableTOTP, func(p CredentialProof) error { return s.DisableTOTP(ctx, g.Token, g.CSRF, p) }},
+		{RegenerateCodes, func(p CredentialProof) error {
+			_, err := s.RegenerateRecoveryCodes(ctx, g.Token, g.CSRF, p)
+			return err
+		}},
+		{CreateAPIKey, func(p CredentialProof) error {
+			_, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "report", "read", nil, p)
+			return err
+		}},
+	} {
+		t.Run(string(tc.operation), func(t *testing.T) {
+			expectError(t, tc.run(CredentialProof{}), ErrFreshAuthenticationRequired)
+		})
+	}
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	_, err = s.StartOIDCLink(ctx, "demo", g.Token, g.CSRF, CredentialProof{Password: factorPassword})
+	must(t, err)
+}
+
+func TestCredentialProofRedaction(t *testing.T) {
+	t.Parallel()
+	const value = "redaction fixture"
+	for _, input := range []any{CredentialProof{Password: value, Challenge: value, Factor: Proof{RecoveryCode: value}}, CredentialChallenge{Challenge: value}} {
+		data, err := json.Marshal(input)
+		must(t, err)
+		if strings.Contains(fmt.Sprintf("%v %#v %s", input, input, data), value) {
+			t.Fatal("exposed proof")
+		}
+	}
 }
