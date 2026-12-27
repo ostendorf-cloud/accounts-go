@@ -336,3 +336,37 @@ func TestPendingAttempts(t *testing.T) {
 	_, err = replica.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, pending.URI, cfg.Clock.Now()))
 	expectError(t, err, ErrUnauthorized)
 }
+
+func TestPasskeyConfig(t *testing.T) {
+	t.Parallel()
+	plain, err := New(config(NewPostgres(nil)))
+	must(t, err)
+	_, err = plain.BeginPasskeyLogin(t.Context(), rpOrigin)
+	expectError(t, err, ErrForbidden)
+	for name, change := range map[string]func(*PasskeyConfig){
+		"missing RP":      func(c *PasskeyConfig) { c.RPID = "" },
+		"public suffix":   func(c *PasskeyConfig) { c.RPID = "org" },
+		"foreign RP":      func(c *PasskeyConfig) { c.RPID = "ample.org" },
+		"name":            func(c *PasskeyConfig) { c.DisplayName = " " },
+		"cookie":          func(c *PasskeyConfig) { c.CookieName = "__Host-" },
+		"missing origins": func(c *PasskeyConfig) { c.Origins = nil },
+		"HTTP":            func(c *PasskeyConfig) { c.Origins = []string{"http://example.org"} },
+		"path":            func(c *PasskeyConfig) { c.Origins = []string{rpOrigin + "/"} },
+		"port":            func(c *PasskeyConfig) { c.Origins = []string{rpOrigin + ":65536"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := rpConfig()
+			change(&c)
+			_, err := plain.WithPasskeys(c)
+			expectError(t, err, ErrInvalid)
+		})
+	}
+	enabled, err := plain.WithPasskeys(rpConfig())
+	must(t, err)
+	_, err = enabled.Handler(rpOrigin, "__Host-passkey", "__Host-proof")
+	expectError(t, err, ErrInvalid)
+	_, err = enabled.Handler("https://unknown.example.org", "__Host-sid", "__Host-proof")
+	expectError(t, err, ErrInvalid)
+	_, err = plain.WithPasskeys(PasskeyConfig{"localhost", "Example", "__Host-passkey", []string{"https://localhost:8443"}})
+	must(t, err)
+}

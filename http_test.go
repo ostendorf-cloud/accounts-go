@@ -303,3 +303,157 @@ func TestFactorHTTP(t *testing.T) {
 	post(disable, `{"current_password":"synthetic example","recovery_code":"`+codes.RecoveryCodes[1]+`"}`, 204, "", nil)
 	post(login, credentials, 200, "", &account)
 }
+
+func TestPasskeyHTTP(t *testing.T) {
+	s, pool, g, f := passkeySetup(t)
+	ctx := t.Context()
+	handler, err := s.Handler(rpOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	const keys = "/v1/accounts/current/passkeys"
+	const reg = keys + "/registration"
+	const login = "/v1/sessions/passkeys"
+	const complete = "/v1/sessions/complete"
+	origin, csrf, token := rpOrigin, g.CSRF, g.Token
+	var browser string
+	request := func(method, path string, body []byte, status int) []byte {
+		t.Helper()
+		r := httptest.NewRequest(method, path, bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-CSRF-Token", csrf)
+		for name, value := range map[string]string{"__Host-sid": token, "__Host-proof": csrf, "__Host-passkey": browser} {
+			if value != "" {
+				r.AddCookie(&http.Cookie{Name: name, Value: value})
+			}
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		resp := w.Result()
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		if w.Code != status {
+			t.Fatalf("%s got %d want %d", path, w.Code, status)
+		}
+		if status >= 400 {
+			var problem api.Problem
+			must(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			if problem.Status != status || problem.Code == "" || resp.Header.Get("Content-Type") != "application/problem+json" {
+				t.Fatal("problem")
+			}
+		}
+		binding, sessionCookies := false, 0
+		for _, c := range resp.Cookies() {
+			if c.Name == "__Host-passkey" {
+				binding = true
+				if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Domain != "" {
+					t.Fatal("ceremony cookie")
+				}
+				if strings.HasSuffix(path, "/begin") {
+					if c.MaxAge != 300 || c.Value == "" {
+						t.Fatal("expiry")
+					}
+				} else if c.MaxAge != -1 || c.Value != "" {
+					t.Fatal("cookie retained")
+				}
+				browser = c.Value
+			} else {
+				sessionCookies++
+				switch c.Name {
+				case "__Host-sid":
+					token = c.Value
+				case "__Host-proof":
+					csrf = c.Value
+				default:
+					t.Fatal("cookie name")
+				}
+			}
+		}
+		if binding != (strings.HasSuffix(path, "/begin") && status == 200 || strings.HasSuffix(path, "/finish")) {
+			t.Fatal("cookie binding")
+		}
+		want := 0
+		if (path == complete || path == login+"/finish") && status == 200 || path == "/v1/sessions/current" && status == 204 {
+			want = 2
+		}
+		if sessionCookies != want {
+			t.Fatalf("%s session cookies %d", path, sessionCookies)
+		}
+		return w.Body.Bytes()
+	}
+	origin = "https://other.example.org"
+	request("POST", reg+"/begin", nil, 403)
+	origin = rpOrigin
+	csrf = ""
+	request("POST", reg+"/begin", nil, 403)
+	csrf = g.CSRF
+	opts := request("POST", reg+"/begin", nil, 200)
+	body := append(f.response(t, opts, 77, 0), bytes.Repeat([]byte(" "), 5000)...)
+	var key api.Passkey
+	must(t, json.Unmarshal(request("POST", reg+"/finish", body, 201), &key))
+	if key.Id != encodeID(f.id) || !key.CreatedAt.Equal(s.cfg.Clock.Now()) {
+		t.Fatal("key metadata")
+	}
+	var list api.Passkeys
+	must(t, json.Unmarshal(request("GET", keys, nil, 200), &list))
+	if len(list.Items) != 1 || list.Items[0] != key {
+		t.Fatal("list")
+	}
+	another, err := s.Signup(ctx, "other@example.org", factorPassword)
+	must(t, err)
+	token, csrf = another.Token, another.CSRF
+	must(t, json.Unmarshal(request("GET", keys, nil, 200), &list))
+	if len(list.Items) != 0 {
+		t.Fatal("foreign keys")
+	}
+	request("DELETE", keys+"/"+key.Id, nil, 401)
+	token, csrf = g.Token, g.CSRF
+	request("DELETE", "/v1/sessions/current", nil, 204)
+	signIn := func(flags byte, status int) string {
+		t.Helper()
+		opts := request("POST", login+"/begin", nil, 200)
+		result := request("POST", login+"/finish", f.response(t, opts, flags, 0), status)
+		if status == 202 {
+			var ch api.Challenge
+			must(t, json.Unmarshal(result, &ch))
+			if ch.Challenge == "" || !ch.ExpiresAt.Equal(s.cfg.Clock.Now().Add(5*time.Minute)) {
+				t.Fatal("challenge")
+			}
+			return ch.Challenge
+		}
+		var account api.Account
+		must(t, json.Unmarshal(result, &account))
+		if account.Id != g.Account.ID {
+			t.Fatal("account")
+		}
+		return ""
+	}
+	request("POST", login+"/begin", nil, 200)
+	request("POST", login+"/finish", make([]byte, 65537), 413)
+	signIn(9, 200)
+	setup, err := s.BeginTOTP(ctx, token, csrf)
+	must(t, err)
+	codes, err := s.ConfirmTOTP(ctx, token, csrf, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+	must(t, err)
+	signIn(13, 200)
+	ch := signIn(9, 202)
+	prove := func(ch, code string, status int) {
+		t.Helper()
+		data, err := json.Marshal(map[string]string{"challenge": ch, "recovery_code": code})
+		must(t, err)
+		request("POST", complete, data, status)
+	}
+	prove(ch, codes.Codes[0], 200)
+	prove(ch, codes.Codes[1], 401)
+	_, err = pool.Exec(ctx, "UPDATE passkey_credentials SET uv_initialized=false")
+	must(t, err)
+	ch = signIn(13, 202)
+	_, err = pool.Exec(ctx, "UPDATE accounts SET password_hash=NULL WHERE id=$1", g.Account.ID)
+	must(t, err)
+	request("DELETE", keys+"/"+key.Id, nil, 409)
+	prove(ch, codes.Codes[1], 200)
+	ch = signIn(13, 202)
+	spare := f
+	spare.id = []byte("alternate")
+	must(t, enrollKey(t, s, Grant{Token: token, CSRF: csrf}, spare))
+	request("DELETE", keys+"/"+key.Id, nil, 204)
+	prove(ch, codes.Codes[2], 401)
+}

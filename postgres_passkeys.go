@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package accounts
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/protocol/webauthncose"
+	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/ostendorf-cloud/accounts-go/internal/password"
+	db "github.com/ostendorf-cloud/accounts-go/internal/postgres"
+)
+
+var _ PasskeyStore = postgresStore{}
+
+func (p postgresStore) SaveCeremony(ctx context.Context, h [32]byte, c Ceremony, now time.Time) error {
+	q := db.New(p.pool)
+	if err := q.PruneCeremonies(ctx, now); err != nil {
+		return err
+	}
+	register := c.Kind == "register"
+	return q.SaveCeremony(ctx, db.SaveCeremonyParams{BrowserHash: h[:], Kind: c.Kind, RpID: c.RPID, Origin: c.Origin, AccountID: pgtype.UUID{Bytes: c.AccountID, Valid: register}, SessionID: pgtype.UUID{Bytes: c.SessionID, Valid: register}, SessionData: c.Data, CreatedAt: now, ExpiresAt: c.ExpiresAt})
+}
+
+func (p postgresStore) ConsumeCeremony(ctx context.Context, h [32]byte) (Ceremony, error) {
+	c, err := db.New(p.pool).TakeCeremony(ctx, h[:])
+	return Ceremony{c.Kind, c.RpID, c.Origin, c.AccountID.Bytes, c.SessionID.Bytes, c.SessionData, c.ExpiresAt}, lookupError(err)
+}
+
+func (p postgresStore) PasskeyOwner(ctx context.Context, id []byte) (Credential, error) {
+	a, err := db.New(p.pool).PasskeyOwner(ctx, id)
+	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
+}
+
+func (p postgresStore) manage(ctx context.Context, c Credential, h [32]byte, clock Clock, fn func(*db.Queries, uuid.UUID, time.Time) error) error {
+	return p.locked(ctx, c, func(q *db.Queries) error {
+		s, err := q.LockAuthorizer(ctx, db.LockAuthorizerParams{AccountID: c.ID, TokenHash: h[:]})
+		if err != nil {
+			return lookupError(err)
+		}
+		now := clock.Now().UTC()
+		if !now.Before(s.ExpiresAt) {
+			return ErrUnauthorized
+		}
+		return fn(q, s.ID, now)
+	})
+}
+
+func (p postgresStore) Passkeys(ctx context.Context, c Credential, h [32]byte, clock Clock) (uuid.UUID, []Passkey, error) {
+	var id uuid.UUID
+	list := []Passkey{}
+	err := p.manage(ctx, c, h, clock, func(q *db.Queries, s uuid.UUID, _ time.Time) error {
+		id = s
+		keys, err := q.AccountKeys(ctx, c.ID)
+		if err != nil {
+			return err
+		}
+		for _, k := range keys {
+			list = append(list, Passkey{base64.RawURLEncoding.EncodeToString(k.CredentialID), k.CreatedAt.UTC()})
+		}
+		return nil
+	})
+	return id, list, err
+}
+
+func (p postgresStore) RegisterPasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, state Ceremony, k webauthn.Credential) (Passkey, error) {
+	var result Passkey
+	err := p.manage(ctx, c, h, clock, func(q *db.Queries, s uuid.UUID, now time.Time) error {
+		if s != state.SessionID || state.AccountID != c.ID || !now.Before(state.ExpiresAt) {
+			return ErrUnauthorized
+		}
+		transports := make([]string, len(k.Transport))
+		for i, v := range k.Transport {
+			transports[i] = string(v)
+		}
+		now = now.Truncate(time.Microsecond)
+		n, err := q.SaveKey(ctx, db.SaveKeyParams{AccountID: c.ID, CredentialID: k.ID, PublicKey: k.PublicKey, SignCount: int64(k.Authenticator.SignCount), Aaguid: k.Authenticator.AAGUID, Transports: transports, BackupEligible: k.Flags.BackupEligible, BackupState: k.Flags.BackupState, UvInitialized: k.Flags.UserVerified, AttestationType: k.AttestationType, CreatedAt: now})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrConflict
+		}
+		result = Passkey{base64.RawURLEncoding.EncodeToString(k.ID), now}
+		return nil
+	})
+	return result, err
+}
+
+func (p postgresStore) RemovePasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte) error {
+	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, _ time.Time) error {
+		n, err := q.DeleteKey(ctx, db.DeleteKeyParams{AccountID: c.ID, CredentialID: id})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrUnauthorized
+		}
+		if password.Usable(c.PasswordHash) {
+			return nil
+		}
+		keys, err := q.AccountKeys(ctx, c.ID)
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if _, err := webauthncose.ParsePublicKey(key.PublicKey); err == nil {
+				return nil
+			}
+		}
+		return ErrConflict
+	})
+}
+
+// Use the existing first-factor digest slot. The domain prefix separates
+// this binding from a PHC hash. Counts and backup flags may change meanwhile.
+func keyDigest(k db.PasskeyCredential) [32]byte {
+	id := sha256.Sum256(k.CredentialID)
+	key := sha256.Sum256(k.PublicKey)
+	b := append([]byte("passkey\x00"), id[:]...)
+	b = append(b, key[:]...)
+	return sha256.Sum256(k.CreatedAt.UTC().AppendFormat(b, time.RFC3339Nano))
+}
+
+func checkBinding(ctx context.Context, q *db.Queries, c Credential, digest []byte) error {
+	if c.PasswordHash != nil {
+		hash := sha256.Sum256([]byte(*c.PasswordHash))
+		if bytes.Equal(hash[:], digest) {
+			return nil
+		}
+	}
+	keys, err := q.AccountKeys(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		hash := keyDigest(k)
+		if bytes.Equal(hash[:], digest) {
+			return nil
+		}
+	}
+	return ErrUnauthorized
+}
+
+func storedKey(k db.PasskeyCredential) webauthn.Credential {
+	key := webauthn.Credential{
+		ID: k.CredentialID, PublicKey: k.PublicKey, AttestationType: k.AttestationType,
+		Authenticator: webauthn.Authenticator{AAGUID: k.Aaguid, SignCount: uint32(k.SignCount)},
+		Flags:         webauthn.CredentialFlags{BackupEligible: k.BackupEligible, BackupState: k.BackupState, UserVerified: k.UvInitialized},
+	}
+	for _, v := range k.Transports {
+		key.Transport = append(key.Transport, protocol.AuthenticatorTransport(v))
+	}
+	return key
+}
+
+func (p postgresStore) AuthenticatePasskey(ctx context.Context, c Credential, clock Clock, a PasskeyAttempt, g Session) (bool, error) {
+	pending := false
+	err := p.locked(ctx, c, func(q *db.Queries) error {
+		k, err := q.LockKey(ctx, db.LockKeyParams{AccountID: c.ID, CredentialID: a.ID})
+		if err != nil {
+			return lookupError(err)
+		}
+		if k.SignCount != 0 && int64(a.Count) <= k.SignCount {
+			return ErrUnauthorized
+		}
+		if err = a.Verify(storedKey(k)); err != nil {
+			return err
+		}
+		now := clock.Now().UTC()
+		if !now.Before(a.ExpiresAt) || !now.Before(g.ExpiresAt) {
+			return ErrUnauthorized
+		}
+		if err = q.UpdateKey(ctx, db.UpdateKeyParams{AccountID: c.ID, CredentialID: k.CredentialID, SignCount: int64(a.Count), BackupState: a.BackupState, UpdatedAt: now}); err != nil {
+			return err
+		}
+		if !a.Verified || !k.UvInitialized {
+			e, err := q.LockFactor(ctx, c.ID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if e.ConfirmedAt.Valid {
+				expiry := g.CreatedAt.Add(5 * time.Minute)
+				if a.ChallengeHash == nil || !now.Before(expiry) {
+					return ErrUnauthorized
+				}
+				id, err := uuid.NewV7()
+				if err != nil {
+					return err
+				}
+				pending = true
+				digest := keyDigest(k)
+				return q.StartChallenge(ctx, db.StartChallengeParams{ID: id, EnrollmentID: e.ID, ChallengeHash: a.ChallengeHash[:], PasswordDigest: digest[:], CreatedAt: now, ExpiresAt: expiry})
+			}
+		}
+		return insert(ctx, q, c.ID, g)
+	})
+	return pending, err
+}

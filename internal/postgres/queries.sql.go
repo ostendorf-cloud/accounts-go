@@ -299,16 +299,24 @@ func (q *Queries) HasFactor(ctx context.Context, accountID uuid.UUID) (bool, err
 }
 
 const lockAccount = `-- name: LockAccount :one
-SELECT id FROM public.accounts WHERE id=$1 AND password_hash=$2 AND deleted_at IS NULL FOR UPDATE
+SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
+AND password_hash IS NOT DISTINCT FROM $4::text AND email_key=$2 AND email=$3 FOR UPDATE
 `
 
 type LockAccountParams struct {
 	ID           uuid.UUID
+	EmailKey     string
+	Email        string
 	PasswordHash *string
 }
 
 func (q *Queries) LockAccount(ctx context.Context, arg LockAccountParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockAccount, arg.ID, arg.PasswordHash)
+	row := q.db.QueryRow(ctx, lockAccount,
+		arg.ID,
+		arg.EmailKey,
+		arg.Email,
+		arg.PasswordHash,
+	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -392,28 +400,34 @@ func (q *Queries) LockFactor(ctx context.Context, accountID uuid.UUID) (LockFact
 	return i, err
 }
 
-const lockPasskeyAccount = `-- name: LockPasskeyAccount :one
-SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
-AND password_hash IS NOT DISTINCT FROM $4::text AND email_key=$2 AND email=$3 FOR UPDATE
+const lockKey = `-- name: LockKey :one
+SELECT credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at
+FROM public.passkey_credentials WHERE account_id=$1 AND credential_id=$2 FOR UPDATE
 `
 
-type LockPasskeyAccountParams struct {
-	ID           uuid.UUID
-	EmailKey     string
-	Email        string
-	PasswordHash *string
+type LockKeyParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
 }
 
-func (q *Queries) LockPasskeyAccount(ctx context.Context, arg LockPasskeyAccountParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockPasskeyAccount,
-		arg.ID,
-		arg.EmailKey,
-		arg.Email,
-		arg.PasswordHash,
+func (q *Queries) LockKey(ctx context.Context, arg LockKeyParams) (PasskeyCredential, error) {
+	row := q.db.QueryRow(ctx, lockKey, arg.AccountID, arg.CredentialID)
+	var i PasskeyCredential
+	err := row.Scan(
+		&i.CredentialID,
+		&i.AccountID,
+		&i.PublicKey,
+		&i.SignCount,
+		&i.Transports,
+		&i.Aaguid,
+		&i.BackupEligible,
+		&i.BackupState,
+		&i.UvInitialized,
+		&i.AttestationType,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	return i, err
 }
 
 const lockSession = `-- name: LockSession :one

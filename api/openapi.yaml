@@ -4,9 +4,10 @@ info:
   title: Accounts
   version: 0.1.0
   description: |
-    Mount below any prefix. JSON bodies are limited to 4096 bytes.
+    Mount below any prefix. JSON bodies are limited to 4096 bytes except
+    passkey finishes (65536 bytes). Passkey finishes clear the ceremony cookie.
     Supply the exact configured Origin on writes. Cookie names shown
-    are examples. Both require the __Host- prefix and distinct nonempty
+    are examples. All require the __Host- prefix and distinct nonempty
     suffixes. Unknown paths return 404 and wrong methods return 405
     with Allow. All errors use Problem. The app limits password attempts.
     Five failed factor attempts lock both proof types for 15 minutes.
@@ -351,6 +352,227 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /v1/accounts/current/passkeys/registration/begin:
+    post:
+      tags: [Accounts]
+      operationId: BeginRegistration
+      summary: Start passkey registration
+      description: Require a resident key and user verification. Pass publicKey to navigator.credentials.create.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '200':
+          description: Start passkey registration.
+          headers:
+            Set-Cookie:
+              description: Five-minute Secure HttpOnly SameSite=Strict path / ceremony cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreationOptions'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/passkeys/registration/finish:
+    post:
+      tags: [Accounts]
+      operationId: FinishRegistration
+      summary: Register a passkey
+      description: Send the browser credential JSON in the same session. Duplicate IDs return 409.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+          Ceremony: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: PublicKeyCredential.toJSON() up to 65536 bytes.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Attestation'
+      responses:
+        '201':
+          description: Register a passkey.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Passkey'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/sessions/passkeys/begin:
+    post:
+      tags: [Accounts]
+      operationId: BeginPasskeyLogin
+      summary: Start discoverable sign-in
+      description: Pass publicKey to navigator.credentials.get without choosing an account.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '200':
+          description: Start discoverable sign-in.
+          headers:
+            Set-Cookie:
+              description: Five-minute Secure HttpOnly SameSite=Strict path / ceremony cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestOptions'
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/sessions/passkeys/finish:
+    post:
+      tags: [Accounts]
+      operationId: FinishPasskeyLogin
+      summary: Sign in with a passkey
+      description: Send the browser assertion JSON. Enrolled accounts need verified enrollment and current verification to skip the second factor.
+      security:
+        - Ceremony: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: PublicKeyCredential.toJSON() up to 65536 bytes.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assertion'
+      responses:
+        '200':
+          description: Sign in with a passkey.
+          headers:
+            Set-Cookie:
+              description: Fresh session and CSRF cookies.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '202':
+          description: Complete the challenge within five minutes. No session cookies.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Challenge'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/passkeys:
+    get:
+      tags: [Accounts]
+      operationId: ListPasskeys
+      summary: List your passkeys
+      description: Return IDs and creation times in credential ID order.
+      security:
+        - Session: []
+      responses:
+        '200':
+          description: List your passkeys.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Passkeys'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/passkeys/{credentialId}:
+    delete:
+      tags: [Accounts]
+      operationId: RemovePasskey
+      summary: Remove a passkey
+      description: Keep at least one sign-in method. Removing the last returns 409.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - name: credentialId
+          in: path
+          required: true
+          description: Unpadded base64url credential ID.
+          schema:
+            $ref: '#/components/schemas/CredentialID'
+      responses:
+        '204':
+          description: Remove a passkey.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   parameters:
     Origin:
@@ -362,6 +584,11 @@ components:
         type: string
         example: https://example.org
   securitySchemes:
+    Ceremony:
+      type: apiKey
+      in: cookie
+      name: __Host-passkey
+      description: Browser binding from the matching begin operation.
     Session:
       description: HttpOnly bearer cookie.
       type: apiKey
@@ -381,15 +608,150 @@ components:
     Error:
       description: |
         400 invalid input, 401 invalid credentials or session, 403 forbidden,
-        404 unknown route, 405 wrong method, 409 email or enrollment conflict, 413 too large,
+        404 unknown route, 405 wrong method, 409 duplicate, enrollment or last sign-in method conflict, 413 too large,
         415 wrong content type, 429 throttled, 500 internal failure.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    CredentialID:
+      type: string
+      pattern: '^[A-Za-z0-9_-]+$'
+      description: Unpadded base64url credential ID.
+      example: AQID
+    Passkey:
+      description: Public credential metadata for the current account.
+      type: object
+      required: [id, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/CredentialID'
+        created_at:
+          type: string
+          format: date-time
+          example: '2030-01-01T00:00:00Z'
+    Passkeys:
+      description: All credentials for the current account.
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Passkey'
+    CreationOptions:
+      description: Pass the decoded options to navigator.credentials.create.
+      example:
+        publicKey:
+          challenge: AQID
+          rp: {id: example.org, name: Example}
+          user: {id: AAAAAAAAAAAAAAAAAAAAAA, name: reader@example.org, displayName: Reader}
+          pubKeyCredParams: [{type: public-key, alg: -7}]
+          authenticatorSelection: {residentKey: required, userVerification: required}
+          attestation: none
+      type: object
+      required: [publicKey]
+      properties:
+        publicKey:
+          type: object
+          description: WebAuthn options with binary fields encoded as unpadded base64url.
+          required: [challenge, rp, user, pubKeyCredParams, authenticatorSelection, attestation]
+          properties:
+            challenge:
+              type: string
+            rp:
+              type: object
+            user:
+              type: object
+            pubKeyCredParams:
+              type: array
+              items:
+                type: object
+            authenticatorSelection:
+              type: object
+            attestation:
+              type: string
+    RequestOptions:
+      description: Discoverable sign-in has no allowCredentials list.
+      example:
+        publicKey: {challenge: AQID, rpId: example.org, userVerification: preferred}
+      type: object
+      required: [publicKey]
+      properties:
+        publicKey:
+          type: object
+          description: WebAuthn options with binary fields encoded as unpadded base64url.
+          required: [challenge, rpId, userVerification]
+          properties:
+            challenge:
+              type: string
+            rpId:
+              type: string
+            userVerification:
+              type: string
+    Assertion:
+      description: Browser assertion with a 16-byte account UUID handle.
+      example:
+        id: AQID
+        rawId: AQID
+        type: public-key
+        response: {clientDataJSON: e30, authenticatorData: AQID, signature: AQID, userHandle: AAAAAAAAAAAAAAAAAAAAAA}
+      type: object
+      required: [id, rawId, type, response]
+      properties:
+        id:
+          $ref: '#/components/schemas/CredentialID'
+        rawId:
+          $ref: '#/components/schemas/CredentialID'
+        type:
+          type: string
+          enum: [public-key]
+        response:
+          type: object
+          description: Authenticator response with unpadded base64url binary fields.
+          required: [clientDataJSON, authenticatorData, signature, userHandle]
+          properties:
+            clientDataJSON:
+              type: string
+            authenticatorData:
+              type: string
+            signature:
+              type: string
+            userHandle:
+              type: string
+    Attestation:
+      description: Browser response to credential creation.
+      example:
+        id: AQID
+        rawId: AQID
+        type: public-key
+        response: {clientDataJSON: e30, attestationObject: AQID, transports: [internal]}
+      type: object
+      required: [id, rawId, type, response]
+      properties:
+        id:
+          $ref: '#/components/schemas/CredentialID'
+        rawId:
+          $ref: '#/components/schemas/CredentialID'
+        type:
+          type: string
+          enum: [public-key]
+        response:
+          type: object
+          description: Authenticator response with unpadded base64url binary fields.
+          required: [clientDataJSON, attestationObject]
+          properties:
+            clientDataJSON:
+              type: string
+            transports:
+              type: array
+              items:
+                type: string
+            attestationObject:
+              type: string
     ChallengeValue:
-      description: Opaque login proof bound to the password and enrollment.
+      description: Opaque login proof bound to the first credential and enrollment.
       type: string
       pattern: '^[A-Za-z0-9_-]{43}$'
       example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ostendorf-cloud/accounts-go/internal/api"
+	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
 
 type adapter struct {
@@ -33,13 +34,11 @@ func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, e
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host || sessionName == csrfName {
 		return nil, ErrInvalid
 	}
-	for _, name := range []string{sessionName, csrfName} {
-		if suffix, ok := strings.CutPrefix(name, "__Host-"); !ok || suffix == "" {
-			return nil, ErrInvalid
-		}
-		if (&http.Cookie{Name: name, Secure: true, Path: "/"}).Valid() != nil {
-			return nil, ErrInvalid
-		}
+	if !hostCookie(sessionName) || !hostCookie(csrfName) {
+		return nil, ErrInvalid
+	}
+	if p := s.passkeys; p != nil && (!s.supports(origin) || p.cookie == sessionName || p.cookie == csrfName) {
+		return nil, ErrInvalid
 	}
 	a := &adapter{s, origin, sessionName, csrfName, make(map[string]map[string]http.HandlerFunc)}
 	return api.HandlerWithOptions(a, api.StdHTTPServerOptions{BaseRouter: a, ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) { failure(w, ErrInvalid) }}), nil
@@ -48,6 +47,9 @@ func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, e
 // Keep generated registrations so route errors have the same JSON shape.
 func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
 	method, path, _ := strings.Cut(pattern, " ")
+	if a.service.passkeys == nil && strings.Contains(path, "/passkeys") {
+		return
+	}
 	if a.routes[path] == nil {
 		a.routes[path] = make(map[string]http.HandlerFunc)
 	}
@@ -57,6 +59,11 @@ func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.R
 func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	routes := a.routes[r.URL.Path]
+	const prefix = "/v1/accounts/current/passkeys/"
+	if id, ok := strings.CutPrefix(r.URL.Path, prefix); ok && id != "" && !strings.Contains(id, "/") {
+		routes = a.routes[prefix+"{credentialId}"]
+		r.SetPathValue("credentialId", id)
+	}
 	if routes == nil {
 		problem(w, 404, "missing")
 		return
@@ -170,8 +177,12 @@ func (a *adapter) start(w http.ResponseWriter, r *http.Request, signup bool) {
 		fn, status = a.service.Signup, 201
 	}
 	g, err := fn(r.Context(), v.Email, v.Password)
+	a.loginResult(w, g, err, status)
+}
+
+func (a *adapter) loginResult(w http.ResponseWriter, g Grant, err error, status int) {
 	var challenge *ChallengeRequired
-	if !signup && errors.As(err, &challenge) {
+	if status == 200 && errors.As(err, &challenge) {
 		respond(w, 202, api.Challenge{Challenge: challenge.Challenge, ExpiresAt: challenge.ExpiresAt})
 		return
 	}
@@ -280,14 +291,7 @@ func (a *adapter) CompleteLogin(w http.ResponseWriter, r *http.Request, _ api.Co
 }
 
 func (a *adapter) BeginTOTP(w http.ResponseWriter, r *http.Request, _ api.BeginTOTPParams) {
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
-	var large *http.MaxBytesError
-	if errors.As(err, &large) {
-		problem(w, 413, "large")
-		return
-	}
-	if err != nil || len(b) != 0 {
-		failure(w, ErrInvalid)
+	if !emptyBody(w, r) {
 		return
 	}
 	v, err := a.service.BeginTOTP(r.Context(), cookie(r, a.token), a.proof(r))
@@ -318,6 +322,126 @@ func (a *adapter) DisableTOTP(w http.ResponseWriter, r *http.Request, _ api.Disa
 	}
 	err := a.service.DisableTOTP(r.Context(), cookie(r, a.token), a.proof(r), v.CurrentPassword, proofInput(v.TotpCode, v.RecoveryCode))
 	if err != nil {
+		failure(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func emptyBody(w http.ResponseWriter, r *http.Request) bool {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		problem(w, 413, "large")
+		return false
+	}
+	if err != nil || len(b) != 0 {
+		failure(w, ErrInvalid)
+		return false
+	}
+	return true
+}
+
+func (a *adapter) ceremonyCookie(w http.ResponseWriter, value string) {
+	age := 300
+	if value == "" {
+		age = -1
+	}
+	http.SetCookie(w, &http.Cookie{Name: a.service.passkeys.cookie, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: age})
+}
+
+func (a *adapter) options(w http.ResponseWriter, v PasskeyOptions, err error) {
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	a.ceremonyCookie(w, v.Browser)
+	respond(w, 200, v.Options)
+}
+
+func (a *adapter) BeginRegistration(w http.ResponseWriter, r *http.Request, _ api.BeginRegistrationParams) {
+	if !emptyBody(w, r) {
+		return
+	}
+	v, err := a.service.BeginRegistration(r.Context(), cookie(r, a.token), a.proof(r), a.origin)
+	a.options(w, v, err)
+}
+
+func (a *adapter) BeginPasskeyLogin(w http.ResponseWriter, r *http.Request, _ api.BeginPasskeyLoginParams) {
+	if !emptyBody(w, r) {
+		return
+	}
+	v, err := a.service.BeginPasskeyLogin(r.Context(), a.origin)
+	a.options(w, v, err)
+}
+
+func (a *adapter) credentialBody(w http.ResponseWriter, r *http.Request) (string, []byte, bool) {
+	browser := cookie(r, a.service.passkeys.cookie)
+	a.ceremonyCookie(w, "")
+	media, _, parseErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 65536))
+	if err == nil && parseErr == nil && media == "application/json" {
+		return browser, b, true
+	}
+	// A transport error still spends the browser's ceremony.
+	if h, ok := session.Digest(browser); ok {
+		if _, e := a.service.passkeys.ConsumeCeremony(r.Context(), h); e != nil && !errors.Is(e, ErrUnauthorized) {
+			failure(w, e)
+			return "", nil, false
+		}
+	}
+	var large *http.MaxBytesError
+	switch {
+	case errors.As(err, &large):
+		problem(w, 413, "large")
+	case err != nil:
+		failure(w, ErrInvalid)
+	default:
+		problem(w, 415, "media")
+	}
+	return "", nil, false
+}
+
+func (a *adapter) FinishRegistration(w http.ResponseWriter, r *http.Request, _ api.FinishRegistrationParams) {
+	browser, b, ok := a.credentialBody(w, r)
+	if !ok {
+		return
+	}
+	key, err := a.service.FinishRegistration(r.Context(), cookie(r, a.token), a.proof(r), a.origin, browser, b)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 201, api.Passkey{Id: key.ID, CreatedAt: key.CreatedAt})
+}
+
+func (a *adapter) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request, _ api.FinishPasskeyLoginParams) {
+	browser, b, ok := a.credentialBody(w, r)
+	if !ok {
+		return
+	}
+	g, err := a.service.FinishPasskeyLogin(r.Context(), a.origin, browser, b)
+	a.loginResult(w, g, err, 200)
+}
+
+func (a *adapter) ListPasskeys(w http.ResponseWriter, r *http.Request) {
+	keys, err := a.service.ListPasskeys(r.Context(), cookie(r, a.token))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	result := api.Passkeys{Items: make([]api.Passkey, 0, len(keys))}
+	for _, k := range keys {
+		result.Items = append(result.Items, api.Passkey{Id: k.ID, CreatedAt: k.CreatedAt})
+	}
+	respond(w, 200, result)
+}
+
+func (a *adapter) RemovePasskey(w http.ResponseWriter, r *http.Request, id api.CredentialID, _ api.RemovePasskeyParams) {
+	if !emptyBody(w, r) {
+		return
+	}
+	if err := a.service.RemovePasskey(r.Context(), cookie(r, a.token), a.proof(r), id); err != nil {
 		failure(w, err)
 		return
 	}

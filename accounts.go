@@ -21,7 +21,8 @@ type Clock interface{ Now() time.Time }
 
 // Config requires both policies. Admit receives a proposed account at signup
 // and the stored identity thereafter. Allow charges a password attempt against
-// the normalized email key before expensive work.
+// the normalized email key before expensive work. Passkey login charges
+// "passkey" at begin and finish. Include client identity in the limit.
 type Config struct {
 	Store    Store
 	Clock    Clock
@@ -30,11 +31,12 @@ type Config struct {
 	Allow    func(context.Context, string) bool
 }
 
-// Service manages password accounts. Use New to construct one.
+// Service manages accounts and sessions. Use New to construct one.
 type Service struct {
-	cfg     Config
-	factors TOTPStore
-	otp     TOTPConfig
+	passkeys *passkeyService
+	cfg      Config
+	factors  TOTPStore
+	otp      TOTPConfig
 }
 
 // Grant contains bearer material. Do not log it or expose it in JSON.

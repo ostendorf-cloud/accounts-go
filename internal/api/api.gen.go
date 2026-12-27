@@ -14,6 +14,36 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AssertionType.
+const (
+	AssertionTypePublicKey AssertionType = "public-key"
+)
+
+// Valid indicates whether the value is a known member of the AssertionType enum.
+func (e AssertionType) Valid() bool {
+	switch e {
+	case AssertionTypePublicKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AttestationType.
+const (
+	AttestationTypePublicKey AttestationType = "public-key"
+)
+
+// Valid indicates whether the value is a known member of the AttestationType enum.
+func (e AttestationType) Valid() bool {
+	switch e {
+	case AttestationTypePublicKey:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProblemCode.
 const (
 	Conflict     ProblemCode = "conflict"
@@ -65,6 +95,59 @@ type Account struct {
 	Id openapi_types.UUID `json:"id"`
 }
 
+// Assertion Browser assertion with a 16-byte account UUID handle.
+//
+// Example: {"id":"AQID","rawId":"AQID","response":{"authenticatorData":"AQID","clientDataJSON":"e30","signature":"AQID","userHandle":"AAAAAAAAAAAAAAAAAAAAAA"},"type":"public-key"}
+type Assertion struct {
+	// Id Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	Id CredentialID `json:"id"`
+
+	// RawId Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	RawId CredentialID `json:"rawId"`
+
+	// Response Authenticator response with unpadded base64url binary fields.
+	Response struct {
+		AuthenticatorData string `json:"authenticatorData"`
+		ClientDataJSON    string `json:"clientDataJSON"`
+		Signature         string `json:"signature"`
+		UserHandle        string `json:"userHandle"`
+	} `json:"response"`
+	Type AssertionType `json:"type"`
+}
+
+// AssertionType defines model for Assertion.Type.
+type AssertionType string
+
+// Attestation Browser response to credential creation.
+//
+// Example: {"id":"AQID","rawId":"AQID","response":{"attestationObject":"AQID","clientDataJSON":"e30","transports":["internal"]},"type":"public-key"}
+type Attestation struct {
+	// Id Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	Id CredentialID `json:"id"`
+
+	// RawId Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	RawId CredentialID `json:"rawId"`
+
+	// Response Authenticator response with unpadded base64url binary fields.
+	Response struct {
+		AttestationObject string    `json:"attestationObject"`
+		ClientDataJSON    string    `json:"clientDataJSON"`
+		Transports        *[]string `json:"transports,omitempty"`
+	} `json:"response"`
+	Type AttestationType `json:"type"`
+}
+
+// AttestationType defines model for Attestation.Type.
+type AttestationType string
+
 // AuthenticatorCode Six decimal digits from an authenticator.
 //
 // Example: 123456
@@ -72,7 +155,7 @@ type AuthenticatorCode = string
 
 // Challenge Password accepted. A second factor is required.
 type Challenge struct {
-	// Challenge Opaque login proof bound to the password and enrollment.
+	// Challenge Opaque login proof bound to the first credential and enrollment.
 	//
 	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 	Challenge ChallengeValue `json:"challenge"`
@@ -81,14 +164,14 @@ type Challenge struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// ChallengeValue Opaque login proof bound to the password and enrollment.
+// ChallengeValue Opaque login proof bound to the first credential and enrollment.
 //
 // Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 type ChallengeValue = string
 
 // Completion Supply exactly one authenticator or recovery code.
 type Completion struct {
-	// Challenge Opaque login proof bound to the password and enrollment.
+	// Challenge Opaque login proof bound to the first credential and enrollment.
 	//
 	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 	Challenge ChallengeValue `json:"challenge"`
@@ -111,6 +194,26 @@ type Confirmation struct {
 	// Example: 123456
 	TotpCode AuthenticatorCode `json:"totp_code"`
 }
+
+// CreationOptions Pass the decoded options to navigator.credentials.create.
+//
+// Example: {"publicKey":{"attestation":"none","authenticatorSelection":{"residentKey":"required","userVerification":"required"},"challenge":"AQID","pubKeyCredParams":[{"alg":-7,"type":"public-key"}],"rp":{"id":"example.org","name":"Example"},"user":{"displayName":"Reader","id":"AAAAAAAAAAAAAAAAAAAAAA","name":"reader@example.org"}}}
+type CreationOptions struct {
+	// PublicKey WebAuthn options with binary fields encoded as unpadded base64url.
+	PublicKey struct {
+		Attestation            string           `json:"attestation"`
+		AuthenticatorSelection map[string]any   `json:"authenticatorSelection"`
+		Challenge              string           `json:"challenge"`
+		PubKeyCredParams       []map[string]any `json:"pubKeyCredParams"`
+		Rp                     map[string]any   `json:"rp"`
+		User                   map[string]any   `json:"user"`
+	} `json:"publicKey"`
+}
+
+// CredentialID Unpadded base64url credential ID.
+//
+// Example: AQID
+type CredentialID = string
 
 // Credentials Password login input.
 type Credentials struct {
@@ -143,6 +246,22 @@ type Disablement struct {
 //
 // Example: reader@example.org
 type Email = string
+
+// Passkey Public credential metadata for the current account.
+type Passkey struct {
+	// CreatedAt Example: 2030-01-01T00:00:00Z
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	Id CredentialID `json:"id"`
+}
+
+// Passkeys All credentials for the current account.
+type Passkeys struct {
+	Items []Passkey `json:"items"`
+}
 
 // Problem Clients branch on code. Detail is for display.
 type Problem struct {
@@ -194,6 +313,18 @@ type Replacement struct {
 	NewPassword string `json:"new_password"`
 }
 
+// RequestOptions Discoverable sign-in has no allowCredentials list.
+//
+// Example: {"publicKey":{"challenge":"AQID","rpId":"example.org","userVerification":"preferred"}}
+type RequestOptions struct {
+	// PublicKey WebAuthn options with binary fields encoded as unpadded base64url.
+	PublicKey struct {
+		Challenge        string `json:"challenge"`
+		RpId             string `json:"rpId"`
+		UserVerification string `json:"userVerification"`
+	} `json:"publicKey"`
+}
+
 // Origin Example: https://example.org
 type Origin = string
 
@@ -202,6 +333,24 @@ type Error = Problem
 
 // SignupParams defines parameters for Signup.
 type SignupParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// BeginRegistrationParams defines parameters for BeginRegistration.
+type BeginRegistrationParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// FinishRegistrationParams defines parameters for FinishRegistration.
+type FinishRegistrationParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// RemovePasskeyParams defines parameters for RemovePasskey.
+type RemovePasskeyParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -248,8 +397,23 @@ type LogoutParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// BeginPasskeyLoginParams defines parameters for BeginPasskeyLogin.
+type BeginPasskeyLoginParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// FinishPasskeyLoginParams defines parameters for FinishPasskeyLogin.
+type FinishPasskeyLoginParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // SignupJSONRequestBody defines body for Signup for application/json ContentType.
 type SignupJSONRequestBody = Registration
+
+// FinishRegistrationJSONRequestBody defines body for FinishRegistration for application/json ContentType.
+type FinishRegistrationJSONRequestBody = Attestation
 
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = Replacement
@@ -266,11 +430,26 @@ type LoginJSONRequestBody = Credentials
 // CompleteLoginJSONRequestBody defines body for CompleteLogin for application/json ContentType.
 type CompleteLoginJSONRequestBody = Completion
 
+// FinishPasskeyLoginJSONRequestBody defines body for FinishPasskeyLogin for application/json ContentType.
+type FinishPasskeyLoginJSONRequestBody = Assertion
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// Signup Create an account
 	// (POST /v1/accounts)
 	Signup(w http.ResponseWriter, r *http.Request, params SignupParams)
+	// ListPasskeys List your passkeys
+	// (GET /v1/accounts/current/passkeys)
+	ListPasskeys(w http.ResponseWriter, r *http.Request)
+	// BeginRegistration Start passkey registration
+	// (POST /v1/accounts/current/passkeys/registration/begin)
+	BeginRegistration(w http.ResponseWriter, r *http.Request, params BeginRegistrationParams)
+	// FinishRegistration Register a passkey
+	// (POST /v1/accounts/current/passkeys/registration/finish)
+	FinishRegistration(w http.ResponseWriter, r *http.Request, params FinishRegistrationParams)
+	// RemovePasskey Remove a passkey
+	// (DELETE /v1/accounts/current/passkeys/{credentialId})
+	RemovePasskey(w http.ResponseWriter, r *http.Request, credentialId CredentialID, params RemovePasskeyParams)
 	// ChangePassword Replace the password
 	// (POST /v1/accounts/current/password)
 	ChangePassword(w http.ResponseWriter, r *http.Request, params ChangePasswordParams)
@@ -295,6 +474,12 @@ type ServerInterface interface {
 	// Current Read the current account
 	// (GET /v1/sessions/current)
 	Current(w http.ResponseWriter, r *http.Request)
+	// BeginPasskeyLogin Start discoverable sign-in
+	// (POST /v1/sessions/passkeys/begin)
+	BeginPasskeyLogin(w http.ResponseWriter, r *http.Request, params BeginPasskeyLoginParams)
+	// FinishPasskeyLogin Sign in with a passkey
+	// (POST /v1/sessions/passkeys/finish)
+	FinishPasskeyLogin(w http.ResponseWriter, r *http.Request, params FinishPasskeyLoginParams)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -342,6 +527,164 @@ func (siw *ServerInterfaceWrapper) Signup(w http.ResponseWriter, r *http.Request
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.Signup(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListPasskeys operation middleware
+func (siw *ServerInterfaceWrapper) ListPasskeys(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListPasskeys(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// BeginRegistration operation middleware
+func (siw *ServerInterfaceWrapper) BeginRegistration(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params BeginRegistrationParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.BeginRegistration(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FinishRegistration operation middleware
+func (siw *ServerInterfaceWrapper) FinishRegistration(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params FinishRegistrationParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishRegistration(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RemovePasskey operation middleware
+func (siw *ServerInterfaceWrapper) RemovePasskey(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "credentialId" -------------
+	var credentialId CredentialID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "credentialId", r.PathValue("credentialId"), &credentialId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "credentialId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RemovePasskeyParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RemovePasskey(w, r, credentialId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -680,6 +1023,96 @@ func (siw *ServerInterfaceWrapper) Current(w http.ResponseWriter, r *http.Reques
 	handler.ServeHTTP(w, r)
 }
 
+// BeginPasskeyLogin operation middleware
+func (siw *ServerInterfaceWrapper) BeginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params BeginPasskeyLoginParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.BeginPasskeyLogin(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FinishPasskeyLogin operation middleware
+func (siw *ServerInterfaceWrapper) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params FinishPasskeyLoginParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishPasskeyLogin(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -809,6 +1242,12 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/totp-enrollments", wrapper.BeginTOTP)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/totp-enrollments/confirm", wrapper.ConfirmTOTP)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/totp/disable", wrapper.DisableTOTP)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/passkeys/registration/begin", wrapper.BeginRegistration)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/passkeys/registration/finish", wrapper.FinishRegistration)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/passkeys/begin", wrapper.BeginPasskeyLogin)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/passkeys/finish", wrapper.FinishPasskeyLogin)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/passkeys", wrapper.ListPasskeys)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/passkeys/{credentialId}", wrapper.RemovePasskey)
 
 	return m
 }

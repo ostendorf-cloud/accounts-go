@@ -12,9 +12,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$6);
 SELECT id,email,email_key,password_hash FROM public.accounts
 WHERE email_key=$1 AND deleted_at IS NULL;
 
--- name: LockAccount :one
-SELECT id FROM public.accounts WHERE id=$1 AND password_hash=$2 AND deleted_at IS NULL FOR UPDATE;
-
 -- name: Active :one
 SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash FROM public.sessions s
 JOIN public.accounts a ON a.id=s.account_id
@@ -89,7 +86,7 @@ WHERE enrollment_id=$1 AND challenge_hash=$2 AND consumed_at IS NULL FOR UPDATE;
 -- name: ConsumeChallenge :exec
 UPDATE public.totp_challenges SET consumed_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time) WHERE id=$1;
 
--- name: LockPasskeyAccount :one
+-- name: LockAccount :one
 SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
 AND password_hash IS NOT DISTINCT FROM sqlc.narg(password_hash)::text AND email_key=$2 AND email=$3 FOR UPDATE;
 
@@ -121,3 +118,7 @@ UPDATE public.passkey_credentials SET sign_count=$2,backup_state=$3,updated_at=$
 
 -- name: DeleteKey :execrows
 DELETE FROM public.passkey_credentials WHERE credential_id=$1 AND account_id=$2;
+
+-- name: LockKey :one
+SELECT credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at
+FROM public.passkey_credentials WHERE account_id=$1 AND credential_id=$2 FOR UPDATE;
