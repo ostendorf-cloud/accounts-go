@@ -109,7 +109,9 @@ serve enrolled accounts.
    Pass the result as publicKey to navigator.credentials.create. The browser
    must create a resident credential and verify the user. The request asks
    for no attestation. Send the credential's toJSON() result to FinishRegistration.
-4. Call ListPasskeys to see IDs and creation times. To sign in after logout,
+4. Call ListPasskeys to see IDs and creation times. HTTP returns up to 64
+   items by default. Set limit from 1 to 64. Pass next_cursor as cursor
+   for each following page until next_cursor is empty. To sign in after logout,
    call BeginPasskeyLogin. Convert publicKey with parseRequestOptionsFromJSON
    and call navigator.credentials.get without a username. Post the credential
    JSON to FinishPasskeyLogin. Only 200 starts a session. If TOTP is active,

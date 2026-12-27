@@ -411,6 +411,21 @@ func TestPasskeyHTTP(t *testing.T) {
 	if len(list.Items) != 1 || list.Items[0] != key {
 		t.Fatal("list")
 	}
+	extra := f
+	extra.id = []byte("extra")
+	must(t, enrollKey(t, s, g, extra))
+	must(t, json.Unmarshal(request("GET", keys+"?limit=1", nil, 200), &list))
+	if len(list.Items) != 1 || list.Items[0].Id != encodeID(extra.id) || list.NextCursor != list.Items[0].Id {
+		t.Fatal("first page")
+	}
+	must(t, json.Unmarshal(request("GET", keys+"?limit=1&cursor="+list.NextCursor, nil, 200), &list))
+	if len(list.Items) != 1 || list.Items[0] != key || list.NextCursor != "" {
+		t.Fatal("final page")
+	}
+	for _, query := range []string{"limit=0", "limit=-1", "limit=65", "limit=x", "limit=", "limit=1&limit=2", "cursor=", "cursor=A", "cursor=AB", "cursor=AA==", "cursor=AA&cursor=AQ", "cursor=%zz"} {
+		request("GET", keys+"?"+query, nil, 400)
+	}
+	request("DELETE", keys+"/"+encodeID(extra.id), nil, 204)
 	another, err := s.Signup(ctx, "other@example.org", factorPassword)
 	must(t, err)
 	token, csrf = another.Token, another.CSRF

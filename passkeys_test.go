@@ -261,7 +261,7 @@ func TestPasskeyRaces(t *testing.T) {
 		return func() error { return s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(id)) }
 	}
 	run(remove(f.id), remove(spare.id), ErrConflict)
-	keys, err := s.ListPasskeys(ctx, g.Token)
+	keys, _, err := s.ListPasskeys(ctx, g.Token, 64, "")
 	must(t, err)
 	if len(keys) != 1 {
 		t.Fatal("last method")
@@ -312,6 +312,16 @@ func TestPasskeyBatches(t *testing.T) {
 		SELECT int4send(i),account_id,'x',0,transports,aaguid,false,false,false,attestation_type,created_at,updated_at
 		FROM passkey_credentials CROSS JOIN generate_series(1,$1::int) i WHERE credential_id=$2`, keyBatchSize, f.id)
 	must(t, err)
+	page, next, err := s.ListPasskeys(ctx, g.Token, 64, "")
+	must(t, err)
+	if len(page) != 64 || next != page[63].ID {
+		t.Fatal("expected a full page and a cursor")
+	}
+	page, next, err = s.ListPasskeys(ctx, g.Token, 64, next)
+	must(t, err)
+	if len(page) != 2 || page[0].ID != encodeID(spare.id) || page[1].ID != encodeID(f.id) || next != "" {
+		t.Fatal("expected only the two remaining credentials")
+	}
 	opts, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin)
 	must(t, err)
 	var options struct {

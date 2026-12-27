@@ -107,7 +107,9 @@ type PasskeyStore interface {
 	Store
 	SaveCeremony(context.Context, [32]byte, Ceremony, time.Time) error
 	ConsumeCeremony(context.Context, [32]byte) (Ceremony, error)
-	Passkeys(context.Context, Credential, [32]byte, Clock) (uuid.UUID, []Passkey, error)
+	// Passkeys returns the session ID and up to limit keys after the raw ID
+	// in ascending byte order. A zero limit requests all registration exclusions.
+	Passkeys(ctx context.Context, c Credential, hash [32]byte, clock Clock, after []byte, limit int32) (uuid.UUID, []Passkey, error)
 	RegisterPasskey(context.Context, Credential, [32]byte, Clock, Ceremony, webauthn.Credential) (Passkey, error)
 	RemovePasskey(context.Context, Credential, [32]byte, Clock, []byte) error
 	PasskeyOwner(context.Context, []byte) (Credential, error)

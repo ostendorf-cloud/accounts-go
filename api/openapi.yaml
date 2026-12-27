@@ -520,7 +520,24 @@ paths:
       tags: [Accounts]
       operationId: ListPasskeys
       summary: List your passkeys
-      description: Return IDs and creation times in credential ID order.
+      description: Return IDs and creation times in raw credential ID order. Omit cursor for the first page.
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of passkeys to return.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 64
+            default: 64
+          example: 10
+        - name: cursor
+          in: query
+          description: Use the nonempty next_cursor from the previous page.
+          schema:
+            $ref: '#/components/schemas/CredentialID'
+          example: AQID
       security:
         - Session: []
       responses:
@@ -530,6 +547,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Passkeys'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -632,10 +651,14 @@ components:
           format: date-time
           example: '2030-01-01T00:00:00Z'
     Passkeys:
-      description: All credentials for the current account.
+      description: One page of credentials for the current account.
       type: object
-      required: [items]
+      required: [items, next_cursor]
       properties:
+        next_cursor:
+          type: string
+          description: The last returned credential ID if more items remain. Empty on the final page.
+          example: AQID
         items:
           type: array
           items:
@@ -793,7 +816,7 @@ components:
             type: string
             example: abcde-23456-789ab-cdefg
     Challenge:
-      description: Password accepted. A second factor is required.
+      description: First factor accepted. A second factor is required.
       type: object
       additionalProperties: false
       required: [challenge, expires_at]

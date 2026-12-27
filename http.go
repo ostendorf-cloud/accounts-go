@@ -438,13 +438,27 @@ func (a *adapter) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request, _ a
 	a.loginResult(w, g, err, 200)
 }
 
-func (a *adapter) ListPasskeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := a.service.ListPasskeys(r.Context(), cookie(r, a.token))
+func (a *adapter) ListPasskeys(w http.ResponseWriter, r *http.Request, params api.ListPasskeysParams) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 ||
+		query.Has("limit") && query.Get("limit") == "" || query.Has("cursor") && query.Get("cursor") == "" {
+		failure(w, ErrInvalid)
+		return
+	}
+	limit := int32(maxPasskeyPage)
+	if params.Limit != nil {
+		limit = *params.Limit
+	}
+	cursor := ""
+	if params.Cursor != nil {
+		cursor = *params.Cursor
+	}
+	keys, next, err := a.service.ListPasskeys(r.Context(), cookie(r, a.token), limit, cursor)
 	if err != nil {
 		failure(w, err)
 		return
 	}
-	result := api.Passkeys{Items: make([]api.Passkey, 0, len(keys))}
+	result := api.Passkeys{NextCursor: next, Items: make([]api.Passkey, 0, len(keys))}
 	for _, k := range keys {
 		result.Items = append(result.Items, api.Passkey{Id: k.ID, CreatedAt: k.CreatedAt})
 	}

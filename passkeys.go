@@ -159,7 +159,7 @@ func (s *Service) BeginRegistration(ctx context.Context, token, csrf, origin str
 	if err != nil {
 		return PasskeyOptions{}, err
 	}
-	id, keys, err := s.passkeys.Passkeys(ctx, c, h, s.cfg.Clock)
+	id, keys, err := s.passkeys.Passkeys(ctx, c, h, s.cfg.Clock, []byte{}, 0)
 	if err != nil {
 		return PasskeyOptions{}, err
 	}
@@ -212,17 +212,45 @@ func (s *Service) FinishRegistration(ctx context.Context, token, csrf, origin, b
 	return s.passkeys.RegisterPasskey(ctx, c, h, s.cfg.Clock, state, *key)
 }
 
-// ListPasskeys returns only the authorized account's credential metadata.
-func (s *Service) ListPasskeys(ctx context.Context, token string) ([]Passkey, error) {
+const maxPasskeyPage = 64
+
+// ListPasskeys returns up to limit keys in raw ID order. Set limit from 1 to 64.
+// Start with an empty cursor. An empty returned cursor ends traversal.
+func (s *Service) ListPasskeys(ctx context.Context, token string, limit int32, cursor string) ([]Passkey, string, error) {
 	if s.passkeys == nil {
-		return nil, ErrForbidden
+		return nil, "", ErrForbidden
+	}
+	if limit < 1 || limit > maxPasskeyPage {
+		return nil, "", ErrInvalid
+	}
+	after := []byte{}
+	if cursor != "" {
+		var err error
+		after, err = decodeCredentialID(cursor)
+		if err != nil {
+			return nil, "", err
+		}
 	}
 	c, h, err := s.authorize(ctx, token, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	_, keys, err := s.passkeys.Passkeys(ctx, c, h, s.cfg.Clock)
-	return keys, err
+	_, keys, err := s.passkeys.Passkeys(ctx, c, h, s.cfg.Clock, after, limit+1)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(keys) > int(limit) {
+		return keys[:limit], keys[limit-1].ID, nil
+	}
+	return keys, "", nil
+}
+
+func decodeCredentialID(id string) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(id)
+	if err != nil || len(raw) == 0 || base64.RawURLEncoding.EncodeToString(raw) != id {
+		return nil, ErrInvalid
+	}
+	return raw, nil
 }
 
 // RemovePasskey returns ErrConflict for the last sign-in method.
@@ -234,9 +262,9 @@ func (s *Service) RemovePasskey(ctx context.Context, token, csrf, id string) err
 	if err != nil {
 		return err
 	}
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(id)
-	if err != nil || len(raw) == 0 || base64.RawURLEncoding.EncodeToString(raw) != id {
-		return ErrInvalid
+	raw, err := decodeCredentialID(id)
+	if err != nil {
+		return err
 	}
 	return s.passkeys.RemovePasskey(ctx, c, h, s.cfg.Clock, raw)
 }

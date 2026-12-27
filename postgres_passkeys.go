@@ -57,12 +57,15 @@ func (p postgresStore) manage(ctx context.Context, c Credential, h [32]byte, clo
 
 const keyBatchSize = 64
 
-func (p postgresStore) Passkeys(ctx context.Context, c Credential, h [32]byte, clock Clock) (uuid.UUID, []Passkey, error) {
+func (p postgresStore) Passkeys(ctx context.Context, c Credential, h [32]byte, clock Clock, after []byte, limit int32) (uuid.UUID, []Passkey, error) {
 	var id uuid.UUID
 	list := []Passkey{}
 	err := p.manage(ctx, c, h, clock, func(q *db.Queries, s uuid.UUID, _ time.Time) error {
 		id = s
-		page := db.KeyMetadataParams{AccountID: c.ID, CredentialID: []byte{}, Limit: keyBatchSize}
+		page := db.KeyMetadataParams{AccountID: c.ID, CredentialID: after, Limit: keyBatchSize}
+		if limit > 0 {
+			page.Limit = limit
+		}
 		for {
 			keys, err := q.KeyMetadata(ctx, page)
 			if err != nil {
@@ -71,7 +74,7 @@ func (p postgresStore) Passkeys(ctx context.Context, c Credential, h [32]byte, c
 			for _, k := range keys {
 				list = append(list, Passkey{base64.RawURLEncoding.EncodeToString(k.CredentialID), k.CreatedAt.UTC()})
 			}
-			if len(keys) < keyBatchSize {
+			if limit > 0 || len(keys) < keyBatchSize {
 				return nil
 			}
 			page.CredentialID = keys[len(keys)-1].CredentialID

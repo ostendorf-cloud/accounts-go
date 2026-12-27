@@ -6,6 +6,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -153,7 +154,7 @@ type AttestationType string
 // Example: 123456
 type AuthenticatorCode = string
 
-// Challenge Password accepted. A second factor is required.
+// Challenge First factor accepted. A second factor is required.
 type Challenge struct {
 	// Challenge Opaque login proof bound to the first credential and enrollment.
 	//
@@ -258,9 +259,14 @@ type Passkey struct {
 	Id CredentialID `json:"id"`
 }
 
-// Passkeys All credentials for the current account.
+// Passkeys One page of credentials for the current account.
 type Passkeys struct {
 	Items []Passkey `json:"items"`
+
+	// NextCursor The last returned credential ID if more items remain. Empty on the final page.
+	//
+	// Example: AQID
+	NextCursor string `json:"next_cursor"`
 }
 
 // Problem Clients branch on code. Detail is for display.
@@ -335,6 +341,15 @@ type Error = Problem
 type SignupParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
+}
+
+// ListPasskeysParams defines parameters for ListPasskeys.
+type ListPasskeysParams struct {
+	// Limit Maximum number of passkeys to return.
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Use the nonempty next_cursor from the previous page.
+	Cursor *CredentialID `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
 // BeginRegistrationParams defines parameters for BeginRegistration.
@@ -440,7 +455,7 @@ type ServerInterface interface {
 	Signup(w http.ResponseWriter, r *http.Request, params SignupParams)
 	// ListPasskeys List your passkeys
 	// (GET /v1/accounts/current/passkeys)
-	ListPasskeys(w http.ResponseWriter, r *http.Request)
+	ListPasskeys(w http.ResponseWriter, r *http.Request, params ListPasskeysParams)
 	// BeginRegistration Start passkey registration
 	// (POST /v1/accounts/current/passkeys/registration/begin)
 	BeginRegistration(w http.ResponseWriter, r *http.Request, params BeginRegistrationParams)
@@ -539,8 +554,40 @@ func (siw *ServerInterfaceWrapper) Signup(w http.ResponseWriter, r *http.Request
 // ListPasskeys operation middleware
 func (siw *ServerInterfaceWrapper) ListPasskeys(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListPasskeysParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListPasskeys(w, r)
+		siw.Handler.ListPasskeys(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
