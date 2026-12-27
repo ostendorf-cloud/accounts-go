@@ -14,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 )
 
 func must(t *testing.T, err error) {
@@ -23,7 +25,7 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func database(t *testing.T) *pgxpool.Pool {
+func emptyDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := t.Context()
 	cfg, err := pgxpool.ParseConfig(os.Getenv("ACCOUNTS_TEST_DATABASE"))
@@ -45,8 +47,40 @@ func database(t *testing.T) *pgxpool.Pool {
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	must(t, err)
 	t.Cleanup(pool.Close)
-	must(t, Migrate(ctx, pool))
 	return pool
+}
+
+func database(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool := emptyDatabase(t)
+	must(t, Migrate(t.Context(), pool))
+	return pool
+}
+
+func TestPopulatedFoundationUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := emptyDatabase(t)
+	db := stdlib.OpenDBFromPool(pool)
+	t.Cleanup(func() { must(t, db.Close()) })
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("internal/postgres/migrations"),
+		goose.WithTableName("accounts_go_version"), goose.WithDisableGlobalRegistry(true))
+	must(t, err)
+	_, err = provider.UpTo(ctx, 20261227083824)
+	must(t, err)
+
+	service, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	grant, err := service.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	must(t, Migrate(ctx, pool))
+	current, err := service.Current(ctx, grant.Token)
+	must(t, err)
+	fresh, err := service.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	if current != grant.Account || fresh.Account != grant.Account {
+		t.Fatal("upgrade changed the account behind the session or password")
+	}
 }
 
 func TestStorage(t *testing.T) {
