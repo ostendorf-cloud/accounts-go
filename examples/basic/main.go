@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ostendorf-cloud/accounts-go"
 )
@@ -147,12 +148,40 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 			return err
 		}
 	}
+	// This demo owns no dependent records, so every retry can finish.
+	s, err = s.WithDeletion(accounts.DeletionConfig{Cleanup: func(ctx context.Context, _ uuid.UUID, _ time.Time) (bool, error) {
+		return true, ctx.Err()
+	}})
+	if err != nil {
+		return err
+	}
 	h, err := s.Handler("https://localhost:8443", "__Host-session", "__Host-csrf")
 	if err != nil {
 		return err
 	}
+	worker, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go processDeletions(worker, s)
 	server := http.Server{Addr: "127.0.0.1:8443", Handler: h, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: time.Minute}
 	return server.ListenAndServeTLS(os.Getenv("ACCOUNTS_CERT"), os.Getenv("ACCOUNTS_KEY"))
+}
+
+func processDeletions(ctx context.Context, s *accounts.Service) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		pass, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := s.RunPendingDeletions(pass)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			fmt.Fprintln(os.Stderr, "Account cleanup failed. Pending requests will retry.")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func main() {

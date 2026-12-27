@@ -216,9 +216,9 @@ type Authorization struct {
 	AuthorizationUrl string `json:"authorization_url"`
 }
 
-// Challenge First factor accepted. A second factor is required.
+// Challenge First factor accepted. Complete sign-in or submit the deletion proof for the initiating session.
 type Challenge struct {
-	// Challenge Opaque login proof bound to the first credential and enrollment.
+	// Challenge Opaque proof bound to the first credential and operation.
 	//
 	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 	Challenge ChallengeValue `json:"challenge"`
@@ -227,14 +227,14 @@ type Challenge struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// ChallengeValue Opaque login proof bound to the first credential and enrollment.
+// ChallengeValue Opaque proof bound to the first credential and operation.
 //
 // Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 type ChallengeValue = string
 
 // Completion Supply exactly one authenticator or recovery code.
 type Completion struct {
-	// Challenge Opaque login proof bound to the first credential and enrollment.
+	// Challenge Opaque proof bound to the first credential and operation.
 	//
 	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 	Challenge ChallengeValue `json:"challenge"`
@@ -293,6 +293,29 @@ type Credentials struct {
 
 	// Password Example: synthetic example
 	Password string `json:"password"`
+}
+
+// DeletionProof Use one first factor and at most one code.
+//
+// Example: {"current_password":"synthetic example"}
+type DeletionProof struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge *ChallengeValue `json:"challenge,omitempty"`
+
+	// CurrentPassword Example: synthetic example
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// RecoveryCode Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+	//
+	// Example: abcde-23456
+	RecoveryCode *string `json:"recovery_code,omitempty"`
+
+	// TotpCode Six decimal digits from an authenticator.
+	//
+	// Example: 123456
+	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
 }
 
 // Disablement Supply a password and exactly one code.
@@ -455,6 +478,30 @@ type RevokeAPIKeyParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// DeleteAccountParams defines parameters for DeleteAccount.
+type DeleteAccountParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// StartDeletionOIDCParams defines parameters for StartDeletionOIDC.
+type StartDeletionOIDCParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// BeginDeletionPasskeyParams defines parameters for BeginDeletionPasskey.
+type BeginDeletionPasskeyParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// FinishDeletionPasskeyParams defines parameters for FinishDeletionPasskey.
+type FinishDeletionPasskeyParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // RequestEmailConfirmationParams defines parameters for RequestEmailConfirmation.
 type RequestEmailConfirmationParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
@@ -603,6 +650,15 @@ type SignupJSONRequestBody = Registration
 // CreateAPIKeyJSONRequestBody defines body for CreateAPIKey for application/json ContentType.
 type CreateAPIKeyJSONRequestBody = APIKeyInput
 
+// DeleteAccountJSONRequestBody defines body for DeleteAccount for application/json ContentType.
+type DeleteAccountJSONRequestBody = DeletionProof
+
+// StartDeletionOIDCJSONRequestBody defines body for StartDeletionOIDC for application/json ContentType.
+type StartDeletionOIDCJSONRequestBody = ProviderChoice
+
+// FinishDeletionPasskeyJSONRequestBody defines body for FinishDeletionPasskey for application/json ContentType.
+type FinishDeletionPasskeyJSONRequestBody = Assertion
+
 // StartOIDCLinkJSONRequestBody defines body for StartOIDCLink for application/json ContentType.
 type StartOIDCLinkJSONRequestBody = ProviderChoice
 
@@ -656,6 +712,18 @@ type ServerInterface interface {
 	// RevokeAPIKey Revoke an API key
 	// (DELETE /v1/accounts/current/api-keys/{id})
 	RevokeAPIKey(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, params RevokeAPIKeyParams)
+	// DeleteAccount Request account deletion
+	// (POST /v1/accounts/current/deletion)
+	DeleteAccount(w http.ResponseWriter, r *http.Request, params DeleteAccountParams)
+	// StartDeletionOIDC Reauthenticate for deletion
+	// (POST /v1/accounts/current/deletion/oidc/start)
+	StartDeletionOIDC(w http.ResponseWriter, r *http.Request, params StartDeletionOIDCParams)
+	// BeginDeletionPasskey Start a passkey assertion for deletion
+	// (POST /v1/accounts/current/deletion/passkeys/begin)
+	BeginDeletionPasskey(w http.ResponseWriter, r *http.Request, params BeginDeletionPasskeyParams)
+	// FinishDeletionPasskey Verify a passkey for deletion
+	// (POST /v1/accounts/current/deletion/passkeys/finish)
+	FinishDeletionPasskey(w http.ResponseWriter, r *http.Request, params FinishDeletionPasskeyParams)
 	// RequestEmailConfirmation Request address confirmation
 	// (POST /v1/accounts/current/email-confirmation)
 	RequestEmailConfirmation(w http.ResponseWriter, r *http.Request, params RequestEmailConfirmationParams)
@@ -914,6 +982,186 @@ func (siw *ServerInterfaceWrapper) RevokeAPIKey(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RevokeAPIKey(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteAccount operation middleware
+func (siw *ServerInterfaceWrapper) DeleteAccount(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteAccountParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteAccount(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartDeletionOIDC operation middleware
+func (siw *ServerInterfaceWrapper) StartDeletionOIDC(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartDeletionOIDCParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartDeletionOIDC(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// BeginDeletionPasskey operation middleware
+func (siw *ServerInterfaceWrapper) BeginDeletionPasskey(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params BeginDeletionPasskeyParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.BeginDeletionPasskey(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FinishDeletionPasskey operation middleware
+func (siw *ServerInterfaceWrapper) FinishDeletionPasskey(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params FinishDeletionPasskeyParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishDeletionPasskey(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2044,6 +2292,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 		ErrorHandlerFunc:   options.ErrorHandlerFunc,
 	}
 
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion", wrapper.DeleteAccount)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/passkeys/begin", wrapper.BeginDeletionPasskey)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/passkeys/finish", wrapper.FinishDeletionPasskey)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/oidc/start", wrapper.StartDeletionOIDC)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/api-keys", wrapper.ListAPIKeys)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/api-keys", wrapper.CreateAPIKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/api-keys/{id}", wrapper.RevokeAPIKey)

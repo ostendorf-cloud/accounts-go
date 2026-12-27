@@ -59,6 +59,9 @@ func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, e
 // Keep generated registrations so route errors have the same JSON shape.
 func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
 	method, path, _ := strings.Cut(pattern, " ")
+	if a.service.deletion == nil && strings.Contains(path, "/deletion") {
+		return
+	}
 	if a.service.keys == nil && strings.Contains(path, "/api-keys") {
 		return
 	}
@@ -126,7 +129,7 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != "GET" && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != expectedOrigin) {
 		switch r.URL.Path {
-		case "/v1/accounts/current/passkeys/registration/finish", "/v1/sessions/passkeys/finish":
+		case "/v1/accounts/current/deletion/passkeys/finish", "/v1/accounts/current/passkeys/registration/finish", "/v1/sessions/passkeys/finish":
 			a.ceremonyCookie(w, "")
 			if !a.discardCeremony(w, r, cookie(r, a.service.passkeys.cookie)) {
 				return
@@ -531,23 +534,26 @@ func (a *adapter) oidcCookie(w http.ResponseWriter, p *provider, value string) {
 }
 
 func (a *adapter) StartOIDC(w http.ResponseWriter, r *http.Request, _ api.StartOIDCParams) {
-	a.providerStart(w, r, false)
+	a.providerStart(w, r, "login")
 }
 
 func (a *adapter) StartOIDCLink(w http.ResponseWriter, r *http.Request, _ api.StartOIDCLinkParams) {
-	a.providerStart(w, r, true)
+	a.providerStart(w, r, "link")
 }
 
-func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, link bool) {
+func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, kind string) {
 	var choice api.ProviderChoice
 	if !readBody(w, r, &choice, "provider") {
 		return
 	}
 	var start OIDCStart
 	var err error
-	if link {
+	switch kind {
+	case "deletion":
+		start, err = a.service.StartDeletionOIDC(r.Context(), choice.Provider, cookie(r, a.token), a.proof(r))
+	case "link":
 		start, err = a.service.StartOIDCLink(r.Context(), choice.Provider, cookie(r, a.token), a.proof(r))
-	} else {
+	default:
 		start, err = a.service.StartOIDC(r.Context(), choice.Provider)
 	}
 	if err != nil {
@@ -597,6 +603,11 @@ func (a *adapter) callback(w http.ResponseWriter, r *http.Request, id, raw strin
 		return
 	}
 	g, err := a.service.CompleteOIDC(r.Context(), id, cookie(r, a.service.oidc.cookie), v.Get("state"), v.Get("code"))
+	var challenge *DeletionChallenge
+	if errors.As(err, &challenge) {
+		respond(w, 202, api.Challenge{Challenge: challenge.Challenge, ExpiresAt: challenge.ExpiresAt})
+		return
+	}
 	if err == nil && g.Token == "" {
 		w.WriteHeader(204)
 		return
@@ -696,4 +707,49 @@ func validPage(r *http.Request) bool {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	return err == nil && len(query["limit"]) <= 1 && len(query["cursor"]) <= 1 &&
 		(!query.Has("limit") || query.Get("limit") != "") && (!query.Has("cursor") || query.Get("cursor") != "")
+}
+
+func (a *adapter) DeleteAccount(w http.ResponseWriter, r *http.Request, _ api.DeleteAccountParams) {
+	var body api.DeletionProof
+	if !readBody(w, r, &body, "current_password", "challenge", "totp_code", "recovery_code") {
+		return
+	}
+	proof := DeletionProof{Factor: proofInput(body.TotpCode, body.RecoveryCode)}
+	if body.CurrentPassword != nil {
+		proof.Password = *body.CurrentPassword
+	}
+	if body.Challenge != nil {
+		proof.Challenge = string(*body.Challenge)
+	}
+	if err := a.service.DeleteAccount(r.Context(), cookie(r, a.token), a.proof(r), proof); err != nil {
+		failure(w, err)
+		return
+	}
+	a.cookies(w, Grant{})
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (a *adapter) BeginDeletionPasskey(w http.ResponseWriter, r *http.Request, _ api.BeginDeletionPasskeyParams) {
+	if !emptyBody(w, r) {
+		return
+	}
+	options, err := a.service.BeginDeletionPasskey(r.Context(), cookie(r, a.token), a.proof(r), a.origin)
+	a.options(w, options, err)
+}
+
+func (a *adapter) FinishDeletionPasskey(w http.ResponseWriter, r *http.Request, _ api.FinishDeletionPasskeyParams) {
+	browser, body, ok := a.credentialBody(w, r)
+	if !ok {
+		return
+	}
+	challenge, err := a.service.FinishDeletionPasskey(r.Context(), cookie(r, a.token), a.proof(r), a.origin, browser, body)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 202, api.Challenge{Challenge: challenge.Challenge, ExpiresAt: challenge.ExpiresAt})
+}
+
+func (a *adapter) StartDeletionOIDC(w http.ResponseWriter, r *http.Request, _ api.StartDeletionOIDCParams) {
+	a.providerStart(w, r, "deletion")
 }

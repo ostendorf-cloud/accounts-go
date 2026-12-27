@@ -38,7 +38,7 @@ func (p postgresStore) TakeAttempt(ctx context.Context, id string, state, browse
 	if err != nil {
 		return OIDCAttempt{}, lookupError(err)
 	}
-	return OIDCAttempt{Provider: id, Issuer: r.Issuer, ClientID: r.ClientID, RedirectURI: r.RedirectUri, Config: [32]byte(r.ConfigHash), Nonce: [32]byte(r.NonceHash), Kind: r.Kind, Method: r.Method, Verifier: r.Verifier, AccountID: r.AccountID.Bytes, SessionID: r.SessionID.Bytes}, nil
+	return OIDCAttempt{CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, Provider: id, Issuer: r.Issuer, ClientID: r.ClientID, RedirectURI: r.RedirectUri, Config: [32]byte(r.ConfigHash), Nonce: [32]byte(r.NonceHash), Kind: r.Kind, Method: r.Method, Verifier: r.Verifier, AccountID: r.AccountID.Bytes, SessionID: r.SessionID.Bytes}, nil
 }
 
 func (p postgresStore) Owner(ctx context.Context, i Identity) (Credential, error) {

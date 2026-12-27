@@ -22,6 +22,12 @@ type Account struct {
 	UpdatedAt       time.Time
 }
 
+type AccountDeletion struct {
+	AccountID   uuid.UUID
+	RequestedAt time.Time
+	CompletedAt pgtype.Timestamptz
+}
+
 type AccountMailToken struct {
 	AccountID uuid.UUID
 	Purpose   string
@@ -42,6 +48,15 @@ type ApiKey struct {
 	LastUsedAt pgtype.Timestamptz
 	RevokedAt  pgtype.Timestamptz
 	ExpiresAt  pgtype.Timestamptz
+}
+
+type DeletionChallenge struct {
+	ChallengeHash    []byte
+	AccountID        uuid.UUID
+	SessionID        uuid.UUID
+	CredentialDigest []byte
+	Verified         bool
+	ExpiresAt        time.Time
 }
 
 type OidcAttempt struct {

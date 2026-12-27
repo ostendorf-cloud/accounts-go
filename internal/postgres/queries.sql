@@ -140,7 +140,7 @@ DELETE FROM public.oidc_attempts WHERE expires_at<=$1;
 
 -- name: ConsumeOIDC :one
 DELETE FROM public.oidc_attempts WHERE state_hash=$1 AND browser_hash=$2 AND provider_id=$3 AND expires_at>$4
-RETURNING nonce_hash,issuer,client_id,redirect_uri,config_hash,kind,method,verifier,account_id,session_id;
+RETURNING created_at,expires_at,nonce_hash,issuer,client_id,redirect_uri,config_hash,kind,method,verifier,account_id,session_id;
 
 -- name: AttachIdentity :execrows
 INSERT INTO public.oidc_identities(issuer,subject,account_id,created_at)
@@ -234,3 +234,73 @@ updated_at=greatest(k.updated_at,sqlc.arg(used)::timestamptz)
 FROM public.accounts a WHERE k.account_id=a.id AND a.deleted_at IS NULL AND a.email=$1
 AND k.id=$2 AND k.account_id=$3 AND k.token_hash=$4 AND k.scope=$5 AND k.revoked_at IS NULL
 AND (k.expires_at IS NULL OR k.expires_at>sqlc.arg(used)::timestamptz);
+
+-- name: SaveDeletionChallenge :exec
+INSERT INTO public.deletion_challenges(challenge_hash,account_id,session_id,credential_digest,verified,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6);
+
+-- name: PruneDeletionChallenges :exec
+DELETE FROM public.deletion_challenges WHERE expires_at<=$1;
+
+-- name: LockDeletionChallenge :one
+SELECT credential_digest,verified,expires_at FROM public.deletion_challenges
+WHERE challenge_hash=$1 AND account_id=$2 AND session_id=$3 FOR UPDATE;
+
+-- name: DisableAccount :exec
+UPDATE public.accounts SET deleted_at=$2::timestamptz,updated_at=$2 WHERE id=$1;
+
+-- name: RequestDeletion :exec
+INSERT INTO public.account_deletions(account_id,requested_at) VALUES ($1,$2);
+
+-- name: PendingDeletions :many
+SELECT account_id,requested_at FROM public.account_deletions WHERE completed_at IS NULL
+AND (sqlc.arg(first_page)::boolean OR (requested_at,account_id)>(sqlc.arg(after_time)::timestamptz,sqlc.arg(after_id)::uuid))
+ORDER BY requested_at,account_id LIMIT sqlc.arg(page_size);
+
+-- name: LockDeletion :one
+SELECT requested_at,completed_at FROM public.account_deletions WHERE account_id=$1 FOR UPDATE;
+
+-- name: LockDeletedAccount :one
+SELECT id FROM public.accounts WHERE id=$1 AND deleted_at=sqlc.arg(requested_at)::timestamptz FOR UPDATE;
+
+-- name: EraseAccount :execrows
+DELETE FROM public.accounts WHERE id=$1 AND deleted_at IS NOT NULL;
+
+-- name: MarkCompleted :execrows
+UPDATE public.account_deletions SET completed_at=sqlc.arg(completed_at)::timestamptz WHERE account_id=$1 AND completed_at IS NULL;
+
+-- name: EraseAccountMailTokens :exec
+DELETE FROM public.account_mail_tokens WHERE account_id=$1;
+
+-- name: ErasePasskeyCeremonies :exec
+DELETE FROM public.passkey_ceremonies WHERE account_id=$1;
+
+-- name: EraseOidcAttempts :exec
+DELETE FROM public.oidc_attempts WHERE account_id=$1;
+
+-- name: EraseDeletionChallenges :exec
+DELETE FROM public.deletion_challenges WHERE account_id=$1;
+
+-- name: EraseTotpChallenges :exec
+DELETE FROM public.totp_challenges WHERE enrollment_id IN (SELECT id FROM public.totp_enrollments WHERE account_id=$1);
+
+-- name: EraseTotpRecoveryCodes :exec
+DELETE FROM public.totp_recovery_codes WHERE enrollment_id IN (SELECT id FROM public.totp_enrollments WHERE account_id=$1);
+
+-- name: EraseTotpEnrollments :exec
+DELETE FROM public.totp_enrollments WHERE account_id=$1;
+
+-- name: ErasePasskeyCredentials :exec
+DELETE FROM public.passkey_credentials WHERE account_id=$1;
+
+-- name: EraseOidcIdentities :exec
+DELETE FROM public.oidc_identities WHERE account_id=$1;
+
+-- name: EraseApiKeys :exec
+DELETE FROM public.api_keys WHERE account_id=$1;
+
+-- name: EraseSessions :exec
+DELETE FROM public.sessions WHERE account_id=$1;
+
+-- name: LockActiveOwner :one
+SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE;

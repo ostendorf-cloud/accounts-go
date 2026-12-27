@@ -277,6 +277,27 @@ func (s *Service) RemovePasskey(ctx context.Context, token, csrf, id string) err
 
 // BeginPasskeyLogin requests a discoverable credential without an account hint.
 func (s *Service) BeginPasskeyLogin(ctx context.Context, origin string) (PasskeyOptions, error) {
+	return s.beginAssertion(ctx, Ceremony{Kind: "login", Origin: origin})
+}
+
+// BeginDeletionPasskey starts a fresh assertion bound to the current session.
+func (s *Service) BeginDeletionPasskey(ctx context.Context, token, csrf, origin string) (PasskeyOptions, error) {
+	if s.deletion == nil || !s.supports(origin) {
+		return PasskeyOptions{}, ErrForbidden
+	}
+	c, h, err := s.authorize(ctx, token, &csrf)
+	if err != nil {
+		return PasskeyOptions{}, err
+	}
+	sid, _, err := s.passkeys.Passkeys(ctx, c, h, s.cfg.Clock, nil, 1)
+	if err != nil {
+		return PasskeyOptions{}, err
+	}
+	return s.beginAssertion(ctx, Ceremony{Kind: "deletion", Origin: origin, AccountID: c.ID, SessionID: sid})
+}
+
+func (s *Service) beginAssertion(ctx context.Context, state Ceremony) (PasskeyOptions, error) {
+	origin := state.Origin
 	if !s.supports(origin) {
 		return PasskeyOptions{}, ErrForbidden
 	}
@@ -288,7 +309,7 @@ func (s *Service) BeginPasskeyLogin(ctx context.Context, origin string) (Passkey
 	if err != nil {
 		return PasskeyOptions{}, err
 	}
-	return s.begin(ctx, Ceremony{Kind: "login", Origin: origin}, options, data)
+	return s.begin(ctx, state, options, data)
 }
 
 // FinishPasskeyLogin returns a grant or a ChallengeRequired as in Login.
@@ -297,39 +318,9 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, origin, browser string
 	if err != nil {
 		return Grant{}, err
 	}
-	if !s.cfg.Allow(ctx, "passkey") {
-		return Grant{}, ErrLimited
-	}
-	if len(body) > 65536 {
-		return Grant{}, ErrUnauthorized
-	}
-	parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
-	if err != nil || parsed.Response.CollectedClientData.Origin != origin || parsed.ID != base64.RawURLEncoding.EncodeToString(parsed.RawID) {
-		return Grant{}, ErrUnauthorized
-	}
-	c, err := s.passkeys.PasskeyOwner(ctx, parsed.RawID)
+	c, attempt, err := s.assertion(ctx, origin, state, data, body)
 	if err != nil {
 		return Grant{}, err
-	}
-	auth := parsed.Response.AuthenticatorData
-	if !bytes.Equal(parsed.Response.UserHandle, c.ID[:]) || !auth.Flags.UserPresent() {
-		return Grant{}, ErrUnauthorized
-	}
-	if !s.cfg.Admit(ctx, c.Account) {
-		return Grant{}, ErrUnauthorized
-	}
-	attempt := PasskeyAttempt{ID: parsed.RawID, Count: auth.Counter, Verified: auth.Flags.UserVerified(), BackupState: auth.Flags.HasBackupState(), ExpiresAt: state.ExpiresAt}
-	attempt.Verify = func(key webauthn.Credential) error {
-		_, _, err := s.passkeys.ValidatePasskeyLogin(func(rawID, handle []byte) (webauthn.User, error) {
-			if !bytes.Equal(rawID, key.ID) || !bytes.Equal(handle, c.ID[:]) {
-				return nil, ErrUnauthorized
-			}
-			return passkeyUser{c.Account, []webauthn.Credential{key}}, nil
-		}, data, parsed)
-		if err != nil {
-			return ErrUnauthorized
-		}
-		return nil
 	}
 	challenge := session.New()
 	if s.factors != nil {
@@ -346,4 +337,71 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, origin, browser string
 		}
 		return nil
 	})
+}
+
+func (s *Service) assertion(ctx context.Context, origin string, state Ceremony, data webauthn.SessionData, body []byte) (Credential, PasskeyAttempt, error) {
+	if !s.cfg.Allow(ctx, "passkey") {
+		return Credential{}, PasskeyAttempt{}, ErrLimited
+	}
+	if len(body) > 65536 {
+		return Credential{}, PasskeyAttempt{}, ErrUnauthorized
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
+	if err != nil || parsed.Response.CollectedClientData.Origin != origin || parsed.ID != base64.RawURLEncoding.EncodeToString(parsed.RawID) {
+		return Credential{}, PasskeyAttempt{}, ErrUnauthorized
+	}
+	c, err := s.passkeys.PasskeyOwner(ctx, parsed.RawID)
+	if err != nil {
+		return Credential{}, PasskeyAttempt{}, err
+	}
+	auth := parsed.Response.AuthenticatorData
+	if !bytes.Equal(parsed.Response.UserHandle, c.ID[:]) || !auth.Flags.UserPresent() {
+		return Credential{}, PasskeyAttempt{}, ErrUnauthorized
+	}
+	if !s.cfg.Admit(ctx, c.Account) {
+		return Credential{}, PasskeyAttempt{}, ErrUnauthorized
+	}
+	attempt := PasskeyAttempt{ID: parsed.RawID, Count: auth.Counter, Verified: auth.Flags.UserVerified(), BackupState: auth.Flags.HasBackupState(), ExpiresAt: state.ExpiresAt}
+	attempt.Verify = func(key webauthn.Credential) error {
+		_, _, err := s.passkeys.ValidatePasskeyLogin(func(rawID, handle []byte) (webauthn.User, error) {
+			if !bytes.Equal(rawID, key.ID) || !bytes.Equal(handle, c.ID[:]) {
+				return nil, ErrUnauthorized
+			}
+			return passkeyUser{c.Account, []webauthn.Credential{key}}, nil
+		}, data, parsed)
+		if err != nil {
+			return ErrUnauthorized
+		}
+		return nil
+	}
+	return c, attempt, nil
+}
+
+// FinishDeletionPasskey returns a deletion challenge without issuing a session.
+func (s *Service) FinishDeletionPasskey(ctx context.Context, token, csrf, origin, browser string, body []byte) (DeletionChallenge, error) {
+	if s.deletion == nil {
+		return DeletionChallenge{}, ErrForbidden
+	}
+	state, data, consumeErr := s.consume(ctx, browser, origin, "deletion")
+	c, h, err := s.authorize(ctx, token, &csrf)
+	if err != nil {
+		return DeletionChallenge{}, err
+	}
+	if consumeErr != nil {
+		return DeletionChallenge{}, consumeErr
+	}
+	owner, a, err := s.assertion(ctx, origin, state, data, body)
+	if err != nil {
+		return DeletionChallenge{}, err
+	}
+	if state.AccountID != c.ID || owner.ID != c.ID {
+		return DeletionChallenge{}, ErrUnauthorized
+	}
+	challenge := session.New()
+	digest, _ := session.Digest(challenge)
+	a.ChallengeHash = &digest
+	if err = s.deletion.VerifyDeletionPasskey(ctx, c, h, s.cfg.Clock, state.SessionID, a); err != nil {
+		return DeletionChallenge{}, err
+	}
+	return DeletionChallenge{challenge, state.ExpiresAt}, nil
 }

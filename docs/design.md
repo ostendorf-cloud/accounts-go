@@ -281,8 +281,63 @@ unrevoked metadata in ascending UUID order after the cursor. Use the
 requested page size including the extra row for pagination. Recheck the
 digest, account, scope, revocation and expiry before updating last use.
 
-## Planned extensions
+## Account deletion
 
-- Mark deletion and revoke sessions and keys in one transaction. Persist
-  pending cleanup by stable UUID. Invoke an idempotent app hook outside the
-  transaction, with retries and optional deferral under app retention rules.
+A user with two sessions and an API key submits a deletion request from
+one session. After acceptance, both sessions and the key fail. A request
+that already passed authorization can finish. Recheck access in sensitive
+writes and coordinate app cleanup with in-flight work.
+
+1. Run Migrate before enabling deletion on any replica. Reserve
+   public.account_deletions, public.deletion_challenges and
+   accounts_go_account_deletions_rollback. Keep the copy returned by
+   WithDeletion. The routes stay disabled by default. Supply a
+   DeletionStore and a non-nil DeletionConfig.Cleanup. NewPostgres
+   implements the store. Keep factor settings consistent across replicas.
+2. Use the original session and CSRF proof throughout. Browser requests
+   use POST under `/v1/accounts/current/deletion` with the exact Origin,
+   both cookies and X-CSRF-Token. The existing provider callback uses its
+   own browser proof. A key, sign-in challenge or app assertion cannot
+   authorize deletion.
+3. Choose one first factor. For a password, set DeletionProof.Password
+   or send `current_password`. For a passkey, call BeginDeletionPasskey
+   and FinishDeletionPasskey. In a browser, POST to `/passkeys/begin`
+   under the deletion path. Pass publicKey to navigator.credentials.get
+   and POST the assertion JSON to `/passkeys/finish`. Keep the ceremony
+   cookie. The 202 response contains a challenge.
+4. For a linked provider, use StartDeletionOIDC or POST the provider ID
+   as JSON to `/oidc/start` under the deletion path. Navigate to the
+   authorization URL. CompleteOIDC returns a *DeletionChallenge error
+   on successful verification. The browser callback returns 202 with
+   the challenge. The issuer and subject must match. The signed auth_time
+   must fall between the start of the flow and verification. Providers
+   that cannot establish freshness cannot authorize deletion.
+5. Call DeleteAccount or POST JSON to the deletion path itself. For a
+   passkey or provider, set DeletionProof.Challenge or send `challenge`
+   before expires_at, within five minutes of starting. Neither flow
+   creates a session or deletes an account on its own. For enrolled
+   accounts, include DeletionProof.Factor or send `totp_code` or
+   `recovery_code`. Only a passkey with user verification at registration
+   and assertion can skip this step. The usual attempt limits apply.
+6. Treat a successful return or final 202 as durable acceptance. The
+   transaction disables the account, invalidates outstanding account
+   proofs, revokes sessions and keys and queues cleanup by UUID. The
+   browser clears both cookies. A lost response leaves the request queued.
+
+Run RunPendingDeletions from trusted app code at startup and periodically.
+Each pass reads pages of 64 in request time and UUID order. Cleanup receives
+the caller's context, old UUID and original UTC request time outside the
+transaction. Return false to defer. Errors leave the row pending and the
+pass reports them after other rows progress. Cancellation stops the pass.
+Concurrent workers and crashes after hook success can repeat delivery.
+Make cleanup idempotent by UUID. The app controls deadlines, retention,
+audit and external revocation. Remove dependent app references before
+returning true with no error.
+
+Completion atomically removes the account and its credentials. Until then,
+the email, passkeys and provider links remain reserved. Only the old UUID
+and request and completion times remain. New signup gets a new UUID.
+An earlier deleted_at flag alone never queues work. To roll back, stop
+traffic and workers first. Rollback moves deletion state and in-progress
+deletion ceremonies into the restricted schema. Run Migrate to restore
+them before resuming traffic and cleanup.

@@ -17,4 +17,7 @@
 // Service.WithAPIKeys enables session-only key management. Give the
 // creation secret to the owner once. Call Service.VerifyAPIKey for each
 // permitted application operation. Email recovery revokes every key.
+// Service.WithDeletion requires an idempotent app cleanup hook. DeleteAccount
+// requires fresh proof and revokes access immediately. RunPendingDeletions
+// retries cleanup by UUID and releases identifiers only after success.
 package accounts
