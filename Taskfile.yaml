@@ -13,6 +13,17 @@ tasks:
   check:
     desc: Every check, in parallel
     deps:
+      - check:build
+      - check:go-lint
+      - check:go-mod
+      - check:go-vet
+      - check:go-test
+      - check:go-vuln
+      - check:generate
+      - check:openapi
+      - check:markdown
+      - check:yaml
+      - check:secrets
       - check:actions-lint
       - check:agents-md
       - check:commit-signatures
@@ -100,8 +111,9 @@ tasks:
       - python scripts/check_wording.py
 
   fmt:
-    desc: Format the Python code
+    desc: Format Python and Go code
     cmds:
+      - golangci-lint fmt
       - ruff check --fix .
       - ruff format .
 
@@ -114,3 +126,74 @@ tasks:
     desc: Render the managed region of the .gitignore again
     cmds:
       - gitignore-sync sync
+
+  generate:
+    desc: Refresh HTTP bindings and PostgreSQL queries
+    cmds:
+      - oapi-codegen -generate types,std-http-server -package api -o internal/api/api.gen.go api/openapi.yaml
+      - sqlc generate
+
+  check:build:
+    desc: Run build checks
+    cmds:
+      - go build ./...
+
+  check:go-lint:
+    desc: Run go-lint checks
+    cmds:
+      - golangci-lint run
+
+  check:go-mod:
+    desc: Run go-mod checks
+    cmds:
+      - go mod tidy -diff
+
+  check:go-vet:
+    desc: Run go-vet checks
+    cmds:
+      - go vet ./...
+
+  check:go-test:
+    desc: Run go-test checks
+    cmds:
+      - go test -race -count=2 ./...
+
+  check:go-vuln:
+    desc: Run go-vuln checks
+    cmds:
+      - govulncheck ./...
+
+  check:generate:
+    desc: Run generate checks
+    cmds:
+      - |
+        set -eu
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        mkdir -p "$tmp/internal/api" "$tmp/internal/postgres"
+        cp -R api go.mod sqlc.yaml "$tmp/"
+        cp -R internal/postgres/migrations internal/postgres/queries.sql "$tmp/internal/postgres/"
+        (cd "$tmp" && oapi-codegen -generate types,std-http-server -package api -o internal/api/api.gen.go api/openapi.yaml && sqlc generate)
+        for file in internal/api/api.gen.go internal/postgres/db.go internal/postgres/models.go internal/postgres/queries.sql.go; do
+          diff -u "$file" "$tmp/$file"
+        done
+
+  check:openapi:
+    desc: Run openapi checks
+    cmds:
+      - vacuum lint -e api/openapi.yaml
+
+  check:markdown:
+    desc: Run markdown checks
+    cmds:
+      - markdownlint-cli2 "**/*.md" "#CLAUDE.md"
+
+  check:yaml:
+    desc: Run yaml checks
+    cmds:
+      - yamllint .
+
+  check:secrets:
+    desc: Run secrets checks
+    cmds:
+      - gitleaks git --redact

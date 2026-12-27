@@ -6,7 +6,8 @@ The root package serves account and session operations. Read CONCEPT.md for scop
 
 - `task setup`: install the pinned tools and switch on the git hooks.
 - `task check`: every check, in parallel. `task --list` names them, one `check:<name>` each.
-- `task fmt`: format the Python code.
+- `task fmt`: format Python and Go code.
+- `task generate`: refresh Go bindings after changing api/openapi.yaml or SQL.
 - `task gitignore:sync`: render the managed region of the `.gitignore` again.
 
 ## Rules

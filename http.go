@@ -172,9 +172,11 @@ func (a *adapter) start(w http.ResponseWriter, r *http.Request, signup bool) {
 func (a *adapter) Signup(w http.ResponseWriter, r *http.Request, _ api.SignupParams) {
 	a.start(w, r, true)
 }
+
 func (a *adapter) Login(w http.ResponseWriter, r *http.Request, _ api.LoginParams) {
 	a.start(w, r, false)
 }
+
 func (a *adapter) Current(w http.ResponseWriter, r *http.Request) {
 	c, err := a.service.Current(r.Context(), cookie(r, a.token))
 	if err != nil {

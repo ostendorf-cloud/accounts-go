@@ -19,3 +19,14 @@ task check
 ## Commits and pull requests
 
 The rules are the skills `commit` and `pull-request`: Conventional Commit, signed, signed off, squash merge. The checks `commit-subjects`, `commit-signoff` and `commit-signatures` enforce the first three.
+
+## Go and PostgreSQL
+
+Use a disposable PostgreSQL cluster. Set `ACCOUNTS_TEST_DATABASE` to a pgx
+connection string for a role allowed to create databases. Each test creates
+and drops its own database. If unset, pgx uses the standard PG environment.
+Run `task generate` after changing the API, SQL queries or migrations.
+Commit generated files. Use `task fmt` before `task check`. The latter runs
+local checks. GitHub verifies commit signatures and reviews dependencies
+on pull requests. The Markdown linter excludes the one-line CLAUDE.md
+include, whose exact content is checked by agents-md.

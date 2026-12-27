@@ -51,5 +51,68 @@
     "**/*.md",
     "**/*.yaml",
     "**/*.json"
+  ],
+  "build": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "go-lint": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql",
+    ".golangci.yaml"
+  ],
+  "go-mod": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "go-vet": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "go-test": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "go-vuln": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql"
+  ],
+  "generate": [
+    "**/*.go",
+    "go.mod",
+    "go.sum",
+    "**/*.sql",
+    "sqlc.yaml",
+    "api/**"
+  ],
+  "openapi": [
+    "api/**"
+  ],
+  "markdown": [
+    "**/*.md",
+    ".markdownlint.json"
+  ],
+  "yaml": [
+    "**/*.yaml",
+    "**/*.yml",
+    ".yamllint"
+  ],
+  "dependency-review": [
+    "**"
+  ],
+  "secrets": [
+    "**"
   ]
 }

@@ -5,8 +5,9 @@ package accounts
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Account contains only the public identity.
