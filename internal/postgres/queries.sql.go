@@ -13,6 +13,41 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const aPIKeyCandidate = `-- name: APIKeyCandidate :one
+SELECT k.id,k.account_id,a.email,k.name,k.scope,k.created_at,k.updated_at,k.last_used_at,k.expires_at
+FROM public.api_keys k JOIN public.accounts a ON a.id=k.account_id
+WHERE k.token_hash=$1 AND k.revoked_at IS NULL AND a.deleted_at IS NULL
+`
+
+type APIKeyCandidateRow struct {
+	ID         uuid.UUID
+	AccountID  uuid.UUID
+	Email      string
+	Name       string
+	Scope      string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	LastUsedAt pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+}
+
+func (q *Queries) APIKeyCandidate(ctx context.Context, tokenHash []byte) (APIKeyCandidateRow, error) {
+	row := q.db.QueryRow(ctx, aPIKeyCandidate, tokenHash)
+	var i APIKeyCandidateRow
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.Email,
+		&i.Name,
+		&i.Scope,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastUsedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const acceptFactor = `-- name: AcceptFactor :exec
 UPDATE public.totp_enrollments SET last_used_step=$2,failed_attempts=0,locked_until=NULL,
 confirmed_at=coalesce(confirmed_at,$3::timestamptz),updated_at=$3 WHERE id=$1
@@ -203,6 +238,17 @@ func (q *Queries) ConsumeOIDC(ctx context.Context, arg ConsumeOIDCParams) (Consu
 		&i.SessionID,
 	)
 	return i, err
+}
+
+const countAPIKeys = `-- name: CountAPIKeys :one
+SELECT count(*) FROM public.api_keys WHERE account_id=$1 AND revoked_at IS NULL
+`
+
+func (q *Queries) CountAPIKeys(ctx context.Context, accountID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countAPIKeys, accountID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const createAccount = `-- name: CreateAccount :execrows
@@ -435,6 +481,34 @@ func (q *Queries) IdentityOwner(ctx context.Context, arg IdentityOwnerParams) (I
 	return i, err
 }
 
+const insertAPIKey = `-- name: InsertAPIKey :exec
+INSERT INTO public.api_keys (id,account_id,name,scope,token_hash,created_at,updated_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7)
+`
+
+type InsertAPIKeyParams struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	Name      string
+	Scope     string
+	TokenHash []byte
+	CreatedAt time.Time
+	ExpiresAt pgtype.Timestamptz
+}
+
+func (q *Queries) InsertAPIKey(ctx context.Context, arg InsertAPIKeyParams) error {
+	_, err := q.db.Exec(ctx, insertAPIKey,
+		arg.ID,
+		arg.AccountID,
+		arg.Name,
+		arg.Scope,
+		arg.TokenHash,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const keyBindings = `-- name: KeyBindings :many
 SELECT credential_id,public_key,created_at FROM public.passkey_credentials
 WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3
@@ -567,6 +641,62 @@ func (q *Queries) LinkTarget(ctx context.Context, id uuid.UUID) (LinkTargetRow, 
 	return i, err
 }
 
+const listAPIKeys = `-- name: ListAPIKeys :many
+SELECT id,name,scope,created_at,updated_at,last_used_at,expires_at FROM public.api_keys
+WHERE account_id=$1 AND revoked_at IS NULL AND ($2::boolean OR id>$3::uuid)
+ORDER BY id LIMIT $4
+`
+
+type ListAPIKeysParams struct {
+	AccountID uuid.UUID
+	FirstPage bool
+	CursorID  uuid.UUID
+	PageSize  int32
+}
+
+type ListAPIKeysRow struct {
+	ID         uuid.UUID
+	Name       string
+	Scope      string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	LastUsedAt pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+}
+
+func (q *Queries) ListAPIKeys(ctx context.Context, arg ListAPIKeysParams) ([]ListAPIKeysRow, error) {
+	rows, err := q.db.Query(ctx, listAPIKeys,
+		arg.AccountID,
+		arg.FirstPage,
+		arg.CursorID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAPIKeysRow
+	for rows.Next() {
+		var i ListAPIKeysRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Scope,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.LastUsedAt,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAccount = `-- name: LockAccount :one
 SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
 AND password_hash IS NOT DISTINCT FROM $4::text AND email_key=$2 AND email=$3 FOR UPDATE
@@ -697,6 +827,17 @@ func (q *Queries) LockKey(ctx context.Context, arg LockKeyParams) (PasskeyCreden
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const lockKeyOwner = `-- name: LockKeyOwner :one
+SELECT id FROM public.accounts WHERE id=$1 FOR UPDATE
+`
+
+func (q *Queries) LockKeyOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockKeyOwner, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
 }
 
 const lockLinkSession = `-- name: LockLinkSession :one
@@ -891,6 +1032,37 @@ type RevokeParams struct {
 
 func (q *Queries) Revoke(ctx context.Context, arg RevokeParams) error {
 	_, err := q.db.Exec(ctx, revoke, arg.TokenHash, arg.AtTime)
+	return err
+}
+
+const revokeAPIKey = `-- name: RevokeAPIKey :exec
+UPDATE public.api_keys SET revoked_at=$3,updated_at=$3
+WHERE account_id=$1 AND id=$2 AND revoked_at IS NULL
+`
+
+type RevokeAPIKeyParams struct {
+	AccountID uuid.UUID
+	ID        uuid.UUID
+	RevokedAt pgtype.Timestamptz
+}
+
+func (q *Queries) RevokeAPIKey(ctx context.Context, arg RevokeAPIKeyParams) error {
+	_, err := q.db.Exec(ctx, revokeAPIKey, arg.AccountID, arg.ID, arg.RevokedAt)
+	return err
+}
+
+const revokeAccountKeys = `-- name: RevokeAccountKeys :exec
+UPDATE public.api_keys SET revoked_at=$2,updated_at=$2
+WHERE account_id=$1 AND revoked_at IS NULL
+`
+
+type RevokeAccountKeysParams struct {
+	AccountID uuid.UUID
+	RevokedAt pgtype.Timestamptz
+}
+
+func (q *Queries) RevokeAccountKeys(ctx context.Context, arg RevokeAccountKeysParams) error {
+	_, err := q.db.Exec(ctx, revokeAccountKeys, arg.AccountID, arg.RevokedAt)
 	return err
 }
 
@@ -1159,6 +1331,38 @@ func (q *Queries) TakeCeremony(ctx context.Context, browserHash []byte) (TakeCer
 		&i.ExpiresAt,
 	)
 	return i, err
+}
+
+const touchAPIKey = `-- name: TouchAPIKey :execrows
+UPDATE public.api_keys k SET last_used_at=greatest(k.last_used_at,$6::timestamptz),
+updated_at=greatest(k.updated_at,$6::timestamptz)
+FROM public.accounts a WHERE k.account_id=a.id AND a.deleted_at IS NULL AND a.email=$1
+AND k.id=$2 AND k.account_id=$3 AND k.token_hash=$4 AND k.scope=$5 AND k.revoked_at IS NULL
+AND (k.expires_at IS NULL OR k.expires_at>$6::timestamptz)
+`
+
+type TouchAPIKeyParams struct {
+	Email     string
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	TokenHash []byte
+	Scope     string
+	Used      time.Time
+}
+
+func (q *Queries) TouchAPIKey(ctx context.Context, arg TouchAPIKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchAPIKey,
+		arg.Email,
+		arg.ID,
+		arg.AccountID,
+		arg.TokenHash,
+		arg.Scope,
+		arg.Used,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const unusedCodes = `-- name: UnusedCodes :many

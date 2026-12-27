@@ -7,6 +7,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"os"
 	"sync/atomic"
@@ -129,6 +130,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	store := NewPostgres(pool)
 	now := time.Unix(1800000000, 0)
 	c := Credential{Account: Account{uuid.New(), "Test@example.org"}, EmailKey: "test@example.org"}
@@ -172,10 +174,18 @@ func TestStorage(t *testing.T) {
 	must(t, err)
 	_, err = pool.Exec(ctx, "INSERT INTO account_mail_tokens VALUES ($1,'confirmation',$2,$3,$4,$5)", c.ID, c.EmailKey, make([]byte, 32), now, s.ExpiresAt)
 	must(t, err)
+	_, err = pool.Exec(ctx, "INSERT INTO api_keys (id,account_id,name,scope,token_hash,created_at,updated_at,last_used_at,expires_at) VALUES (gen_random_uuid(),$1,'demo','read',$2,$3,$3,$3,$4)", c.ID, make([]byte, 32), now, s.ExpiresAt)
+	must(t, err)
+	var indexed bool
+	must(t, pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_indexes WHERE tablename='api_keys' AND indexdef LIKE '%(account_id, id)%')").Scan(&indexed))
+	if !indexed {
+		t.Fatal("missing account index")
+	}
 	snapshot := func() string {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(k)) FROM api_keys k),
  (SELECT jsonb_agg(to_jsonb(m)) FROM account_mail_tokens m),
  (SELECT jsonb_agg(to_jsonb(i)) FROM oidc_identities i),
  (SELECT jsonb_agg(to_jsonb(o)) FROM oidc_attempts o),
@@ -187,15 +197,24 @@ func TestStorage(t *testing.T) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','api_keys')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','api_keys')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	before := snapshot()
 	must(t, Rollback(ctx, pool))
+	var keysHidden bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.account_mail_tokens') IS NOT NULL AND to_regclass('accounts_go_api_keys_rollback.api_keys') IS NOT NULL").Scan(&keysHidden))
+	must(t, Migrate(ctx, pool))
+	must(t, Migrate(ctx, pool))
+	if !keysHidden || before != snapshot() {
+		t.Fatal("key rollback")
+	}
+	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var moved bool
-	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_mail_tokens') IS NULL AND to_regclass('public.oidc_identities') IS NOT NULL").Scan(&moved))
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.account_mail_tokens') IS NULL AND to_regclass('public.oidc_identities') IS NOT NULL").Scan(&moved))
 	must(t, Migrate(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	if !moved || before != snapshot() {
@@ -204,8 +223,9 @@ func TestStorage(t *testing.T) {
 
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hidden bool
-	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.oidc_identities') IS NULL AND to_regclass('public.oidc_attempts') IS NULL AND to_regclass('public.passkey_credentials') IS NOT NULL").Scan(&hidden))
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.oidc_identities') IS NULL AND to_regclass('public.oidc_attempts') IS NULL AND to_regclass('public.passkey_credentials') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("OIDC rollback")
 	}
@@ -217,7 +237,8 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
-	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
+	must(t, Rollback(ctx, pool))
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("passkey rollback")
 	}
@@ -229,7 +250,8 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
-	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
+	must(t, Rollback(ctx, pool))
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("partial rollback")
 	}
@@ -242,7 +264,8 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
-	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
+	must(t, Rollback(ctx, pool))
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("tables still visible")
 	}
@@ -252,6 +275,7 @@ func TestStorage(t *testing.T) {
 		t.Fatal("round trip changed schema or data")
 	}
 	for _, stmt := range []string{
+		"UPDATE api_keys SET name=' '", "UPDATE api_keys SET scope=''", "UPDATE api_keys SET token_hash='x'", "UPDATE api_keys SET account_id=gen_random_uuid()", "UPDATE api_keys SET expires_at=created_at", "INSERT INTO api_keys (id,account_id,name,scope,token_hash,created_at,updated_at) SELECT gen_random_uuid(),account_id,name,scope,token_hash,created_at,updated_at FROM api_keys",
 		"UPDATE account_mail_tokens SET purpose='notice'", "UPDATE account_mail_tokens SET email_key=' '", "UPDATE account_mail_tokens SET token_hash='x'", "UPDATE account_mail_tokens SET expires_at=created_at", "UPDATE account_mail_tokens SET account_id=gen_random_uuid()", "INSERT INTO account_mail_tokens SELECT account_id,'password_reset',email_key,token_hash,created_at,expires_at FROM account_mail_tokens",
 		"UPDATE oidc_identities SET issuer=''", "UPDATE oidc_identities SET subject=''", "INSERT INTO oidc_identities SELECT * FROM oidc_identities", "UPDATE oidc_identities SET account_id=gen_random_uuid()",
 		"UPDATE oidc_attempts SET state_hash='x'", "UPDATE oidc_attempts SET browser_hash='x'", "UPDATE oidc_attempts SET nonce_hash='x'", "UPDATE oidc_attempts SET kind='login'", "UPDATE oidc_attempts SET account_id=NULL", "UPDATE oidc_attempts SET session_id=gen_random_uuid()", "UPDATE oidc_attempts SET verifier=NULL", "UPDATE oidc_attempts SET method='apple', verifier=NULL", "UPDATE oidc_attempts SET expires_at=created_at+interval '301 seconds'",
@@ -571,4 +595,104 @@ func TestMailMigrationCollision(t *testing.T) {
 	if Migrate(t.Context(), pool) == nil {
 		t.Fatal("adopted unrelated mail table")
 	}
+}
+
+func TestStoredAPIKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261227114539)
+	_, err := pool.Exec(ctx, "CREATE TABLE api_keys(id int)")
+	must(t, err)
+	if Migrate(ctx, pool) == nil {
+		t.Fatal("adopted existing table")
+	}
+	_, err = pool.Exec(ctx, "DROP TABLE api_keys")
+	must(t, err)
+	must(t, Migrate(ctx, pool))
+	base, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	cfg := keyPolicy()
+	cfg.Limit = 2
+	s, err := base.WithAPIKeys(cfg)
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	other, err := s.Signup(ctx, "another@example.org", factorPassword)
+	must(t, err)
+	_, err = pool.Exec(ctx, "UPDATE accounts SET password_hash=NULL WHERE id=$1", g.Account.ID)
+	must(t, err)
+	id := uuid.MustParse("54e54171-64ac-4739-a5b1-bb88ee9a78a3")
+	bearer := "wl_" + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	digest := sha256.Sum256([]byte(bearer))
+	now := s.cfg.Clock.Now()
+	_, err = pool.Exec(ctx, "INSERT INTO api_keys(id,account_id,name,scope,token_hash,created_at,updated_at) VALUES ($1,$2,'import','write',$3,$4,$4)", id, g.Account.ID, digest[:], now)
+	must(t, err)
+	must(t, s.RevokeAPIKey(ctx, other.Token, other.CSRF, id))
+	foreign, _, err := s.ListAPIKeys(ctx, other.Token, 1, "")
+	must(t, err)
+	if len(foreign) != 0 {
+		t.Fatal("foreign key visible")
+	}
+	for _, perm := range []string{"read", "write"} {
+		p, err := s.VerifyAPIKey(ctx, bearer, "mcp", perm)
+		must(t, err)
+		if p.KeyID != id || p.Account != g.Account {
+			t.Fatal("imported identity")
+		}
+	}
+	_, err = s.VerifyAPIKey(ctx, bearer, "browser", "read")
+	expectError(t, err, ErrUnauthorized)
+	keys, _, err := s.ListAPIKeys(ctx, g.Token, 1, "")
+	must(t, err)
+	if len(keys) != 1 || keys[0].Name != "import" || keys[0].ExpiresAt != nil || keys[0].LastUsedAt == nil || !keys[0].LastUsedAt.Equal(now) {
+		t.Fatal("imported metadata")
+	}
+	type result struct {
+		k   APIKeyGrant
+		err error
+	}
+	results := make(chan result, 2)
+	create := func() {
+		k, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil)
+		results <- result{k, err}
+	}
+	go create()
+	go create()
+	a, b := <-results, <-results
+	if a.err != nil {
+		a, b = b, a
+	}
+	must(t, a.err)
+	expectError(t, b.err, ErrConflict)
+	var stored []byte
+	must(t, pool.QueryRow(ctx, "SELECT token_hash FROM api_keys WHERE id=$1", a.k.Key.ID).Scan(&stored))
+	if [32]byte(stored) != sha256.Sum256([]byte(a.k.Secret())) {
+		t.Fatal("digest mismatch")
+	}
+	first, next, err := s.ListAPIKeys(ctx, g.Token, 1, "")
+	must(t, err)
+	last, end, err := s.ListAPIKeys(ctx, g.Token, 1, next)
+	must(t, err)
+	if len(first) != 1 || next == "" || len(last) != 1 || end != "" || first[0].ID == last[0].ID {
+		t.Fatal("pagination")
+	}
+	must(t, s.RevokeAPIKey(ctx, g.Token, g.CSRF, id))
+	_, err = s.VerifyAPIKey(ctx, bearer, "mcp", "read")
+	expectError(t, err, ErrUnauthorized)
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	must(t, RevokeAccountAPIKeys(ctx, tx, g.Account.ID, now))
+	go create()
+	must(t, tx.Commit(ctx))
+	fresh := <-results
+	must(t, fresh.err)
+	_, err = s.VerifyAPIKey(ctx, a.k.Secret(), "mcp", "read")
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.VerifyAPIKey(ctx, fresh.k.Secret(), "mcp", "read")
+	must(t, err)
+	_, err = pool.Exec(ctx, "UPDATE accounts SET deleted_at=$2 WHERE id=$1", g.Account.ID, now)
+	must(t, err)
+	_, err = s.VerifyAPIKey(ctx, fresh.k.Secret(), "mcp", "read")
+	expectError(t, err, ErrUnauthorized)
 }

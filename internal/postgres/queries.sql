@@ -194,3 +194,38 @@ DELETE FROM public.account_mail_tokens WHERE account_id=$1 AND purpose='password
 
 -- name: VerifyAddress :exec
 UPDATE public.accounts SET email_verified_at=$2::timestamptz,updated_at=$2 WHERE id=$1;
+
+-- name: CountAPIKeys :one
+SELECT count(*) FROM public.api_keys WHERE account_id=$1 AND revoked_at IS NULL;
+
+-- name: InsertAPIKey :exec
+INSERT INTO public.api_keys (id,account_id,name,scope,token_hash,created_at,updated_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7);
+
+-- name: ListAPIKeys :many
+SELECT id,name,scope,created_at,updated_at,last_used_at,expires_at FROM public.api_keys
+WHERE account_id=$1 AND revoked_at IS NULL AND (sqlc.arg(first_page)::boolean OR id>sqlc.arg(cursor_id)::uuid)
+ORDER BY id LIMIT sqlc.arg(page_size);
+
+-- name: RevokeAPIKey :exec
+UPDATE public.api_keys SET revoked_at=$3,updated_at=$3
+WHERE account_id=$1 AND id=$2 AND revoked_at IS NULL;
+
+-- name: RevokeAccountKeys :exec
+UPDATE public.api_keys SET revoked_at=$2,updated_at=$2
+WHERE account_id=$1 AND revoked_at IS NULL;
+
+-- name: LockKeyOwner :one
+SELECT id FROM public.accounts WHERE id=$1 FOR UPDATE;
+
+-- name: APIKeyCandidate :one
+SELECT k.id,k.account_id,a.email,k.name,k.scope,k.created_at,k.updated_at,k.last_used_at,k.expires_at
+FROM public.api_keys k JOIN public.accounts a ON a.id=k.account_id
+WHERE k.token_hash=$1 AND k.revoked_at IS NULL AND a.deleted_at IS NULL;
+
+-- name: TouchAPIKey :execrows
+UPDATE public.api_keys k SET last_used_at=greatest(k.last_used_at,sqlc.arg(used)::timestamptz),
+updated_at=greatest(k.updated_at,sqlc.arg(used)::timestamptz)
+FROM public.accounts a WHERE k.account_id=a.id AND a.deleted_at IS NULL AND a.email=$1
+AND k.id=$2 AND k.account_id=$3 AND k.token_hash=$4 AND k.scope=$5 AND k.revoked_at IS NULL
+AND (k.expires_at IS NULL OR k.expires_at>sqlc.arg(used)::timestamptz);
