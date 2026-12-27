@@ -1,0 +1,267 @@
+# SPDX-License-Identifier: Apache-2.0
+openapi: 3.0.3
+info:
+  title: Accounts
+  version: 0.1.0
+  description: |
+    Mount below any prefix. JSON bodies are limited to 4096 bytes.
+    Supply the exact configured Origin on writes. Cookie names shown
+    are examples. Unknown paths return 404 and wrong methods return 405
+    with Allow. All errors use Problem. Attempt limits are app-defined.
+  license:
+    name: Apache-2.0
+servers:
+  - url: /
+paths:
+  /v1/accounts:
+    post:
+      operationId: Signup
+      summary: Create an account
+      description: Start a session without verifying the mailbox.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '201':
+          description: Start a session without verifying the mailbox.
+          headers:
+            Set-Cookie:
+              description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/sessions:
+    post:
+      operationId: Login
+      summary: Sign in
+      description: Start a new session with a password.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '200':
+          description: Start a new session with a password.
+          headers:
+            Set-Cookie:
+              description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/sessions/current:
+    get:
+      operationId: Current
+      summary: Read the current account
+      description: Return only ID and email.
+      security:
+        - Session: []
+      responses:
+        '200':
+          description: Return only ID and email.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: Logout
+      summary: Sign out
+      description: Revoke this session and clear both cookies. A successful response is empty.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '204':
+          description: Revoke this session and clear both cookies. A successful response is empty.
+          headers:
+            Set-Cookie:
+              description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/password:
+    post:
+      operationId: ChangePassword
+      summary: Replace the password
+      description: Verify the current password and revoke every session. Success has no body.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Replacement'
+      responses:
+        '204':
+          description: Verify the current password and revoke every session. Success has no body.
+          headers:
+            Set-Cookie:
+              description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+components:
+  parameters:
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      schema:
+        type: string
+        example: https://example.org
+  securitySchemes:
+    Session:
+      type: apiKey
+      in: cookie
+      name: __Host-session
+    CSRF:
+      type: apiKey
+      in: cookie
+      name: __Host-csrf
+    Proof:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: Copy the CSRF cookie verbatim.
+  responses:
+    Error:
+      description: |
+        400 invalid input, 401 invalid credentials or session, 403 forbidden,
+        404 unknown route, 405 wrong method, 409 email conflict, 413 too large,
+        415 wrong content type, 429 throttled, 500 internal failure.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Account:
+      type: object
+      required: [id, email]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 01942af0-2450-7011-8802-818191919191
+        email:
+          type: string
+          example: reader@example.org
+    Credentials:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          maxLength: 254
+          example: reader@example.org
+        password:
+          type: string
+          description: New passwords require 10 to 200 characters.
+          minLength: 1
+          maxLength: 200
+          example: synthetic example
+    Replacement:
+      type: object
+      additionalProperties: false
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: synthetic example
+        new_password:
+          type: string
+          minLength: 10
+          maxLength: 200
+          example: different example
+    Problem:
+      type: object
+      required: [status, code, detail]
+      properties:
+        status:
+          type: integer
+          example: 401
+        code:
+          type: string
+          enum: [invalid, unauthorized, forbidden, missing, method, conflict, large, media, limited, internal]
+          example: unauthorized
+        detail:
+          type: string
+          example: Authentication required.
