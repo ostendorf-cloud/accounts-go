@@ -97,3 +97,25 @@ func ExampleNewWithMail() {
 	}
 	_ = configure
 }
+
+// Give the owner the secret once through a private, uncached response.
+func ExampleService_CreateAPIKey() {
+	issue := func(ctx context.Context, s *Service, g Grant, show func(string)) error {
+		until := time.Now().Add(time.Hour)
+		key, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "Daily report", "reports", &until)
+		if err != nil {
+			return err
+		}
+		show(key.Secret())
+		return nil
+	}
+	_ = issue
+}
+
+// The route determines both authorization inputs.
+func ExampleService_VerifyAPIKey() {
+	export := func(ctx context.Context, s *Service, bearer string) (APIKeyPrincipal, error) {
+		return s.VerifyAPIKey(ctx, bearer, "export", "read")
+	}
+	_ = export
+}

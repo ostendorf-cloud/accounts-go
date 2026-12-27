@@ -91,6 +91,18 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 	if err != nil {
 		return err
 	}
+	s, err = s.WithAPIKeys(accounts.APIKeyConfig{
+		Prefix: "demo_", Limit: 4,
+		Create: func(_ context.Context, _ accounts.Account, scope string, expiry *time.Time) bool {
+			return scope == "reports" && expiry != nil
+		},
+		Use: func(_ context.Context, _ accounts.Account, key accounts.APIKey, channel, permission string) bool {
+			return key.Scope == "reports" && channel == "export" && permission == "read"
+		},
+	})
+	if err != nil {
+		return err
+	}
 	if delivery != nil {
 		slots := make(chan struct{}, 4)
 		s, err = s.WithMail(accounts.MailConfig{

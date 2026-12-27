@@ -48,7 +48,7 @@ type Store interface {
 var (
 	// ErrUnauthorized hides which credential failed.
 	ErrUnauthorized = errors.New("authentication required")
-	// ErrConflict indicates a duplicate email key or passkey, an already confirmed
+	// ErrConflict indicates an API key limit, a duplicate email key or passkey, an already confirmed
 	// TOTP enrollment, or an attempt to remove the last sign-in method.
 	ErrConflict = errors.New("account or sign-in method conflict")
 )
@@ -178,7 +178,8 @@ type MailLink struct {
 // lock after checking eligibility and, for confirmation, the session digest.
 // RedeemMail rechecks the credential, address, proof state and expiry under
 // lock, consumes once and verifies the address or sets the supplied password
-// hash and ends all sessions atomically. Return ErrUnauthorized for stale data.
+// hash, ends all sessions and revokes every API key atomically, even when
+// issuance is disabled. Return ErrUnauthorized for stale data.
 // ReplacePassword must also remove outstanding reset links.
 type MailStore interface {
 	MailAddress(context.Context, uuid.UUID) (string, bool, error)

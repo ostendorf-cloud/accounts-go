@@ -147,7 +147,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token string) error {
 	return s.redeem(ctx, token, Confirmation, "")
 }
 
-// ResetPassword changes an existing password and ends all sessions.
+// ResetPassword changes an existing password, ends all sessions and revokes all API keys.
 // Enrolled factors remain required.
 func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) error {
 	if !valid(newPassword, 10) {

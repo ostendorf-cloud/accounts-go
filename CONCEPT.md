@@ -26,8 +26,13 @@ password and a second factor. Logout ends one session. Changing
 the password ends all sessions. PostgreSQL stores credentials and session
 digests. People can confirm their mailbox by email. Apps can enable
 password recovery for confirmed addresses. A reset ends all sessions
-and keeps second factors. Completed sign-ins to existing accounts can
+and revokes every API key. It keeps second factors. Completed sign-ins to existing accounts can
 trigger notices to confirmed addresses. The app runs migrations explicitly.
+
+Signed-in users can create, list and revoke scoped API keys. Creation
+shows the secret once. The app decides which channels and permissions a
+scope allows. A key cannot start a session or manage accounts or keys.
+An ordinary password change preserves keys.
 
 ## What it does not do
 
@@ -35,8 +40,7 @@ The app controls invitations, tenant membership and authorization because a
 valid account alone grants no business permissions. It owns presentation,
 language, retention and deployment. Signup proves no mailbox ownership.
 The app supplies encryption keys and displays recovery codes.
-The app renders and delivers email. API keys and account deletion
-are [planned](docs/design.md).
+The app renders and delivers email. Account deletion is [planned](docs/design.md).
 
 ## Basics
 

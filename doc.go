@@ -14,4 +14,7 @@
 // Use NewWithMail or Service.WithMail for confirmation and sign-in notices.
 // Enable PasswordReset only if mailbox access should allow password recovery.
 // Supply bounded background dispatch and keep mail tokens private.
+// Service.WithAPIKeys enables session-only key management. Give the
+// creation secret to the owner once. Call Service.VerifyAPIKey for each
+// permitted application operation. Email recovery revokes every key.
 package accounts

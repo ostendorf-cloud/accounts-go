@@ -90,6 +90,15 @@ Keep recovery under operator control by leaving `PasswordReset` false.
 [Confirmation and recovery](docs/design.md#account-mail) describes the
 link lifetimes, sign-in notices and session revocation.
 
+## 🔑 API keys
+
+Call `WithAPIKeys` before mounting the handler. Choose a prefix and supply
+creation and use policies. The [basic example](examples/basic/main.go)
+allows report reads over one channel. Show the secret once. Pass the
+bearer and the route's required permission and channel to `VerifyAPIKey`.
+Email recovery revokes all keys even when key creation is disabled.
+See [API keys](docs/design.md#api-keys) for import and operator resets.
+
 ## Integrate
 
 Import `github.com/ostendorf-cloud/accounts-go`. Follow the
@@ -97,12 +106,13 @@ Import `github.com/ostendorf-cloud/accounts-go`. Follow the
 `accounts.Migrate(ctx, pool)` once per deployment before serving requests.
 It supports out-of-order migrations and tracks them in accounts_go_version.
 Use a trusted public search path. To reverse one migration, stop traffic and
-call `accounts.Rollback(ctx, pool)`. The first rollback moves account_mail_tokens to accounts_go_mail_rollback.
-The second moves provider tables
-to accounts_go_oidc_rollback. The third moves passkey tables
-to accounts_go_passkey_rollback. The fourth moves TOTP tables to accounts_go_totp_rollback.
+call `accounts.Rollback(ctx, pool)`. The first rollback moves api_keys to
+accounts_go_api_keys_rollback. The second moves account_mail_tokens to
+accounts_go_mail_rollback. The third moves provider tables
+to accounts_go_oidc_rollback. The fourth moves passkey tables
+to accounts_go_passkey_rollback. The fifth moves TOTP tables to accounts_go_totp_rollback.
 Keep traffic stopped until you restore factor enforcement. Never run an old
-password-only binary against enrolled accounts. A fifth rollback moves the foundation tables
+password-only binary against enrolled accounts. A sixth rollback moves the foundation tables
 to accounts_go_rollback. Reapply with Migrate to recover them.
 
 Mount the handler directly or use `http.StripPrefix("/auth", handler)`
@@ -110,7 +120,7 @@ under `/auth/`. Configure an exact HTTPS origin without a trailing slash.
 Choose distinct cookie names with the `__Host-` prefix and nonempty suffixes.
 Reserve the hostname for trusted services on every HTTPS port.
 Copy the readable CSRF cookie to
-`X-CSRF-Token` for confirmation requests, logout and password changes. Keep application permissions
+`X-CSRF-Token` for key writes, confirmation requests, logout and password changes. Keep application permissions
 separate and treat signup email as unverified. Read the
 [security guidance](SECURITY.md) before reporting a vulnerability.
 
