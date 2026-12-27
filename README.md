@@ -81,7 +81,7 @@ The example enables [passkeys](docs/design.md#passkeys) on localhost.
 Use a browser that trusts your HTTPS certificate. Register a passkey while
 signed in. After logout, sign in without entering an email address.
 
-## Account mail
+## ✉️ Account mail
 
 Use `accounts.NewWithMail` or call `WithMail` on your TOTP service.
 Supply delivery and bounded background work as in the

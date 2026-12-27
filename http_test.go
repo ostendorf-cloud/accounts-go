@@ -618,6 +618,34 @@ func TestOIDCHTTP(t *testing.T) {
 	}
 }
 
+type unavailableMailStore struct {
+	Store
+	MailStore
+}
+
+func (unavailableMailStore) MailCandidate(context.Context, [32]byte, MailPurpose, time.Time) (Credential, error) {
+	return Credential{}, context.Canceled
+}
+
+func TestMailLookupFailure(t *testing.T) {
+	s, err := NewWithMail(config(unavailableMailStore{}), new(mailbox).config(t.Context()))
+	must(t, err)
+	const origin = "https://example.org"
+	h, err := s.Handler(origin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	body := `{"token":"` + strings.Repeat("A", 43) + `"}`
+	r := httptest.NewRequest(http.MethodPost, "/v1/email-confirmations/confirm", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", origin)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var problem api.Problem
+	must(t, json.Unmarshal(w.Body.Bytes(), &problem))
+	if w.Code != 500 || problem.Code != "internal" || strings.Contains(w.Body.String(), context.Canceled.Error()) {
+		t.Fatalf("expected generic internal error, got status %d", w.Code)
+	}
+}
+
 func TestMailHTTP(t *testing.T) {
 	ctx := t.Context()
 	cfg := config(NewPostgres(database(t)))

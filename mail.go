@@ -5,6 +5,7 @@ package accounts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -32,6 +33,11 @@ func (Message) String() string { return "[mail]" }
 
 // GoString hides the recipient and bearer secret.
 func (Message) GoString() string { return "[mail]" }
+
+// Format redacts the message for every formatting verb.
+func (m Message) Format(state fmt.State, _ rune) {
+	_, _ = state.Write([]byte(m.String()))
+}
 
 // MailConfig leaves recovery off by default. Submit must enqueue without
 // waiting, run accepted work once with an independent bounded context,
@@ -160,7 +166,13 @@ func (s *Service) redeem(ctx context.Context, token string, purpose MailPurpose,
 		return ErrLimited
 	}
 	c, err := m.MailCandidate(ctx, h, purpose, s.cfg.Clock.Now())
-	if err != nil || !s.cfg.Admit(ctx, c.Account) {
+	if errors.Is(err, ErrUnauthorized) {
+		return ErrInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if !s.cfg.Admit(ctx, c.Account) {
 		return ErrInvalid
 	}
 	hash := ""

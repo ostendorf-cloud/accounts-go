@@ -471,7 +471,11 @@ func TestMail(t *testing.T) {
 	link := request()
 	data, err := json.Marshal(link)
 	must(t, err)
-	if strings.Contains(fmt.Sprintf("%v %#v %s", link, link, data), link.Token) || link.ExpiresAt.Sub(link.EventTime) != 24*time.Hour {
+	formatted := fmt.Sprintf("%v %#v %d", link, link, link)
+	if strings.Contains(formatted, link.Token) || strings.Contains(formatted, link.Recipient) {
+		t.Fatal("message formatting exposed private fields")
+	}
+	if strings.Contains(string(data), link.Token) || link.ExpiresAt.Sub(link.EventTime) != 24*time.Hour {
 		t.Fatal("confirmation metadata")
 	}
 	expectError(t, s.ConfirmEmail(ctx, old.Token), ErrInvalid)
