@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ostendorf-cloud/accounts-go/internal/password"
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
 	"github.com/ostendorf-cloud/accounts-go/internal/totp"
 )
@@ -156,22 +155,26 @@ func (s *Service) CompleteLogin(ctx context.Context, challenge string, p Proof) 
 }
 
 // BeginTOTP replaces pending setup for this session. Confirmation activates it.
-func (s *Service) BeginTOTP(ctx context.Context, token, csrf string) (Provisioning, error) {
+func (s *Service) BeginTOTP(ctx context.Context, token, csrf string, proof CredentialProof) (Provisioning, error) {
 	if s.factors == nil {
 		return Provisioning{}, ErrUnauthorized
 	}
 	c, h, err := s.authorize(ctx, token, &csrf)
+	if err != nil {
+		return Provisioning{}, factorError(err)
+	}
+	a, err := s.authorization(ctx, c, proof)
 	if err != nil {
 		return Provisioning{}, err
 	}
 	o := s.otp
 	sealed, uri, err := totp.Setup(o.Key(o.CurrentVersion), c.ID, o.Issuer, c.Email)
 	if err != nil {
-		return Provisioning{}, err
+		return Provisioning{}, factorError(err)
 	}
 	expiry := s.cfg.Clock.Now().UTC().Add(10 * time.Minute)
-	if err = s.factors.BeginEnrollment(ctx, c, h, s.cfg.Clock, SealedFactor{o.CurrentVersion, sealed}, expiry); err != nil {
-		return Provisioning{}, err
+	if err = s.factors.BeginEnrollment(ctx, c, h, s.cfg.Clock, SealedFactor{o.CurrentVersion, sealed}, expiry, a); err != nil {
+		return Provisioning{}, factorError(err)
 	}
 	return Provisioning{uri, expiry}, nil
 }
@@ -196,8 +199,8 @@ func (s *Service) ConfirmTOTP(ctx context.Context, token, csrf, code string) (Re
 	return RecoveryCodes{codes}, nil
 }
 
-// DisableTOTP requires both the current password and a fresh proof.
-func (s *Service) DisableTOTP(ctx context.Context, token, csrf, value string, p Proof) error {
+// DisableTOTP retires the active factor and its codes.
+func (s *Service) DisableTOTP(ctx context.Context, token, csrf string, proof CredentialProof) error {
 	if s.factors == nil {
 		return ErrUnauthorized
 	}
@@ -205,17 +208,29 @@ func (s *Service) DisableTOTP(ctx context.Context, token, csrf, value string, p 
 	if err != nil {
 		return err
 	}
-	if !valid(value, 1) {
-		return ErrInvalid
-	}
-	if err := p.validate(); err != nil {
+	a, err := s.authorization(ctx, c, proof)
+	if err != nil {
 		return err
 	}
-	if !s.cfg.Allow(ctx, c.EmailKey) {
-		return ErrLimited
+	return factorError(s.factors.DisableEnrollment(ctx, c, h, s.cfg.Clock, a))
+}
+
+// RegenerateRecoveryCodes replaces all codes for the current factor.
+func (s *Service) RegenerateRecoveryCodes(ctx context.Context, token, csrf string, proof CredentialProof) (RecoveryCodes, error) {
+	if s.factors == nil {
+		return RecoveryCodes{}, ErrUnauthorized
 	}
-	if !password.Verify(c.PasswordHash, value) {
-		return ErrUnauthorized
+	c, h, err := s.authorize(ctx, token, &csrf)
+	if err != nil {
+		return RecoveryCodes{}, err
 	}
-	return factorError(s.factors.DisableEnrollment(ctx, c, h, s.cfg.Clock, s.verifier(c, p)))
+	a, err := s.authorization(ctx, c, proof)
+	if err != nil {
+		return RecoveryCodes{}, err
+	}
+	codes, hashes := totp.Codes()
+	if err = s.factors.ReplaceCodes(ctx, c, h, s.cfg.Clock, a, hashes); err != nil {
+		return RecoveryCodes{}, factorError(err)
+	}
+	return RecoveryCodes{codes}, nil
 }

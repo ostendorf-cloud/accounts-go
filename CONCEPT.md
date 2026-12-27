@@ -17,17 +17,21 @@ stored password. Signed-in users can add and list passkeys and remove one
 if another sign-in method remains. A passkey identifies an existing account
 without a username. A provider identifies an account by exact issuer and
 subject. A new identity needs an available address and app admission.
-Signed-in users can link an identity explicitly. Provider sign-in counts
+Signed-in users can link and unlink identities. Provider sign-in counts
 as a first factor. People who confirm an authenticator need a fresh code
 or an unused recovery code unless the passkey verified the user both at
 registration and at this sign-in. Confirmation
-ends other sessions. Turning off the authenticator requires the current
-password and a second factor. Logout ends one session. Changing
+ends other sessions. People can replace the authenticator or its recovery codes. Logout ends one session. Changing
 the password ends all sessions. PostgreSQL stores credentials and session
 digests. People can confirm their mailbox by email. Apps can enable
 password recovery for confirmed addresses. A reset ends all sessions
 and revokes every API key. It keeps second factors. Completed sign-ins to existing accounts can
 trigger notices to confirmed addresses. The app runs migrations explicitly.
+
+Credential changes and API key creation require a full sign-in within
+ten minutes by default. Signup counts. Apps can set a different interval.
+After that interval, people prove an existing credential and meet the current
+factor policy for each change. A change to the authenticator ends the interval.
 
 Signed-in users can create, list and revoke scoped API keys. Creation
 shows the secret once. The app decides which channels and permissions a

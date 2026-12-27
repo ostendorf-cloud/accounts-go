@@ -36,20 +36,22 @@ type Session struct {
 // records atomically. Issue and ReplacePassword lock the active account and
 // compare its hash with the supplied snapshot. ReplacePassword also checks
 // the authorizing session and revokes all sessions in the same transaction.
+// Every session insertion must also record full sign-in in the same
+// transaction. Never infer freshness from the session alone.
 type Store interface {
 	Create(context.Context, Credential, Session) error
 	Find(context.Context, string) (Credential, error)
 	Issue(context.Context, Credential, Session) error
 	Active(context.Context, [32]byte, time.Time) (Credential, [32]byte, error)
 	Revoke(context.Context, [32]byte, time.Time) error
-	ReplacePassword(context.Context, Credential, [32]byte, string, time.Time) error
+	ReplacePassword(context.Context, Credential, [32]byte, string, Clock, Authorization) error
 }
 
 var (
 	// ErrUnauthorized hides which credential failed.
 	ErrUnauthorized = errors.New("authentication required")
-	// ErrConflict indicates an API key limit, a duplicate email key or passkey, an already confirmed
-	// TOTP enrollment, or an attempt to remove the last sign-in method.
+	// ErrConflict indicates an API key limit, a duplicate email key or passkey,
+	// or an attempt to remove the last sign-in method.
 	ErrConflict = errors.New("account or sign-in method conflict")
 )
 
@@ -58,13 +60,15 @@ var (
 // snapshot, then lock the authorizing session and current enrollment. Check time
 // under lock. Never retain a verifier. Commit failed attempts even on refusal.
 // The fifth failure locks both proofs for 15 minutes across all operations.
+// Preserve setup throttling when passkey removal or unlink cancels setup.
 // Reset on success or lock expiry. Roll back all changes on storage errors.
 type TOTPStore interface {
 	Store
 	// BeginEnrollment replaces only pending setup, preserving its throttle.
-	BeginEnrollment(context.Context, Credential, [32]byte, Clock, SealedFactor, time.Time) error
+	BeginEnrollment(context.Context, Credential, [32]byte, Clock, SealedFactor, time.Time, Authorization) error
 	// ConfirmEnrollment requires the initiating session before expiry. Spend
-	// the step, install the hashes and revoke other sessions atomically.
+	// the step, retire the old factor, install the hashes, clear freshness and
+	// revoke other sessions atomically. Reject setup without authorization.
 	ConfirmEnrollment(context.Context, Credential, [32]byte, Clock, FactorVerifier, [][32]byte) error
 	// StartChallenge returns false for an unenrolled account. Bind the digest
 	// to the current enrollment and a SHA-256 digest of the password hash.
@@ -76,7 +80,8 @@ type TOTPStore interface {
 	FinishChallenge(context.Context, Credential, [32]byte, Clock, FactorVerifier, Session) error
 	// DisableEnrollment spends the proof and retires the enrollment with all
 	// its challenges and recovery codes in one transaction.
-	DisableEnrollment(context.Context, Credential, [32]byte, Clock, FactorVerifier) error
+	DisableEnrollment(context.Context, Credential, [32]byte, Clock, Authorization) error
+	ReplaceCodes(context.Context, Credential, [32]byte, Clock, Authorization, [][32]byte) error
 }
 
 // SealedFactor holds a versioned, account-bound authenticator secret.
@@ -90,8 +95,9 @@ type SealedFactor struct {
 // ErrUnauthorized counts as a failed proof. Other errors abort the transaction.
 type FactorVerifier func(SealedFactor, int64, time.Time) (step int64, recovery *[32]byte, err error)
 
-// Ceremony holds private state. Registration and deletion bind a live session.
+// Ceremony holds private state. Every non-login kind binds a live session.
 type Ceremony struct {
+	Binding              [32]byte
 	Kind, RPID, Origin   string
 	AccountID, SessionID uuid.UUID
 	Data                 []byte `json:"-"`
@@ -105,13 +111,14 @@ type Ceremony struct {
 // Return true only for a pending challenge. Never retain the verifier.
 type PasskeyStore interface {
 	Store
-	SaveCeremony(context.Context, [32]byte, Ceremony, time.Time) error
+	SaveCeremony(context.Context, [32]byte, Ceremony, Clock, CeremonyAccess) error
+	VerifyCredentialPasskey(context.Context, Credential, [32]byte, Clock, Ceremony, PasskeyAttempt) error
 	ConsumeCeremony(context.Context, [32]byte) (Ceremony, error)
 	// Passkeys returns the session ID and up to limit keys after the raw ID
 	// in ascending byte order. A zero limit requests all registration exclusions.
 	Passkeys(ctx context.Context, c Credential, hash [32]byte, clock Clock, after []byte, limit int32) (uuid.UUID, []Passkey, error)
 	RegisterPasskey(context.Context, Credential, [32]byte, Clock, Ceremony, webauthn.Credential) (Passkey, error)
-	RemovePasskey(context.Context, Credential, [32]byte, Clock, []byte) error
+	RemovePasskey(context.Context, Credential, [32]byte, Clock, []byte, Authorization) error
 	PasskeyOwner(context.Context, []byte) (Credential, error)
 	AuthenticatePasskey(context.Context, Credential, Clock, PasskeyAttempt, Session) (bool, error)
 }
@@ -130,9 +137,9 @@ type PasskeyAttempt struct {
 // Identity is the exact OIDC ownership key.
 type Identity struct{ Issuer, Subject string }
 
-// OIDCAttempt binds one browser to a provider. Links and deletion also bind a live session.
-// SaveAttempt sets SessionID under lock for both. TakeAttempt must preserve the
-// deletion kind and both timestamps. Only Apple omits Verifier.
+// OIDCAttempt binds one browser to a provider. Every non-login kind binds a session.
+// SaveAttempt sets SessionID under lock. TakeAttempt preserves the state
+// digest, kind and both timestamps. Only Apple omits Verifier.
 type OIDCAttempt struct {
 	State, Browser, Nonce, Config                         [32]byte
 	Provider, Issuer, ClientID, RedirectURI, Kind, Method string
@@ -144,19 +151,22 @@ type OIDCAttempt struct {
 // OIDCStore commits consumption before exchange. Return ErrUnauthorized for
 // unknown owners. Recheck account and ownership under lock on login and
 // challenge completion. Link only under the original active session lock.
-// CreateIdentity must insert all three records or none.
+// CreateIdentity must insert the account, identity, session and full sign-in together.
 // RemoveWithIdentities must evaluate the issuer callback with the time
 // read after locking the account and session. A nil callback counts no identities.
 type OIDCStore interface {
 	Store
-	SaveAttempt(context.Context, OIDCAttempt, Credential, [32]byte, Clock) error
+	SaveAttempt(context.Context, OIDCAttempt, Credential, [32]byte, Clock, CredentialOperation, Authorization) error
+	VerifyCredentialIdentity(context.Context, Credential, Clock, OIDCAttempt, Identity, [32]byte) error
+	// UnlinkIdentity counts passkeys only when the service enables them (the bool argument).
+	UnlinkIdentity(context.Context, Credential, [32]byte, Clock, Identity, func(time.Time) []string, bool, Authorization) error
 	TakeAttempt(context.Context, string, [32]byte, [32]byte, time.Time) (OIDCAttempt, error)
 	Owner(context.Context, Identity) (Credential, error)
 	LinkTarget(context.Context, uuid.UUID) (Credential, error)
-	LinkIdentity(context.Context, Credential, uuid.UUID, Identity, Clock) error
+	LinkIdentity(context.Context, Credential, OIDCAttempt, Identity, Clock) error
 	CreateIdentity(context.Context, Credential, Identity, Session) error
 	LoginIdentity(context.Context, Credential, Identity, Clock, *[32]byte, Session) (bool, error)
-	RemoveWithIdentities(context.Context, Credential, [32]byte, Clock, []byte, func(time.Time) []string) error
+	RemoveWithIdentities(context.Context, Credential, [32]byte, Clock, []byte, func(time.Time) []string, Authorization) error
 }
 
 // MailPurpose distinguishes mailbox proofs, recovery and informational notices.
@@ -197,7 +207,7 @@ type MailStore interface {
 // Use must recheck ownership, scope, digest and expiry before recording use.
 // Mail stores must revoke all account keys atomically on password reset.
 type APIKeyStore interface {
-	SaveAPIKey(context.Context, Credential, [32]byte, Clock, APIKey, [32]byte, int) error
+	SaveAPIKey(context.Context, Credential, [32]byte, Clock, APIKey, [32]byte, int, Authorization) error
 	APIKeys(context.Context, Credential, [32]byte, Clock, uuid.UUID, int32) ([]APIKey, error)
 	RemoveAPIKey(context.Context, Credential, [32]byte, Clock, uuid.UUID) error
 	APIKeyCandidate(context.Context, [32]byte) (Account, APIKey, error)
@@ -220,4 +230,13 @@ type DeletionStore interface {
 	// CompleteDeletion atomically erases a disabled account and completes the
 	// locked request. A completed request succeeds without touching accounts.
 	CompleteDeletion(context.Context, uuid.UUID, time.Time) error
+}
+
+// CeremonyAccess binds signed-in starts to the admitted session. Save
+// authorization with the ceremony and require its binding again at finish.
+type CeremonyAccess struct {
+	Credential    Credential
+	SessionHash   [32]byte
+	Operation     CredentialOperation
+	Authorization Authorization
 }

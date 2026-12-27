@@ -116,7 +116,7 @@ func (s *Service) supports(origin string) bool {
 	return s.passkeys != nil && slices.Contains(s.passkeys.Config.RPOrigins, origin)
 }
 
-func (s *Service) begin(ctx context.Context, c Ceremony, options any, data *webauthn.SessionData) (PasskeyOptions, error) {
+func (s *Service) begin(ctx context.Context, c Ceremony, options any, data *webauthn.SessionData, access CeremonyAccess) (PasskeyOptions, error) {
 	var err error
 	c.Data, err = json.Marshal(data)
 	if err != nil {
@@ -131,8 +131,8 @@ func (s *Service) begin(ctx context.Context, c Ceremony, options any, data *weba
 	now := s.cfg.Clock.Now().UTC()
 	c.ExpiresAt = now.Add(5 * time.Minute)
 	c.RPID = s.passkeys.Config.RPID
-	if err = s.passkeys.SaveCeremony(ctx, hash, c, now); err != nil {
-		return PasskeyOptions{}, err
+	if err = s.passkeys.SaveCeremony(ctx, hash, c, s.cfg.Clock, access); err != nil {
+		return PasskeyOptions{}, factorError(err)
 	}
 	return PasskeyOptions{raw, browser}, nil
 }
@@ -154,11 +154,15 @@ func (s *Service) consume(ctx context.Context, browser, origin, kind string) (Ce
 }
 
 // BeginRegistration excludes credentials already registered to this account.
-func (s *Service) BeginRegistration(ctx context.Context, token, csrf, origin string) (PasskeyOptions, error) {
+func (s *Service) BeginRegistration(ctx context.Context, token, csrf, origin string, proof CredentialProof) (PasskeyOptions, error) {
 	if !s.supports(origin) {
 		return PasskeyOptions{}, ErrForbidden
 	}
 	c, h, err := s.authorize(ctx, token, &csrf)
+	if err != nil {
+		return PasskeyOptions{}, err
+	}
+	auth, err := s.authorization(ctx, c, proof)
 	if err != nil {
 		return PasskeyOptions{}, err
 	}
@@ -185,7 +189,7 @@ func (s *Service) BeginRegistration(ctx context.Context, token, csrf, origin str
 	if err != nil {
 		return PasskeyOptions{}, err
 	}
-	return s.begin(ctx, Ceremony{Kind: "register", Origin: origin, AccountID: c.ID, SessionID: id}, options, data)
+	return s.begin(ctx, Ceremony{Kind: "register", Origin: origin, AccountID: c.ID, SessionID: id}, options, data, CeremonyAccess{c, h, RegisterPasskey, auth})
 }
 
 // FinishRegistration spends the ceremony and verifies the browser credential.
@@ -257,7 +261,7 @@ func decodeCredentialID(id string) ([]byte, error) {
 }
 
 // RemovePasskey returns ErrConflict for the last sign-in method.
-func (s *Service) RemovePasskey(ctx context.Context, token, csrf, id string) error {
+func (s *Service) RemovePasskey(ctx context.Context, token, csrf, id string, proof CredentialProof) error {
 	if s.passkeys == nil {
 		return ErrForbidden
 	}
@@ -269,20 +273,39 @@ func (s *Service) RemovePasskey(ctx context.Context, token, csrf, id string) err
 	if err != nil {
 		return err
 	}
-	if s.oidc != nil {
-		return s.oidc.RemoveWithIdentities(ctx, c, h, s.cfg.Clock, raw, s.oidc.usableIssuers)
+	auth, err := s.authorization(ctx, c, proof)
+	if err != nil {
+		return err
 	}
-	return s.passkeys.RemovePasskey(ctx, c, h, s.cfg.Clock, raw)
+	if s.oidc != nil {
+		return factorError(s.oidc.RemoveWithIdentities(ctx, c, h, s.cfg.Clock, raw, s.oidc.usableIssuers, auth))
+	}
+	return factorError(s.passkeys.RemovePasskey(ctx, c, h, s.cfg.Clock, raw, auth))
 }
 
 // BeginPasskeyLogin requests a discoverable credential without an account hint.
 func (s *Service) BeginPasskeyLogin(ctx context.Context, origin string) (PasskeyOptions, error) {
-	return s.beginAssertion(ctx, Ceremony{Kind: "login", Origin: origin})
+	return s.beginAssertion(ctx, Ceremony{Kind: "login", Origin: origin}, CeremonyAccess{})
 }
 
 // BeginDeletionPasskey starts a fresh assertion bound to the current session.
 func (s *Service) BeginDeletionPasskey(ctx context.Context, token, csrf, origin string) (PasskeyOptions, error) {
-	if s.deletion == nil || !s.supports(origin) {
+	if s.deletion == nil {
+		return PasskeyOptions{}, ErrForbidden
+	}
+	return s.boundAssertion(ctx, token, csrf, origin, "deletion", "")
+}
+
+// BeginCredentialPasskey requests proof from an existing passkey.
+func (s *Service) BeginCredentialPasskey(ctx context.Context, token, csrf, origin string, op CredentialOperation) (PasskeyOptions, error) {
+	if !op.valid() {
+		return PasskeyOptions{}, ErrInvalid
+	}
+	return s.boundAssertion(ctx, token, csrf, origin, "credential", op)
+}
+
+func (s *Service) boundAssertion(ctx context.Context, token, csrf, origin, kind string, op CredentialOperation) (PasskeyOptions, error) {
+	if !s.supports(origin) {
 		return PasskeyOptions{}, ErrForbidden
 	}
 	c, h, err := s.authorize(ctx, token, &csrf)
@@ -293,10 +316,10 @@ func (s *Service) BeginDeletionPasskey(ctx context.Context, token, csrf, origin 
 	if err != nil {
 		return PasskeyOptions{}, err
 	}
-	return s.beginAssertion(ctx, Ceremony{Kind: "deletion", Origin: origin, AccountID: c.ID, SessionID: sid})
+	return s.beginAssertion(ctx, Ceremony{Kind: kind, Origin: origin, AccountID: c.ID, SessionID: sid}, CeremonyAccess{Credential: c, SessionHash: h, Operation: op})
 }
 
-func (s *Service) beginAssertion(ctx context.Context, state Ceremony) (PasskeyOptions, error) {
+func (s *Service) beginAssertion(ctx context.Context, state Ceremony, access CeremonyAccess) (PasskeyOptions, error) {
 	origin := state.Origin
 	if !s.supports(origin) {
 		return PasskeyOptions{}, ErrForbidden
@@ -309,7 +332,7 @@ func (s *Service) beginAssertion(ctx context.Context, state Ceremony) (PasskeyOp
 	if err != nil {
 		return PasskeyOptions{}, err
 	}
-	return s.begin(ctx, state, options, data)
+	return s.begin(ctx, state, options, data, access)
 }
 
 // FinishPasskeyLogin returns a grant or a ChallengeRequired as in Login.
@@ -382,7 +405,17 @@ func (s *Service) FinishDeletionPasskey(ctx context.Context, token, csrf, origin
 	if s.deletion == nil {
 		return DeletionChallenge{}, ErrForbidden
 	}
-	state, data, consumeErr := s.consume(ctx, browser, origin, "deletion")
+	return s.finishAssertion(ctx, token, csrf, origin, browser, body, "deletion")
+}
+
+// FinishCredentialPasskey issues a one-use challenge without signing in.
+func (s *Service) FinishCredentialPasskey(ctx context.Context, token, csrf, origin, browser string, body []byte) (CredentialChallenge, error) {
+	result, err := s.finishAssertion(ctx, token, csrf, origin, browser, body, "credential")
+	return CredentialChallenge(result), err
+}
+
+func (s *Service) finishAssertion(ctx context.Context, token, csrf, origin, browser string, body []byte, kind string) (DeletionChallenge, error) {
+	state, data, consumeErr := s.consume(ctx, browser, origin, kind)
 	c, h, err := s.authorize(ctx, token, &csrf)
 	if err != nil {
 		return DeletionChallenge{}, err
@@ -400,7 +433,12 @@ func (s *Service) FinishDeletionPasskey(ctx context.Context, token, csrf, origin
 	challenge := session.New()
 	digest, _ := session.Digest(challenge)
 	a.ChallengeHash = &digest
-	if err = s.deletion.VerifyDeletionPasskey(ctx, c, h, s.cfg.Clock, state.SessionID, a); err != nil {
+	if kind == "credential" {
+		err = s.passkeys.VerifyCredentialPasskey(ctx, c, h, s.cfg.Clock, state, a)
+	} else {
+		err = s.deletion.VerifyDeletionPasskey(ctx, c, h, s.cfg.Clock, state.SessionID, a)
+	}
+	if err != nil {
 		return DeletionChallenge{}, err
 	}
 	return DeletionChallenge{challenge, state.ExpiresAt}, nil

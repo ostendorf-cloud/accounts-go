@@ -23,8 +23,7 @@
    CompleteLogin. Erst HTTP 200 setzt die Cookies. Der
    [HTTP-Vertrag](../../api/openapi.yaml) beschreibt die Anfragen.
    Protokolliere weder Anfrageinhalte noch Challenges, Codes oder die URI.
-5. Übergib DisableTOTP die Sitzung, den CSRF-Nachweis, das aktuelle Passwort
-   und einen Code aus der App oder einen Wiederherstellungscode. Danach
+5. Übergib DisableTOTP die Sitzung, den CSRF-Nachweis und CredentialProof. Danach
    gelten die Codes und alle offenen Challenges der Einrichtung nicht mehr.
 
 Nach fünf Fehlversuchen bleiben beide Verfahren für 15 Minuten gesperrt.
@@ -36,6 +35,75 @@ weiterhin die Passwortversuche.
 Das Beispiel liest den Base64-Text aus ACCOUNTS_TOTP_KEY oder der Datei
 ACCOUNTS_TOTP_KEY_FILE. Setze nur eine Variable. Ohne beide verwendet es
 New und verweigert die Anmeldung für Konten mit aktivem TOTP.
+
+## Änderungen an Anmeldedaten bestätigen
+
+Wenn du dich um 12:00 Uhr vollständig anmeldest, kannst du bis einschließlich
+12:10 Uhr einen API-Schlüssel erstellen. Für drei Minuten setzt du
+`cfg.FreshAuthMaxAge = 3 * time.Minute`. Der Wert vom Typ time.Duration
+steht bei null für zehn Minuten. New lehnt negative Werte ab. Die
+Registrierung zählt als Anmeldung. Bei einem zweiten Faktor beginnt die
+Frist erst nach dessen Bestätigung. Änderst du den Authenticator, endet
+die Frist auch für die verbleibende Sitzung.
+
+1. Übergib `CredentialProof{}` als letztes Argument, wenn du Passkeys,
+   verknüpfte Konten, das Passwort, den Authenticator oder die
+   Wiederherstellungscodes änderst oder einen API-Schlüssel erstellst.
+   Behalte Sitzung und CSRF-Nachweis bei. Der Browser sendet die genaue
+   Origin, beide Cookies und X-CSRF-Token.
+2. Bei ErrFreshAuthenticationRequired oder HTTP 403 mit
+   `fresh_authentication_required` wiederholst du die Anfrage mit dem
+   aktuellen Passwort in CredentialProof.Password oder `current_password`.
+   Das neue Passwort hat ein eigenes Feld. Jeder mitgesendete Nachweis muss
+   gültig sein. Er gilt für eine Änderung und verlängert die Frist nicht.
+3. Ohne Passwort verwendest du einen vorhandenen Passkey oder einen
+   verknüpften Anbieter. Wähle die Aktion laut
+   [HTTP-Vertrag](../../api/openapi.yaml), etwa `create_api_key`.
+   Rufe BeginCredentialPasskey und FinishCredentialPasskey oder
+   StartCredentialOIDC und CompleteOIDC auf. Gehe im Browser wie beim
+   Löschen vor und verwende `/v1/accounts/current/credential-changes`.
+   Der Anbieter muss den Anmeldezeitpunkt innerhalb des Vorgangs mit
+   auth_time signieren. CompleteOIDC liefert *CredentialChallenge als
+   Fehler, der Browser erhält HTTP 202. Übergib die Challenge vor Ablauf
+   von fünf Minuten ab Beginn in derselben Sitzung als
+   CredentialProof.Challenge oder `challenge`. Zum Löschen brauchst du
+   immer einen eigenen Nachweis.
+4. Ergänze bei aktivem Authenticator einen frischen Code in
+   CredentialProof.Factor oder als `totp_code` oder `recovery_code`.
+   Der Code entfällt, wenn der vorhandene Passkey dich bei der Einrichtung
+   und beim Nachweis verifiziert hat.
+5. Schließe die Passkey-Registrierung oder Verknüpfung innerhalb von fünf
+   Minuten ab. Bestätige den neuen Authenticator binnen zehn Minuten mit
+   seinem eigenen Code. Diese Fristen laufen auch nach Ende der Anmeldefrist
+   weiter. Bis zur Bestätigung bleiben der alte Authenticator und seine
+   Codes gültig. RegenerateRecoveryCodes ersetzt alle Codes auf einmal.
+   Speichere sie bei der einmaligen Anzeige.
+6. Setze auch das erste Passwort mit ChangePassword. Damit enden alle
+   Sitzungen. Übergib UnlinkOIDC die konfigurierte Anbieter-ID und den
+   genauen Wert von subject. Behalte ein gültiges Passwort, einen Passkey
+   oder eine Identität bei einem eingerichteten Anbieter.
+
+### Umstellung vor dem Start
+
+Vor Version 1.0 ändern sich die Aufrufe in Go und die Schnittstellen für
+eigene Speicher. Stoppe den Datenverkehr, reserviere
+public.credential_authorizations und accounts_go_credential_authorizations_rollback
+und führe Migrate aus. Aktualisiere alle Server und Clients gemeinsam.
+Ältere Versionen prüfen die Frist nicht. Bestehende Sitzungen erlauben
+Lesezugriffe, benötigen für Änderungen aber einen Nachweis. Starte offene
+Einrichtungen und Verknüpfungen neu. Halte den Datenverkehr auch während
+der Rücknahme und Wiederherstellung an.
+
+Speichere die vollständige Anmeldung zusammen mit der Sitzung. Sperre
+zuerst das aktive Konto und die ursprüngliche Sitzung und lies danach
+die Uhr ab. Prüfe Zuordnung, Ablauf, Widerruf, Anmeldedaten und Faktoren.
+Verbrauche den Nachweis in derselben Transaktion wie die Änderung oder
+die Freigabe eines einzelnen Vorgangs. Binde ihn an Aktion, Anmeldemittel
+und Sitzung. Prüfe und verbrauche die Freigabe beim Abschluss. Entwerte
+offene Nachweise beim Entfernen von Anmeldemitteln und alle Zeitnachweise
+bei Änderungen am zweiten Faktor. Speichere Fehlversuche auch bei Ablehnung.
+Speichere nur die Hashes der Challenges. Halte Nachweise aus URLs und
+Protokollen heraus.
 
 ## Speicherung und Import
 
@@ -66,12 +134,14 @@ Tabellen einer Migration in das zugehörige Schema.
 
 | Schritt | Tabellen | Schema |
 | --- | --- | --- |
-| 1 | api_keys | accounts_go_api_keys_rollback |
-| 2 | account_mail_tokens | accounts_go_mail_rollback |
-| 3 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
-| 4 | Passkey-Tabellen | accounts_go_passkey_rollback |
-| 5 | TOTP-Tabellen | accounts_go_totp_rollback |
-| 6 | Basistabellen | accounts_go_rollback |
+| 1 | credential_authorizations | accounts_go_credential_authorizations_rollback |
+| 2 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
+| 3 | api_keys | accounts_go_api_keys_rollback |
+| 4 | account_mail_tokens | accounts_go_mail_rollback |
+| 5 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
+| 6 | Passkey-Tabellen | accounts_go_passkey_rollback |
+| 7 | TOTP-Tabellen | accounts_go_totp_rollback |
+| 8 | Basistabellen | accounts_go_rollback |
 
 Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
@@ -90,7 +160,7 @@ mit aktivem TOTP bedienen.
    Binde für jede erlaubte HTTPS-Origin einen Handler ein. Begrenze die
    Versuche mit dem Schlüssel `passkey` pro Client bei beiden Anmeldeschritten.
 3. Melde dich an. Sende bei beiden Registrierungsschritten das Sitzungscookie
-   und den CSRF-Nachweis. Rufe BeginRegistration ohne Inhalt auf. Wandle
+   und den CSRF-Nachweis. Übergib BeginRegistration bei Bedarf den Nachweis. Wandle
    publicKey mit PublicKeyCredential.parseCreationOptionsFromJSON um und
    übergib das Ergebnis als publicKey an navigator.credentials.create.
    Das Gerät muss den Passkey auffindbar speichern und dich verifizieren.

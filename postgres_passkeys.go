@@ -22,7 +22,8 @@ import (
 
 var _ PasskeyStore = postgresStore{}
 
-func (p postgresStore) SaveCeremony(ctx context.Context, h [32]byte, c Ceremony, now time.Time) error {
+func (p postgresStore) SaveCeremony(ctx context.Context, h [32]byte, c Ceremony, clock Clock, access CeremonyAccess) error {
+	now := clock.Now().UTC()
 	q := db.New(p.pool)
 	if err := q.PruneCeremonies(ctx, now); err != nil {
 		return err
@@ -32,16 +33,11 @@ func (p postgresStore) SaveCeremony(ctx context.Context, h [32]byte, c Ceremony,
 	if !bound {
 		return q.SaveCeremony(ctx, params)
 	}
-	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		q := db.New(tx)
-		if _, err := q.LockActiveOwner(ctx, c.AccountID); err != nil {
-			return lookupError(err)
-		}
-		expiry, err := q.LockLinkSession(ctx, db.LockLinkSessionParams{AccountID: c.AccountID, ID: c.SessionID})
-		if err != nil {
-			return lookupError(err)
-		}
-		if !now.Before(expiry) {
+	if c.AccountID != access.Credential.ID {
+		return ErrUnauthorized
+	}
+	return p.start(ctx, access.Credential, access.SessionHash, clock, c.Kind, access.Operation, access.Authorization, h, c.ExpiresAt, func(q *db.Queries, sid uuid.UUID) error {
+		if sid != c.SessionID {
 			return ErrUnauthorized
 		}
 		return q.SaveCeremony(ctx, params)
@@ -50,7 +46,7 @@ func (p postgresStore) SaveCeremony(ctx context.Context, h [32]byte, c Ceremony,
 
 func (p postgresStore) ConsumeCeremony(ctx context.Context, h [32]byte) (Ceremony, error) {
 	c, err := db.New(p.pool).TakeCeremony(ctx, h[:])
-	return Ceremony{c.Kind, c.RpID, c.Origin, c.AccountID.Bytes, c.SessionID.Bytes, c.SessionData, c.ExpiresAt}, lookupError(err)
+	return Ceremony{h, c.Kind, c.RpID, c.Origin, c.AccountID.Bytes, c.SessionID.Bytes, c.SessionData, c.ExpiresAt}, lookupError(err)
 }
 
 func (p postgresStore) PasskeyOwner(ctx context.Context, id []byte) (Credential, error) {
@@ -106,6 +102,9 @@ func (p postgresStore) RegisterPasskey(ctx context.Context, c Credential, h [32]
 		if s != state.SessionID || state.AccountID != c.ID || !now.Before(state.ExpiresAt) {
 			return ErrUnauthorized
 		}
+		if err := complete(ctx, q, c, s, RegisterPasskey, state.Binding, now); err != nil {
+			return err
+		}
 		transports := make([]string, len(k.Transport))
 		for i, v := range k.Transport {
 			transports[i] = string(v)
@@ -124,45 +123,58 @@ func (p postgresStore) RegisterPasskey(ctx context.Context, c Credential, h [32]
 	return result, err
 }
 
-func (p postgresStore) RemovePasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte) error {
-	return p.RemoveWithIdentities(ctx, c, h, clock, id, nil)
+func (p postgresStore) RemovePasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, a Authorization) error {
+	return p.RemoveWithIdentities(ctx, c, h, clock, id, nil, a)
 }
 
-func (p postgresStore) RemoveWithIdentities(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, usableIssuers func(time.Time) []string) error {
-	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
-		n, err := q.DeleteKey(ctx, db.DeleteKeyParams{AccountID: c.ID, CredentialID: id})
+func (p postgresStore) RemoveWithIdentities(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, usableIssuers func(time.Time) []string, a Authorization) error {
+	return p.change(ctx, c, h, clock, RemovePasskey, a, func(q *db.Queries, r db.SaveAuthorizationParams) error {
+		key, err := q.DeleteKey(ctx, db.DeleteKeyParams{AccountID: c.ID, CredentialID: id})
+		if err != nil {
+			return lookupError(err)
+		}
+		return remaining(ctx, q, c, r.CreatedAt, usableIssuers, true, keyDigest(id, key.PublicKey, key.CreatedAt))
+	})
+}
+
+func remaining(ctx context.Context, q *db.Queries, c Credential, now time.Time, usableIssuers func(time.Time) []string, passkeysEnabled bool, digest [32]byte) error {
+	if err := q.ForgetCredentialLogin(ctx, db.ForgetCredentialLoginParams{AccountID: c.ID, PasswordDigest: digest[:]}); err != nil {
+		return err
+	}
+	if err := q.ForgetCredentialDeletion(ctx, db.ForgetCredentialDeletionParams{AccountID: c.ID, CredentialDigest: digest[:]}); err != nil {
+		return err
+	}
+	if err := q.InvalidatePending(ctx, db.InvalidatePendingParams{AccountID: c.ID, UpdatedAt: now}); err != nil {
+		return err
+	}
+	if usableIssuers != nil {
+		usable, err := q.HasIdentity(ctx, db.HasIdentityParams{AccountID: c.ID, Issuers: usableIssuers(now)})
+		if err != nil || usable {
+			return err
+		}
+	}
+	if password.Usable(c.PasswordHash) {
+		return nil
+	}
+	if !passkeysEnabled {
+		return ErrConflict
+	}
+	page := db.KeyMaterialParams{AccountID: c.ID, CredentialID: []byte{}, Limit: keyBatchSize}
+	for {
+		keys, err := q.KeyMaterial(ctx, page)
 		if err != nil {
 			return err
 		}
-		if n == 0 {
-			return ErrUnauthorized
-		}
-		if usableIssuers != nil {
-			usable, err := q.HasIdentity(ctx, db.HasIdentityParams{AccountID: c.ID, Issuers: usableIssuers(now)})
-			if err != nil || usable {
-				return err
+		for _, k := range keys {
+			if _, err := webauthncose.ParsePublicKey(k.PublicKey); err == nil {
+				return nil
 			}
 		}
-		if password.Usable(c.PasswordHash) {
-			return nil
+		if len(keys) < keyBatchSize {
+			return ErrConflict
 		}
-		page := db.KeyMaterialParams{AccountID: c.ID, CredentialID: []byte{}, Limit: keyBatchSize}
-		for {
-			keys, err := q.KeyMaterial(ctx, page)
-			if err != nil {
-				return err
-			}
-			for _, k := range keys {
-				if _, err := webauthncose.ParsePublicKey(k.PublicKey); err == nil {
-					return nil
-				}
-			}
-			if len(keys) < keyBatchSize {
-				return ErrConflict
-			}
-			page.CredentialID = keys[len(keys)-1].CredentialID
-		}
-	})
+		page.CredentialID = keys[len(keys)-1].CredentialID
+	}
 }
 
 // Use the existing first-factor digest slot. The domain prefix separates

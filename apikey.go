@@ -77,7 +77,7 @@ func keyLabel(v string) bool {
 
 // CreateAPIKey requires an admitted session and CSRF proof. Times use UTC
 // and PostgreSQL microsecond precision.
-func (s *Service) CreateAPIKey(ctx context.Context, token, csrf, name, scope string, expiry *time.Time) (APIKeyGrant, error) {
+func (s *Service) CreateAPIKey(ctx context.Context, token, csrf, name, scope string, expiry *time.Time, proof CredentialProof) (APIKeyGrant, error) {
 	if s.keys == nil {
 		return APIKeyGrant{}, ErrForbidden
 	}
@@ -100,14 +100,18 @@ func (s *Service) CreateAPIKey(ctx context.Context, token, csrf, name, scope str
 	if !s.keys.Create(ctx, c.Account, scope, copyTime(until)) {
 		return APIKeyGrant{}, ErrForbidden
 	}
+	a, err := s.authorization(ctx, c, proof)
+	if err != nil {
+		return APIKeyGrant{}, err
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return APIKeyGrant{}, err
 	}
 	key := APIKey{ID: id, Name: name, Scope: scope, CreatedAt: now, UpdatedAt: now, ExpiresAt: until}
 	secret := s.keys.Prefix + session.New()
-	if err = s.keys.store.SaveAPIKey(ctx, c, h, s.cfg.Clock, key, sha256.Sum256([]byte(secret)), s.keys.Limit); err != nil {
-		return APIKeyGrant{}, err
+	if err = s.keys.store.SaveAPIKey(ctx, c, h, s.cfg.Clock, key, sha256.Sum256([]byte(secret)), s.keys.Limit, a); err != nil {
+		return APIKeyGrant{}, factorError(err)
 	}
 	return APIKeyGrant{key, secret}, nil
 }

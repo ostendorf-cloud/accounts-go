@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ostendorf-cloud/accounts-go/internal/password"
-	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
 
 // DeletionConfig enables self-service deletion. Cleanup must tolerate concurrent
@@ -71,33 +69,14 @@ func (s *Service) DeleteAccount(ctx context.Context, token, csrf string, p Delet
 	if err != nil {
 		return err
 	}
-	if (p.Password == "") == (p.Challenge == "") || p.Password != "" && !valid(p.Password, 1) {
+	a, err := s.authorization(ctx, c, CredentialProof(p))
+	if err != nil {
+		return err
+	}
+	if a.MaxAge != 0 {
 		return ErrInvalid
 	}
-	var verify FactorVerifier
-	if p.Factor != (Proof{}) {
-		if err = p.Factor.validate(); err != nil {
-			return err
-		}
-		if s.factors == nil {
-			return ErrUnauthorized
-		}
-		verify = s.verifier(c, p.Factor)
-	}
-	if !s.cfg.Allow(ctx, c.EmailKey) {
-		return ErrLimited
-	}
-	var challenge *[32]byte
-	if p.Challenge != "" {
-		digest, ok := session.Digest(p.Challenge)
-		if !ok {
-			return ErrInvalid
-		}
-		challenge = &digest
-	} else if !password.Verify(c.PasswordHash, p.Password) {
-		return ErrUnauthorized
-	}
-	return factorError(s.deletion.AcceptDeletion(ctx, c, h, s.cfg.Clock, challenge, verify))
+	return factorError(s.deletion.AcceptDeletion(ctx, c, h, s.cfg.Clock, a.Challenge, a.Factor))
 }
 
 // RunPendingDeletions makes one ordered pass. Deferred requests and errors

@@ -45,18 +45,58 @@ func (e AttestationType) Valid() bool {
 	}
 }
 
+// Defines values for CredentialOperation.
+const (
+	ChangePassword  CredentialOperation = "change_password"
+	CreateApiKey    CredentialOperation = "create_api_key"
+	DisableTotp     CredentialOperation = "disable_totp"
+	LinkOidc        CredentialOperation = "link_oidc"
+	RegenerateCodes CredentialOperation = "regenerate_codes"
+	RegisterPasskey CredentialOperation = "register_passkey"
+	RemovePasskey   CredentialOperation = "remove_passkey"
+	SetupTotp       CredentialOperation = "setup_totp"
+	UnlinkOidc      CredentialOperation = "unlink_oidc"
+)
+
+// Valid indicates whether the value is a known member of the CredentialOperation enum.
+func (e CredentialOperation) Valid() bool {
+	switch e {
+	case ChangePassword:
+		return true
+	case CreateApiKey:
+		return true
+	case DisableTotp:
+		return true
+	case LinkOidc:
+		return true
+	case RegenerateCodes:
+		return true
+	case RegisterPasskey:
+		return true
+	case RemovePasskey:
+		return true
+	case SetupTotp:
+		return true
+	case UnlinkOidc:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProblemCode.
 const (
-	Conflict     ProblemCode = "conflict"
-	Forbidden    ProblemCode = "forbidden"
-	Internal     ProblemCode = "internal"
-	Invalid      ProblemCode = "invalid"
-	Large        ProblemCode = "large"
-	Limited      ProblemCode = "limited"
-	Media        ProblemCode = "media"
-	Method       ProblemCode = "method"
-	Missing      ProblemCode = "missing"
-	Unauthorized ProblemCode = "unauthorized"
+	Conflict                    ProblemCode = "conflict"
+	Forbidden                   ProblemCode = "forbidden"
+	FreshAuthenticationRequired ProblemCode = "fresh_authentication_required"
+	Internal                    ProblemCode = "internal"
+	Invalid                     ProblemCode = "invalid"
+	Large                       ProblemCode = "large"
+	Limited                     ProblemCode = "limited"
+	Media                       ProblemCode = "media"
+	Method                      ProblemCode = "method"
+	Missing                     ProblemCode = "missing"
+	Unauthorized                ProblemCode = "unauthorized"
 )
 
 // Valid indicates whether the value is a known member of the ProblemCode enum.
@@ -65,6 +105,8 @@ func (e ProblemCode) Valid() bool {
 	case Conflict:
 		return true
 	case Forbidden:
+		return true
+	case FreshAuthenticationRequired:
 		return true
 	case Internal:
 		return true
@@ -123,14 +165,32 @@ type APIKeyGrant struct {
 
 // APIKeyInput defines model for APIKeyInput.
 type APIKeyInput struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge *ChallengeValue `json:"challenge,omitempty"`
+
+	// CurrentPassword Example: synthetic example
+	CurrentPassword *string `json:"current_password,omitempty"`
+
 	// ExpiresAt Example: 2031-01-01T00:00:00Z
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 
 	// Name Example: Reports
 	Name string `json:"name"`
 
+	// RecoveryCode Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+	//
+	// Example: abcde-23456
+	RecoveryCode *string `json:"recovery_code,omitempty"`
+
 	// Scope Example: reports
 	Scope string `json:"scope"`
+
+	// TotpCode Six decimal digits from an authenticator.
+	//
+	// Example: 123456
+	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
 }
 
 // APIKeys defines model for APIKeys.
@@ -216,7 +276,7 @@ type Authorization struct {
 	AuthorizationUrl string `json:"authorization_url"`
 }
 
-// Challenge First factor accepted. Complete sign-in or submit the deletion proof for the initiating session.
+// Challenge First factor accepted. Complete sign-in or submit the credential or deletion proof for the initiating session.
 type Challenge struct {
 	// Challenge Opaque proof bound to the first credential and operation.
 	//
@@ -284,6 +344,45 @@ type CreationOptions struct {
 // Example: AQID
 type CredentialID = string
 
+// CredentialIntent defines model for CredentialIntent.
+type CredentialIntent struct {
+	// Operation Example: register_passkey
+	Operation CredentialOperation `json:"operation"`
+}
+
+// CredentialOperation Example: register_passkey
+type CredentialOperation string
+
+// CredentialProof defines model for CredentialProof.
+type CredentialProof struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge *ChallengeValue `json:"challenge,omitempty"`
+
+	// CurrentPassword Example: synthetic example
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// RecoveryCode Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+	//
+	// Example: abcde-23456
+	RecoveryCode *string `json:"recovery_code,omitempty"`
+
+	// TotpCode Six decimal digits from an authenticator.
+	//
+	// Example: 123456
+	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
+}
+
+// CredentialProvider defines model for CredentialProvider.
+type CredentialProvider struct {
+	// Operation Example: register_passkey
+	Operation CredentialOperation `json:"operation"`
+
+	// Provider Example: google
+	Provider string `json:"provider"`
+}
+
 // Credentials Password login input.
 type Credentials struct {
 	// Email At most 254 UTF-8 bytes before trimming whitespace.
@@ -318,10 +417,23 @@ type DeletionProof struct {
 	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
 }
 
-// Disablement Supply a password and exactly one code.
-type Disablement struct {
+// Email At most 254 UTF-8 bytes before trimming whitespace.
+//
+// Example: reader@example.org
+type Email = string
+
+// LinkInput defines model for LinkInput.
+type LinkInput struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge *ChallengeValue `json:"challenge,omitempty"`
+
 	// CurrentPassword Example: synthetic example
-	CurrentPassword string `json:"current_password"`
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// Provider Example: google
+	Provider string `json:"provider"`
 
 	// RecoveryCode Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
 	//
@@ -333,11 +445,6 @@ type Disablement struct {
 	// Example: 123456
 	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
 }
-
-// Email At most 254 UTF-8 bytes before trimming whitespace.
-//
-// Example: reader@example.org
-type Email = string
 
 // Passkey Public credential metadata for the current account.
 type Passkey struct {
@@ -407,13 +514,28 @@ type Registration struct {
 	Password string `json:"password"`
 }
 
-// Replacement Proof of the current password and its replacement.
+// Replacement defines model for Replacement.
 type Replacement struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge *ChallengeValue `json:"challenge,omitempty"`
+
 	// CurrentPassword Example: synthetic example
-	CurrentPassword string `json:"current_password"`
+	CurrentPassword *string `json:"current_password,omitempty"`
 
 	// NewPassword Example: different example
 	NewPassword string `json:"new_password"`
+
+	// RecoveryCode Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+	//
+	// Example: abcde-23456
+	RecoveryCode *string `json:"recovery_code,omitempty"`
+
+	// TotpCode Six decimal digits from an authenticator.
+	//
+	// Example: 123456
+	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
 }
 
 // RequestOptions Discoverable sign-in has no allowCredentials list.
@@ -445,6 +567,33 @@ type ResetPasswordInput struct {
 	Token string `json:"token"`
 }
 
+// UnlinkInput defines model for UnlinkInput.
+type UnlinkInput struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge *ChallengeValue `json:"challenge,omitempty"`
+
+	// CurrentPassword Example: synthetic example
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// Provider Example: google
+	Provider string `json:"provider"`
+
+	// RecoveryCode Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+	//
+	// Example: abcde-23456
+	RecoveryCode *string `json:"recovery_code,omitempty"`
+
+	// Subject Example: member
+	Subject string `json:"subject"`
+
+	// TotpCode Six decimal digits from an authenticator.
+	//
+	// Example: 123456
+	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
+}
+
 // Origin Example: https://example.org
 type Origin = string
 
@@ -474,6 +623,24 @@ type CreateAPIKeyParams struct {
 
 // RevokeAPIKeyParams defines parameters for RevokeAPIKey.
 type RevokeAPIKeyParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// StartCredentialOIDCParams defines parameters for StartCredentialOIDC.
+type StartCredentialOIDCParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// BeginCredentialPasskeyParams defines parameters for BeginCredentialPasskey.
+type BeginCredentialPasskeyParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// FinishCredentialPasskeyParams defines parameters for FinishCredentialPasskey.
+type FinishCredentialPasskeyParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -510,6 +677,12 @@ type RequestEmailConfirmationParams struct {
 
 // StartOIDCLinkParams defines parameters for StartOIDCLink.
 type StartOIDCLinkParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// UnlinkOIDCParams defines parameters for UnlinkOIDC.
+type UnlinkOIDCParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -561,6 +734,12 @@ type ConfirmTOTPParams struct {
 
 // DisableTOTPParams defines parameters for DisableTOTP.
 type DisableTOTPParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// RegenerateRecoveryCodesParams defines parameters for RegenerateRecoveryCodes.
+type RegenerateRecoveryCodesParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -650,6 +829,15 @@ type SignupJSONRequestBody = Registration
 // CreateAPIKeyJSONRequestBody defines body for CreateAPIKey for application/json ContentType.
 type CreateAPIKeyJSONRequestBody = APIKeyInput
 
+// StartCredentialOIDCJSONRequestBody defines body for StartCredentialOIDC for application/json ContentType.
+type StartCredentialOIDCJSONRequestBody = CredentialProvider
+
+// BeginCredentialPasskeyJSONRequestBody defines body for BeginCredentialPasskey for application/json ContentType.
+type BeginCredentialPasskeyJSONRequestBody = CredentialIntent
+
+// FinishCredentialPasskeyJSONRequestBody defines body for FinishCredentialPasskey for application/json ContentType.
+type FinishCredentialPasskeyJSONRequestBody = Assertion
+
 // DeleteAccountJSONRequestBody defines body for DeleteAccount for application/json ContentType.
 type DeleteAccountJSONRequestBody = DeletionProof
 
@@ -660,19 +848,34 @@ type StartDeletionOIDCJSONRequestBody = ProviderChoice
 type FinishDeletionPasskeyJSONRequestBody = Assertion
 
 // StartOIDCLinkJSONRequestBody defines body for StartOIDCLink for application/json ContentType.
-type StartOIDCLinkJSONRequestBody = ProviderChoice
+type StartOIDCLinkJSONRequestBody = LinkInput
+
+// UnlinkOIDCJSONRequestBody defines body for UnlinkOIDC for application/json ContentType.
+type UnlinkOIDCJSONRequestBody = UnlinkInput
+
+// BeginRegistrationJSONRequestBody defines body for BeginRegistration for application/json ContentType.
+type BeginRegistrationJSONRequestBody = CredentialProof
 
 // FinishRegistrationJSONRequestBody defines body for FinishRegistration for application/json ContentType.
 type FinishRegistrationJSONRequestBody = Attestation
 
+// RemovePasskeyJSONRequestBody defines body for RemovePasskey for application/json ContentType.
+type RemovePasskeyJSONRequestBody = CredentialProof
+
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = Replacement
+
+// BeginTOTPJSONRequestBody defines body for BeginTOTP for application/json ContentType.
+type BeginTOTPJSONRequestBody = CredentialProof
 
 // ConfirmTOTPJSONRequestBody defines body for ConfirmTOTP for application/json ContentType.
 type ConfirmTOTPJSONRequestBody = Confirmation
 
 // DisableTOTPJSONRequestBody defines body for DisableTOTP for application/json ContentType.
-type DisableTOTPJSONRequestBody = Disablement
+type DisableTOTPJSONRequestBody = CredentialProof
+
+// RegenerateRecoveryCodesJSONRequestBody defines body for RegenerateRecoveryCodes for application/json ContentType.
+type RegenerateRecoveryCodesJSONRequestBody = CredentialProof
 
 // ConfirmEmailJSONRequestBody defines body for ConfirmEmail for application/json ContentType.
 type ConfirmEmailJSONRequestBody = ConfirmEmailInput
@@ -712,6 +915,15 @@ type ServerInterface interface {
 	// RevokeAPIKey Revoke an API key
 	// (DELETE /v1/accounts/current/api-keys/{id})
 	RevokeAPIKey(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, params RevokeAPIKeyParams)
+	// StartCredentialOIDC Reauthenticate for a credential change
+	// (POST /v1/accounts/current/credential-changes/oidc/start)
+	StartCredentialOIDC(w http.ResponseWriter, r *http.Request, params StartCredentialOIDCParams)
+	// BeginCredentialPasskey Start a passkey assertion for a credential change
+	// (POST /v1/accounts/current/credential-changes/passkeys/begin)
+	BeginCredentialPasskey(w http.ResponseWriter, r *http.Request, params BeginCredentialPasskeyParams)
+	// FinishCredentialPasskey Verify a passkey for a credential change
+	// (POST /v1/accounts/current/credential-changes/passkeys/finish)
+	FinishCredentialPasskey(w http.ResponseWriter, r *http.Request, params FinishCredentialPasskeyParams)
 	// DeleteAccount Request account deletion
 	// (POST /v1/accounts/current/deletion)
 	DeleteAccount(w http.ResponseWriter, r *http.Request, params DeleteAccountParams)
@@ -730,6 +942,9 @@ type ServerInterface interface {
 	// StartOIDCLink Link a provider to this session
 	// (POST /v1/accounts/current/oidc/start)
 	StartOIDCLink(w http.ResponseWriter, r *http.Request, params StartOIDCLinkParams)
+	// UnlinkOIDC Unlink a provider identity
+	// (POST /v1/accounts/current/oidc/unlink)
+	UnlinkOIDC(w http.ResponseWriter, r *http.Request, params UnlinkOIDCParams)
 	// ListPasskeys List your passkeys
 	// (GET /v1/accounts/current/passkeys)
 	ListPasskeys(w http.ResponseWriter, r *http.Request, params ListPasskeysParams)
@@ -754,6 +969,9 @@ type ServerInterface interface {
 	// DisableTOTP Turn off TOTP
 	// (POST /v1/accounts/current/totp/disable)
 	DisableTOTP(w http.ResponseWriter, r *http.Request, params DisableTOTPParams)
+	// RegenerateRecoveryCodes Replace recovery codes
+	// (POST /v1/accounts/current/totp/recovery-codes)
+	RegenerateRecoveryCodes(w http.ResponseWriter, r *http.Request, params RegenerateRecoveryCodesParams)
 	// ConfirmEmail Confirm a mailbox
 	// (POST /v1/email-confirmations/confirm)
 	ConfirmEmail(w http.ResponseWriter, r *http.Request, params ConfirmEmailParams)
@@ -982,6 +1200,141 @@ func (siw *ServerInterfaceWrapper) RevokeAPIKey(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RevokeAPIKey(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartCredentialOIDC operation middleware
+func (siw *ServerInterfaceWrapper) StartCredentialOIDC(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartCredentialOIDCParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartCredentialOIDC(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// BeginCredentialPasskey operation middleware
+func (siw *ServerInterfaceWrapper) BeginCredentialPasskey(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params BeginCredentialPasskeyParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.BeginCredentialPasskey(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FinishCredentialPasskey operation middleware
+func (siw *ServerInterfaceWrapper) FinishCredentialPasskey(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params FinishCredentialPasskeyParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishCredentialPasskey(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1252,6 +1605,51 @@ func (siw *ServerInterfaceWrapper) StartOIDCLink(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.StartOIDCLink(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UnlinkOIDC operation middleware
+func (siw *ServerInterfaceWrapper) UnlinkOIDC(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UnlinkOIDCParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UnlinkOIDC(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1622,6 +2020,51 @@ func (siw *ServerInterfaceWrapper) DisableTOTP(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.DisableTOTP(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RegenerateRecoveryCodes operation middleware
+func (siw *ServerInterfaceWrapper) RegenerateRecoveryCodes(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RegenerateRecoveryCodesParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RegenerateRecoveryCodes(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2296,6 +2739,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/passkeys/begin", wrapper.BeginDeletionPasskey)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/passkeys/finish", wrapper.FinishDeletionPasskey)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/oidc/start", wrapper.StartDeletionOIDC)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/credential-changes/passkeys/begin", wrapper.BeginCredentialPasskey)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/credential-changes/passkeys/finish", wrapper.FinishCredentialPasskey)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/credential-changes/oidc/start", wrapper.StartCredentialOIDC)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/totp/recovery-codes", wrapper.RegenerateRecoveryCodes)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/oidc/unlink", wrapper.UnlinkOIDC)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/api-keys", wrapper.ListAPIKeys)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/api-keys", wrapper.CreateAPIKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/api-keys/{id}", wrapper.RevokeAPIKey)

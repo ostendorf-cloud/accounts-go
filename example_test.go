@@ -27,7 +27,7 @@ func ExampleService_Handler() {
 	}
 	defer pool.Close()
 	s, err := New(Config{
-		Store: NewPostgres(pool), Clock: exampleClock{}, Lifetime: time.Hour,
+		Store: NewPostgres(pool), Clock: exampleClock{}, Lifetime: time.Hour, FreshAuthMaxAge: 3 * time.Minute,
 		Admit: func(context.Context, Account) bool { return false },
 		Allow: func(context.Context, string) bool { return false },
 	})
@@ -101,9 +101,12 @@ func ExampleNewWithMail() {
 
 // Give the owner the secret once through a private, uncached response.
 func ExampleService_CreateAPIKey() {
-	issue := func(ctx context.Context, s *Service, g Grant, show func(string)) error {
+	issue := func(ctx context.Context, s *Service, g Grant, prove func(CredentialOperation) CredentialProof, show func(string)) error {
 		until := time.Now().Add(time.Hour)
-		key, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "Daily report", "reports", &until)
+		key, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "Daily report", "reports", &until, CredentialProof{})
+		if errors.Is(err, ErrFreshAuthenticationRequired) {
+			key, err = s.CreateAPIKey(ctx, g.Token, g.CSRF, "Daily report", "reports", &until, prove(CreateAPIKey))
+		}
 		if err != nil {
 			return err
 		}

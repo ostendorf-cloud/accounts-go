@@ -14,7 +14,7 @@ import (
 	db "github.com/ostendorf-cloud/accounts-go/internal/postgres"
 )
 
-func (p postgresStore) SaveAttempt(ctx context.Context, a OIDCAttempt, c Credential, h [32]byte, clock Clock) error {
+func (p postgresStore) SaveAttempt(ctx context.Context, a OIDCAttempt, c Credential, h [32]byte, clock Clock, op CredentialOperation, auth Authorization) error {
 	q := db.New(p.pool)
 	if err := q.PruneOIDC(ctx, a.CreatedAt); err != nil {
 		return err
@@ -23,10 +23,7 @@ func (p postgresStore) SaveAttempt(ctx context.Context, a OIDCAttempt, c Credent
 	if a.Kind == "login" {
 		return q.SaveOIDC(ctx, params)
 	}
-	return p.manage(ctx, c, h, clock, func(q *db.Queries, id uuid.UUID, now time.Time) error {
-		if !now.Before(a.ExpiresAt) {
-			return ErrUnauthorized
-		}
+	return p.start(ctx, c, h, clock, a.Kind, op, auth, a.State, a.ExpiresAt, func(q *db.Queries, id uuid.UUID) error {
 		params.AccountID = pgtype.UUID{Bytes: c.ID, Valid: true}
 		params.SessionID = pgtype.UUID{Bytes: id, Valid: true}
 		return q.SaveOIDC(ctx, params)
@@ -38,7 +35,7 @@ func (p postgresStore) TakeAttempt(ctx context.Context, id string, state, browse
 	if err != nil {
 		return OIDCAttempt{}, lookupError(err)
 	}
-	return OIDCAttempt{CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, Provider: id, Issuer: r.Issuer, ClientID: r.ClientID, RedirectURI: r.RedirectUri, Config: [32]byte(r.ConfigHash), Nonce: [32]byte(r.NonceHash), Kind: r.Kind, Method: r.Method, Verifier: r.Verifier, AccountID: r.AccountID.Bytes, SessionID: r.SessionID.Bytes}, nil
+	return OIDCAttempt{State: state, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, Provider: id, Issuer: r.Issuer, ClientID: r.ClientID, RedirectURI: r.RedirectUri, Config: [32]byte(r.ConfigHash), Nonce: [32]byte(r.NonceHash), Kind: r.Kind, Method: r.Method, Verifier: r.Verifier, AccountID: r.AccountID.Bytes, SessionID: r.SessionID.Bytes}, nil
 }
 
 func (p postgresStore) Owner(ctx context.Context, i Identity) (Credential, error) {
@@ -59,7 +56,8 @@ func attach(ctx context.Context, q *db.Queries, id uuid.UUID, i Identity, now ti
 	return err
 }
 
-func (p postgresStore) LinkIdentity(ctx context.Context, c Credential, sid uuid.UUID, i Identity, clock Clock) error {
+func (p postgresStore) LinkIdentity(ctx context.Context, c Credential, a OIDCAttempt, i Identity, clock Clock) error {
+	sid := a.SessionID
 	return p.locked(ctx, c, func(q *db.Queries) error {
 		expiry, err := q.LockLinkSession(ctx, db.LockLinkSessionParams{ID: sid, AccountID: c.ID})
 		if err != nil {
@@ -68,6 +66,9 @@ func (p postgresStore) LinkIdentity(ctx context.Context, c Credential, sid uuid.
 		now := clock.Now()
 		if !now.Before(expiry) {
 			return ErrUnauthorized
+		}
+		if err = complete(ctx, q, c, sid, LinkOIDC, a.State, now); err != nil {
+			return err
 		}
 		return attach(ctx, q, c.ID, i, now)
 	})
@@ -125,4 +126,14 @@ func (p postgresStore) LoginIdentity(ctx context.Context, c Credential, i Identi
 		return q.StartChallenge(ctx, db.StartChallengeParams{ID: id, EnrollmentID: e.ID, ChallengeHash: h[:], PasswordDigest: digest[:], CreatedAt: now, ExpiresAt: expiry})
 	})
 	return pending, err
+}
+
+func (p postgresStore) UnlinkIdentity(ctx context.Context, c Credential, h [32]byte, clock Clock, i Identity, issuers func(time.Time) []string, passkeysEnabled bool, a Authorization) error {
+	return p.change(ctx, c, h, clock, UnlinkOIDC, a, func(q *db.Queries, r db.SaveAuthorizationParams) error {
+		created, err := q.UnlinkIdentity(ctx, db.UnlinkIdentityParams{AccountID: c.ID, Issuer: i.Issuer, Subject: i.Subject})
+		if err != nil {
+			return lookupError(err)
+		}
+		return remaining(ctx, q, c, r.CreatedAt, issuers, passkeysEnabled, identityDigest(i, created))
+	})
 }

@@ -50,6 +50,24 @@ type ApiKey struct {
 	ExpiresAt  pgtype.Timestamptz
 }
 
+type CredentialAuthorization struct {
+	ID               uuid.UUID
+	AccountID        uuid.UUID
+	SessionID        uuid.UUID
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	ExpiresAt        time.Time
+	Stage            string
+	Operation        string
+	Binding          []byte
+	CredentialDigest []byte
+	Verified         *bool
+	KeyVersion       *string
+	SecretCiphertext []byte
+	FailedAttempts   int32
+	LockedUntil      pgtype.Timestamptz
+}
+
 type DeletionChallenge struct {
 	ChallengeHash    []byte
 	AccountID        uuid.UUID

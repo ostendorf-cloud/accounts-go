@@ -104,7 +104,7 @@ func passkeySetup(t *testing.T) (*Service, *pgxpool.Pool, Grant, authenticatorFi
 
 func enrollKey(t *testing.T, s *Service, g Grant, f authenticatorFixture) error {
 	t.Helper()
-	o, err := s.BeginRegistration(t.Context(), g.Token, g.CSRF, rpOrigin)
+	o, err := s.BeginRegistration(t.Context(), g.Token, g.CSRF, rpOrigin, CredentialProof{})
 	must(t, err)
 	key, err := s.FinishRegistration(t.Context(), g.Token, g.CSRF, rpOrigin, o.Browser, f.response(t, o.Options, 77, 0))
 	if err == nil && key.ID != encodeID(f.id) {
@@ -160,7 +160,7 @@ func TestPasskeyCounters(t *testing.T) {
 			}
 		})
 	}
-	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id)), ErrConflict)
+	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}), ErrConflict)
 }
 
 func TestPasskeyRefusals(t *testing.T) {
@@ -188,14 +188,14 @@ func TestPasskeyRefusals(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 	other, err := s.Login(ctx, factorEmail, factorPassword)
 	must(t, err)
-	o, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin)
+	o, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, CredentialProof{})
 	must(t, err)
 	if !bytes.Contains(o.Options, []byte(encodeID(f.id))) {
 		t.Fatal("missing exclusion")
 	}
 	_, err = s.FinishRegistration(ctx, other.Token, other.CSRF, rpOrigin, o.Browser, f.response(t, o.Options, 77, 0))
 	expectError(t, err, ErrUnauthorized)
-	o, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin)
+	o, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, CredentialProof{})
 	must(t, err)
 	_, err = s.FinishPasskeyLogin(ctx, rpOrigin, o.Browser, nil)
 	expectError(t, err, ErrUnauthorized)
@@ -258,7 +258,7 @@ func TestPasskeyRaces(t *testing.T) {
 	_, err := pool.Exec(ctx, "UPDATE accounts SET password_hash=NULL")
 	must(t, err)
 	remove := func(id []byte) func() error {
-		return func() error { return s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(id)) }
+		return func() error { return s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(id), CredentialProof{}) }
 	}
 	run(remove(f.id), remove(spare.id), ErrConflict)
 	keys, _, err := s.ListPasskeys(ctx, g.Token, 64, "")
@@ -282,7 +282,7 @@ func TestPasskeyRegistration(t *testing.T) {
 	s, pool, g, f := passkeySetup(t)
 	ctx := t.Context()
 	for _, flags := range []byte{73, 76} {
-		o, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin)
+		o, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, CredentialProof{})
 		must(t, err)
 		_, err = s.FinishRegistration(ctx, g.Token, g.CSRF, rpOrigin, o.Browser, f.response(t, o.Options, flags, 0))
 		expectError(t, err, ErrUnauthorized)
@@ -292,11 +292,11 @@ func TestPasskeyRegistration(t *testing.T) {
 	must(t, err)
 	foreign := fixture(other.Account.ID)
 	expectError(t, enrollKey(t, s, other, foreign), ErrConflict)
-	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id)))
+	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}))
 	must(t, enrollKey(t, s, g, f))
 	_, err = pool.Exec(ctx, "UPDATE accounts SET password_hash='invalid' WHERE id=$1", g.Account.ID)
 	must(t, err)
-	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id)), ErrConflict)
+	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}), ErrConflict)
 }
 
 func TestPasskeyBatches(t *testing.T) {
@@ -322,7 +322,7 @@ func TestPasskeyBatches(t *testing.T) {
 	if len(page) != 2 || page[0].ID != encodeID(spare.id) || page[1].ID != encodeID(f.id) || next != "" {
 		t.Fatal("expected only the two remaining credentials")
 	}
-	opts, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin)
+	opts, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, CredentialProof{})
 	must(t, err)
 	var options struct {
 		PublicKey struct{ ExcludeCredentials []struct{ ID string } }
@@ -332,14 +332,16 @@ func TestPasskeyBatches(t *testing.T) {
 	if len(excluded) != keyBatchSize+2 || excluded[len(excluded)-1].ID != encodeID(f.id) {
 		t.Fatal("incomplete exclusions")
 	}
-	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 	must(t, err)
 	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
 	must(t, err)
 	_, err = pool.Exec(ctx, "UPDATE accounts SET password_hash=NULL WHERE id=$1", g.Account.ID)
 	must(t, err)
-	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(spare.id)))
-	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id)), ErrConflict)
+	g, err = assertion(t, s, f, 13, 0)()
+	must(t, err)
+	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(spare.id), CredentialProof{}))
+	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}), ErrConflict)
 	_, err = assertion(t, s, f, 9, 0)()
 	var pending *ChallengeRequired
 	if !errors.As(err, &pending) {
@@ -347,4 +349,100 @@ func TestPasskeyBatches(t *testing.T) {
 	}
 	_, err = s.CompleteLogin(ctx, pending.Challenge, Proof{RecoveryCode: codes.Codes[0]})
 	must(t, err)
+}
+
+func TestCredentialPasskey(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g, f := passkeySetup(t)
+	must(t, enrollKey(t, s, g, f))
+	other, err := s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	s, err = s.WithAPIKeys(keyPolicy())
+	must(t, err)
+	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(11 * time.Minute)
+	issue := func(g Grant, p CredentialProof) error {
+		_, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, p)
+		return err
+	}
+	prove := func() CredentialProof {
+		t.Helper()
+		opt, err := s.BeginCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, CreateAPIKey)
+		must(t, err)
+		challenge, err := s.FinishCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, opt.Browser, f.response(t, opt.Options, 13, 0))
+		must(t, err)
+		return CredentialProof{Challenge: challenge.Challenge}
+	}
+	p := prove()
+	expectError(t, issue(other, p), ErrUnauthorized)
+	_, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, p)
+	expectError(t, err, ErrUnauthorized)
+	_, err = pool.Exec(ctx, "ALTER TABLE api_keys ADD CONSTRAINT refuse_key CHECK(false) NOT VALID")
+	must(t, err)
+	if err = issue(g, p); err == nil || errors.Is(err, ErrUnauthorized) {
+		t.Fatal("expected write failure", err)
+	}
+	_, err = pool.Exec(ctx, "ALTER TABLE api_keys DROP CONSTRAINT refuse_key")
+	must(t, err)
+	ready := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { <-ready; results <- issue(g, p) }()
+	}
+	close(ready)
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	must(t, a)
+	expectError(t, b, ErrUnauthorized)
+	expectError(t, issue(g, CredentialProof{}), ErrFreshAuthenticationRequired)
+	p = prove()
+	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(5 * time.Minute)
+	expectError(t, issue(g, p), ErrUnauthorized)
+	_, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, CredentialProof{})
+	expectError(t, err, ErrFreshAuthenticationRequired)
+	auth := CredentialProof{Password: factorPassword}
+	pending, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, auth)
+	must(t, err)
+	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), auth))
+	_, err = s.FinishRegistration(ctx, g.Token, g.CSRF, rpOrigin, pending.Browser, f.response(t, pending.Options, 77, 0))
+	expectError(t, err, ErrUnauthorized)
+}
+
+func TestCredentialFactorPolicy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, f := passkeySetup(t)
+	must(t, enrollKey(t, s, g, f))
+	pending, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, CredentialProof{})
+	must(t, err)
+	codes := confirmForDeletion(t, s, g)
+	spare := f
+	spare.id = []byte("replacement")
+	_, err = s.FinishRegistration(ctx, g.Token, g.CSRF, rpOrigin, pending.Browser, spare.response(t, pending.Options, 77, 0))
+	expectError(t, err, ErrUnauthorized)
+	for _, tc := range []struct {
+		initialized bool
+		flags       byte
+	}{{true, 9}, {false, 13}, {true, 13}} {
+		_, err = pool.Exec(ctx, "UPDATE passkey_credentials SET uv_initialized=$1", tc.initialized)
+		must(t, err)
+		start, err := s.BeginCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, RegisterPasskey)
+		must(t, err)
+		ch, err := s.FinishCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, start.Browser, f.response(t, start.Options, tc.flags, 0))
+		must(t, err)
+		p := CredentialProof{Challenge: ch.Challenge}
+		_, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, p)
+		if tc.initialized && tc.flags == 13 {
+			must(t, err)
+			continue
+		}
+		expectError(t, err, ErrUnauthorized)
+		p.Factor.RecoveryCode = codes.Codes[0]
+		codes.Codes = codes.Codes[1:]
+		_, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, p)
+		must(t, err)
+		_, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, p)
+		expectError(t, err, ErrUnauthorized)
+	}
 }

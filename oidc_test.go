@@ -238,7 +238,7 @@ func TestIdentityLifecycle(t *testing.T) {
 	_, err = f.login(t, s)
 	expectError(t, err, ErrForbidden)
 	admit = true
-	link, err := s.StartOIDCLink(ctx, "demo", g.Token, g.CSRF)
+	link, err := s.StartOIDCLink(ctx, "demo", g.Token, g.CSRF, CredentialProof{})
 	must(t, err)
 	f.prepare(t, link.URL)
 	linked, err := s.CompleteOIDC(ctx, "demo", link.Browser, f.params.Get("state"), "approved")
@@ -246,7 +246,7 @@ func TestIdentityLifecycle(t *testing.T) {
 	if linked.Token != "" {
 		t.Fatal("link granted session")
 	}
-	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 	must(t, err)
 	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, cfg.Clock.Now()))
 	must(t, err)
@@ -264,4 +264,108 @@ func TestIdentityLifecycle(t *testing.T) {
 	if done.Account != g.Account {
 		t.Fatal("wrong owner")
 	}
+}
+
+func TestCredentialProvider(t *testing.T) {
+	ctx := t.Context()
+	base, _, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	g, err := f.login(t, s)
+	must(t, err)
+	unlink := func(p CredentialProof) error { return s.UnlinkOIDC(ctx, "demo", "person", g.Token, g.CSRF, p) }
+	expectError(t, unlink(CredentialProof{}), ErrConflict)
+	c := s.cfg.Clock.(*clock)
+	c.now = c.now.Add(11 * time.Minute)
+	expectError(t, unlink(CredentialProof{}), ErrFreshAuthenticationRequired)
+	expectError(t, s.ChangePassword(ctx, g.Token, g.CSRF, factorPassword, CredentialProof{}), ErrFreshAuthenticationRequired)
+	for _, tc := range []struct {
+		sub    string
+		offset int64
+	}{{"person", -1}, {"person", 1}, {"unknown", 0}, {"person", 0}} {
+		start, err := s.StartCredentialOIDC(ctx, "demo", g.Token, g.CSRF, ChangePassword)
+		must(t, err)
+		f.prepare(t, start.URL)
+		f.claims["sub"] = tc.sub
+		f.claims["auth_time"] = c.now.Unix() + tc.offset
+		_, err = s.CompleteOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved")
+		if tc.sub != "person" || tc.offset != 0 {
+			expectError(t, err, ErrUnauthorized)
+			continue
+		}
+		var proof *CredentialChallenge
+		if !errors.As(err, &proof) {
+			t.Fatal(err)
+		}
+		must(t, s.ChangePassword(ctx, g.Token, g.CSRF, factorPassword, CredentialProof{Challenge: proof.Challenge}))
+	}
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
+	g, err = s.Login(ctx, g.Account.Email, factorPassword)
+	must(t, err)
+	c.now = c.now.Add(11 * time.Minute)
+	must(t, unlink(CredentialProof{Password: factorPassword}))
+	_, err = s.oidc.Owner(ctx, Identity{f.config.Issuer, "person"})
+	expectError(t, err, ErrUnauthorized)
+}
+
+func TestUnlinkLastMethodRace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	base, _, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	g, err := f.login(t, s)
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+	ready := make(chan struct{})
+	result := make(chan error, 2)
+	go func() { <-ready; result <- s.UnlinkOIDC(ctx, "demo", "person", g.Token, g.CSRF, CredentialProof{}) }()
+	go func() { <-ready; result <- s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}) }()
+	close(ready)
+	a, b := <-result, <-result
+	if a != nil {
+		a, b = b, a
+	}
+	must(t, a)
+	expectError(t, b, ErrConflict)
+	keys, _, err := s.ListPasskeys(ctx, g.Token, 2, "")
+	must(t, err)
+	if len(keys) == 0 {
+		_, err = f.login(t, s)
+	} else {
+		_, err = assertion(t, s, key, 13, 1)()
+	}
+	must(t, err)
+}
+
+func TestUnlinkDisabledPasskeys(t *testing.T) {
+	t.Parallel()
+	base, _, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	g, err := f.login(t, s)
+	must(t, err)
+	must(t, enrollKey(t, s, g, fixture(g.Account.ID)))
+	replica, err := NewWithTOTP(s.cfg, testKeys())
+	must(t, err)
+	replica, issuer := testProvider(t, replica, f.config.Issuer)
+	expectError(t, replica.UnlinkOIDC(t.Context(), "demo", "person", g.Token, g.CSRF, CredentialProof{}), ErrConflict)
+	again, err := issuer.login(t, replica)
+	must(t, err)
+	if again.Account.ID != g.Account.ID {
+		t.Fatal("provider signed in to a different account")
+	}
+}
+
+func TestUnlinkStoredSubject(t *testing.T) {
+	t.Parallel()
+	base, _, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	subject := strings.Repeat("é", 130)
+	f.claims["sub"] = subject
+	g, err := f.login(t, s)
+	must(t, err)
+	must(t, enrollKey(t, s, g, fixture(g.Account.ID)))
+	must(t, s.UnlinkOIDC(t.Context(), "demo", subject, g.Token, g.CSRF, CredentialProof{}))
+	_, err = s.oidc.Owner(t.Context(), Identity{f.config.Issuer, subject})
+	expectError(t, err, ErrUnauthorized)
 }

@@ -12,6 +12,12 @@ info:
     with Allow. All errors use Problem. The app limits password attempts.
     Five failed factor attempts lock both proof types for 15 minutes.
     A wrong, expired or spent proof returns 401. A lock returns 429.
+    Credential changes and API key creation require full sign-in within
+    ten minutes by default. On 403 fresh_authentication_required retry
+    with current_password or a credential-change challenge for that operation.
+    Include totp_code or recovery_code when enrolled unless a passkey verified
+    the user at enrollment and assertion. Supplied proof must always be valid.
+    Proof expires five minutes after start and never renews session freshness.
   license:
     name: Apache-2.0
 servers:
@@ -189,6 +195,221 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /v1/accounts/current/credential-changes/passkeys/begin:
+    post:
+      tags: [Accounts]
+      operationId: BeginCredentialPasskey
+      summary: Start a passkey assertion for a credential change
+      description: Pass publicKey to navigator.credentials.get.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: Supply proof for this operation.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialIntent'
+      responses:
+        '200':
+          description: Start a passkey assertion for a credential change.
+          headers:
+            Set-Cookie:
+              description: Five-minute Secure HttpOnly SameSite=Strict path / ceremony cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestOptions'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/credential-changes/passkeys/finish:
+    post:
+      tags: [Accounts]
+      operationId: FinishCredentialPasskey
+      summary: Verify a passkey for a credential change
+      description: Send the browser assertion JSON. Enrolled accounts need verified enrollment and current verification to skip the second factor.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+          Ceremony: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: PublicKeyCredential.toJSON() up to 65536 bytes.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assertion'
+      responses:
+        '202':
+          description: Submit the challenge with the intended change before expiry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Challenge'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/credential-changes/oidc/start:
+    post:
+      tags: [Accounts]
+      operationId: StartCredentialOIDC
+      summary: Reauthenticate for a credential change
+      description: Choose a linked provider. The callback returns a challenge for the chosen operation. Navigate to the returned authorization URL.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: Trusted provider ID.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialProvider'
+      responses:
+        '200':
+          description: Authorization URL and a five-minute browser proof.
+          headers:
+            Set-Cookie:
+              description: Secure HttpOnly path / host cookie, SameSite=Lax or None for Apple.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/totp/recovery-codes:
+    post:
+      tags: [Accounts]
+      operationId: RegenerateRecoveryCodes
+      summary: Replace recovery codes
+      description: Replace all codes for an active enrollment.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Replace all codes for an active enrollment.
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialProof'
+      responses:
+        '200':
+          description: Save these codes now. They appear once.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCodes'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/oidc/unlink:
+    post:
+      tags: [Accounts]
+      operationId: UnlinkOIDC
+      summary: Unlink a provider identity
+      description: Keep at least one usable sign-in method.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Keep at least one usable sign-in method.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnlinkInput'
+      responses:
+        '204':
+          description: Identity removed.
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /v1/accounts/current/api-keys:
     get:
       tags: [Accounts]
@@ -277,6 +498,8 @@ paths:
         '413':
           $ref: '#/components/responses/Error'
         '415':
+          $ref: '#/components/responses/Error'
+        '429':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -571,7 +794,7 @@ paths:
       tags: [Accounts]
       operationId: ChangePassword
       summary: Replace the password
-      description: Verify the current password and revoke every session. Success has no body.
+      description: Set or change the password and revoke every session. Success has no body.
       security:
         - Session: []
           CSRF: []
@@ -579,7 +802,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Origin'
       requestBody:
-        description: Old and replacement passwords.
+        description: New password and optional proof.
         required: true
         content:
           application/json:
@@ -654,13 +877,20 @@ paths:
       tags: [Accounts]
       operationId: BeginTOTP
       summary: Start TOTP setup
-      description: Replace pending setup. Send an empty body.
+      description: Replace pending setup. Keep any active factor until confirmation.
       security:
         - Session: []
           CSRF: []
           Proof: []
       parameters:
         - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: false
+        description: Supply proof for this operation.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialProof'
       responses:
         '201':
           description: Confirm in this session within ten minutes.
@@ -731,7 +961,7 @@ paths:
       tags: [Accounts]
       operationId: DisableTOTP
       summary: Turn off TOTP
-      description: Verify the current password and one proof.
+      description: Retire the current factor.
       security:
         - Session: []
           CSRF: []
@@ -739,12 +969,12 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Origin'
       requestBody:
-        description: Verify the current password and one proof.
-        required: true
+        description: Retire the current factor.
+        required: false
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Disablement'
+              $ref: '#/components/schemas/CredentialProof'
       responses:
         '204':
           description: Enrollment retired.
@@ -774,6 +1004,13 @@ paths:
           Proof: []
       parameters:
         - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: false
+        description: Supply proof for this operation.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialProof'
       responses:
         '200':
           description: Start passkey registration.
@@ -795,6 +1032,10 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
         '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -985,6 +1226,13 @@ paths:
           description: Unpadded base64url credential ID.
           schema:
             $ref: '#/components/schemas/CredentialID'
+      requestBody:
+        required: false
+        description: Supply proof for this operation.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialProof'
       responses:
         '204':
           description: Remove a passkey.
@@ -999,6 +1247,10 @@ paths:
         '409':
           $ref: '#/components/responses/Error'
         '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -1062,7 +1314,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProviderChoice'
+              $ref: '#/components/schemas/LinkInput'
       responses:
         '200':
           description: Authorization URL and a five-minute browser proof.
@@ -1139,7 +1391,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Account'
         '202':
-          description: Use CompleteLogin for login or DeleteAccount for deletion before expiry. Only the browser proof is cleared.
+          description: Use CompleteLogin for login or DeleteAccount for deletion or submit the challenge for the chosen credential change before expiry. Only the browser proof is cleared.
           content:
             application/json:
               schema:
@@ -1197,7 +1449,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Account'
         '202':
-          description: Use CompleteLogin for login or DeleteAccount for deletion before expiry. Only the browser proof is cleared.
+          description: Use CompleteLogin for login or DeleteAccount for deletion or submit the challenge for the chosen credential change before expiry. Only the browser proof is cleared.
           content:
             application/json:
               schema:
@@ -1268,6 +1520,21 @@ components:
       additionalProperties: false
       required: [name, scope]
       properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: synthetic example
+        totp_code:
+          $ref: '#/components/schemas/AuthenticatorCode'
+        recovery_code:
+          type: string
+          description: Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+          minLength: 10
+          maxLength: 64
+          example: abcde-23456
         name:
           type: string
           minLength: 1
@@ -1564,7 +1831,7 @@ components:
             type: string
             example: abcde-23456-789ab-cdefg
     Challenge:
-      description: First factor accepted. Complete sign-in or submit the deletion proof for the initiating session.
+      description: First factor accepted. Complete sign-in or submit the credential or deletion proof for the initiating session.
       type: object
       additionalProperties: false
       required: [challenge, expires_at]
@@ -1631,14 +1898,84 @@ components:
           minLength: 10
           maxLength: 64
           example: abcde-23456
-    Disablement:
-      description: Supply a password and exactly one code.
+    CredentialOperation:
+      type: string
+      enum: [register_passkey, remove_passkey, link_oidc, unlink_oidc, change_password, setup_totp, disable_totp, regenerate_codes, create_api_key]
+      example: register_passkey
+    CredentialIntent:
       type: object
       additionalProperties: false
-      required: [current_password]
-      minProperties: 2
+      required: [operation]
+      properties:
+        operation:
+          $ref: '#/components/schemas/CredentialOperation'
+    CredentialProvider:
+      type: object
+      additionalProperties: false
+      required: [provider, operation]
+      properties:
+        operation:
+          $ref: '#/components/schemas/CredentialOperation'
+        provider:
+          type: string
+          example: google
+    LinkInput:
+      type: object
+      additionalProperties: false
+      required: [provider]
+      properties:
+        provider:
+          type: string
+          example: google
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: synthetic example
+        totp_code:
+          $ref: '#/components/schemas/AuthenticatorCode'
+        recovery_code:
+          type: string
+          description: Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+          minLength: 10
+          maxLength: 64
+          example: abcde-23456
+    UnlinkInput:
+      type: object
+      additionalProperties: false
+      required: [provider, subject]
+      properties:
+        provider:
+          type: string
+          example: google
+        subject:
+          type: string
+          minLength: 1
+          example: member
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: synthetic example
+        totp_code:
+          $ref: '#/components/schemas/AuthenticatorCode'
+        recovery_code:
+          type: string
+          description: Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+          minLength: 10
+          maxLength: 64
+          example: abcde-23456
+    CredentialProof:
+      type: object
+      additionalProperties: false
       maxProperties: 2
       properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
         current_password:
           type: string
           minLength: 1
@@ -1696,16 +2033,25 @@ components:
           maxLength: 200
           example: synthetic example
     Replacement:
-      description: Proof of the current password and its replacement.
       type: object
       additionalProperties: false
-      required: [current_password, new_password]
+      required: [new_password]
       properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
         current_password:
           type: string
           minLength: 1
           maxLength: 200
           example: synthetic example
+        totp_code:
+          $ref: '#/components/schemas/AuthenticatorCode'
+        recovery_code:
+          type: string
+          description: Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+          minLength: 10
+          maxLength: 64
+          example: abcde-23456
         new_password:
           type: string
           minLength: 10
@@ -1721,7 +2067,7 @@ components:
           example: 401
         code:
           type: string
-          enum: [invalid, unauthorized, forbidden, missing, method, conflict, large, media, limited, internal]
+          enum: [invalid, unauthorized, forbidden, fresh_authentication_required, missing, method, conflict, large, media, limited, internal]
           example: unauthorized
         detail:
           type: string
