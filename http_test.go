@@ -883,3 +883,36 @@ func TestAPIKeyHTTP(t *testing.T) {
 	_, err = s.VerifyAPIKey(t.Context(), secret, "mcp", "read")
 	expectError(t, err, ErrUnauthorized)
 }
+
+func TestForeignAPIKeyHTTP(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	base, err := New(config(NewPostgres(database(t))))
+	must(t, err)
+	s, err := base.WithAPIKeys(keyPolicy())
+	must(t, err)
+	owner, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	other, err := s.Signup(ctx, "another@example.org", factorPassword)
+	must(t, err)
+	grant, err := s.CreateAPIKey(ctx, owner.Token, owner.CSRF, "demo", "read", nil)
+	must(t, err)
+	const origin = "https://example.org"
+	h, err := s.Handler(origin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	r := httptest.NewRequest(http.MethodDelete, "/v1/accounts/current/api-keys/"+grant.Key.ID.String(), nil)
+	r.Header.Set("Origin", origin)
+	r.Header.Set("X-CSRF-Token", other.CSRF)
+	r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: other.Token})
+	r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: other.CSRF})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("foreign key deletion returned %d with %d bytes", w.Code, w.Body.Len())
+	}
+	principal, err := s.VerifyAPIKey(ctx, grant.Secret(), "mcp", "read")
+	must(t, err)
+	if principal.Account.ID != owner.Account.ID || principal.KeyID != grant.Key.ID {
+		t.Fatal("wrong key owner or ID")
+	}
+}
