@@ -162,6 +162,14 @@ func TestDeletionPasskey(t *testing.T) {
 		expectError(t, err, ErrUnauthorized)
 		return DeletionProof{Challenge: challenge.Challenge}
 	}
+	start, err := s.BeginDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin)
+	must(t, err)
+	body := f.response(t, start.Options, 9, 2)
+	_, err = s.FinishDeletionPasskey(ctx, g.Token, "", rpOrigin, start.Browser, body)
+	expectError(t, err, ErrForbidden)
+	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, start.Browser, body)
+	expectError(t, err, ErrUnauthorized)
+
 	first := begin(9, 2)
 	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, first), ErrUnauthorized)
 	p := begin(13, 3)
