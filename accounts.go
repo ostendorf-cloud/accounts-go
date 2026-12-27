@@ -34,6 +34,7 @@ type Config struct {
 
 // Service manages accounts and sessions. Use New to construct one.
 type Service struct {
+	notices  *mailService
 	oidc     *oidcService
 	passkeys *passkeyService
 	cfg      Config
@@ -110,7 +111,7 @@ func (s *Service) Signup(ctx context.Context, email, value string) (Grant, error
 		return Grant{}, ErrForbidden
 	}
 	hash := password.Hash(value)
-	return s.issue(ctx, Credential{a, key, &hash}, s.cfg.Store.Create)
+	return s.issue(ctx, false, Credential{a, key, &hash}, s.cfg.Store.Create)
 }
 
 // Login returns a session or a zero Grant and *ChallengeRequired for enrolled accounts.
@@ -134,10 +135,10 @@ func (s *Service) Login(ctx context.Context, email, value string) (Grant, error)
 			return Grant{}, err
 		}
 	}
-	return s.issue(ctx, c, s.cfg.Store.Issue)
+	return s.issue(ctx, true, c, s.cfg.Store.Issue)
 }
 
-func (s *Service) issue(ctx context.Context, c Credential, save func(context.Context, Credential, Session) error) (Grant, error) {
+func (s *Service) issue(ctx context.Context, notify bool, c Credential, save func(context.Context, Credential, Session) error) (Grant, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Grant{}, err
@@ -148,6 +149,9 @@ func (s *Service) issue(ctx context.Context, c Credential, save func(context.Con
 	csrf, _ := session.Digest(g.CSRF)
 	if err := save(ctx, c, Session{id, token, csrf, now, g.ExpiresAt}); err != nil {
 		return Grant{}, err
+	}
+	if notify && s.notices != nil {
+		s.notices.signIn(c.Account, now)
 	}
 	return g, nil
 }

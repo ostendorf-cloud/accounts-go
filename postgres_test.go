@@ -411,7 +411,7 @@ func TestOIDCRaces(t *testing.T) {
 	identity := Identity{f.config.Issuer, "another"}
 	create := func(email string) func() error {
 		return func() error {
-			_, err := s.issue(ctx, Credential{Account: Account{uuid.New(), email}, EmailKey: email}, func(ctx context.Context, c Credential, g Session) error {
+			_, err := s.issue(ctx, false, Credential{Account: Account{uuid.New(), email}, EmailKey: email}, func(ctx context.Context, c Credential, g Session) error {
 				return store.CreateIdentity(ctx, c, identity, g)
 			})
 			return err

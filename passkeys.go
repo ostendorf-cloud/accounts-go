@@ -336,7 +336,7 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, origin, browser string
 		h, _ := session.Digest(challenge)
 		attempt.ChallengeHash = &h
 	}
-	return s.issue(ctx, c, func(ctx context.Context, c Credential, g Session) error {
+	return s.issue(ctx, true, c, func(ctx context.Context, c Credential, g Session) error {
 		pending, err := s.passkeys.AuthenticatePasskey(ctx, c, s.cfg.Clock, attempt, g)
 		if err != nil {
 			return err
