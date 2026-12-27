@@ -331,10 +331,16 @@ WITH retained AS (
     WHERE account_id=$1 AND key_version IS NOT NULL AND failed_attempts>0
 )
 DELETE FROM public.credential_authorizations AS pending
-WHERE pending.account_id=$1 AND stage<>'session' AND failed_attempts=0;
+WHERE pending.account_id=$1 AND (sqlc.arg(include_sessions)::boolean OR stage<>'session') AND failed_attempts=0;
 
 -- name: PruneAuthorizations :exec
-DELETE FROM public.credential_authorizations WHERE expires_at<=$1
+WITH retained AS (
+    UPDATE public.credential_authorizations
+    SET stage='throttle',key_version=NULL,secret_ciphertext=NULL,credential_digest=NULL,verified=NULL,updated_at=$1
+    WHERE expires_at<=$1 AND key_version IS NOT NULL AND failed_attempts>0
+    AND (locked_until IS NULL OR locked_until>$1)
+)
+DELETE FROM public.credential_authorizations AS expired WHERE expired.expires_at<=$1
 AND (failed_attempts=0 OR locked_until<=$1);
 
 -- name: UnlinkIdentity :one

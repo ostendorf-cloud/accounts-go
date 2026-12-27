@@ -794,13 +794,7 @@ func TestSetupThrottleAfterRemoval(t *testing.T) {
 			c := s.cfg.Clock.(*clock)
 			pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 			must(t, err)
-			wrong := wrongAuthenticatorCode(t, pending.URI, c.now)
-			for range 4 {
-				_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, wrong)
-				expectError(t, err, ErrUnauthorized)
-			}
-			_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, wrong)
-			expectError(t, err, ErrLimited)
+			failSetup(t, s, g, pending.URI, 0, 5)
 			if op == RemovePasskey {
 				must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}))
 			} else {
@@ -817,6 +811,90 @@ func TestSetupThrottleAfterRemoval(t *testing.T) {
 			c.now = c.now.Add(time.Second)
 			_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, proof)
 			must(t, err)
+		})
+	}
+}
+
+func TestSetupThrottleAfterPasswordReplacement(t *testing.T) {
+	for _, path := range []string{"change", "reset"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s, _, g, _ := passkeySetup(t)
+			b := new(mailbox)
+			s, err := s.WithMail(b.config(ctx))
+			must(t, err)
+			if path == "reset" {
+				must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+				must(t, s.ConfirmEmail(ctx, b.take(t, Confirmation, factorEmail).Token))
+			}
+			c := s.cfg.Clock.(*clock)
+			setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+			must(t, err)
+			failSetup(t, s, g, setup.URI, 0, 5)
+			const next = "replacement phrase"
+			if path == "reset" {
+				must(t, s.RequestPasswordReset(ctx, factorEmail))
+				must(t, s.ResetPassword(ctx, b.take(t, PasswordReset, factorEmail).Token, next))
+			} else {
+				must(t, s.ChangePassword(ctx, g.Token, g.CSRF, next, CredentialProof{}))
+			}
+			g, err = s.Login(ctx, factorEmail, next)
+			must(t, err)
+			_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+			expectError(t, err, ErrLimited)
+			c.now = c.now.Add(15*time.Minute - time.Second)
+			proof := CredentialProof{Password: next}
+			_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, proof)
+			expectError(t, err, ErrLimited)
+			c.now = c.now.Add(time.Second)
+			_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, proof)
+			must(t, err)
+		})
+	}
+}
+
+func failSetup(t *testing.T, s *Service, g Grant, uri string, previous, total int) {
+	t.Helper()
+	wrong := wrongAuthenticatorCode(t, uri, s.cfg.Clock.Now())
+	for i := previous + 1; i <= total; i++ {
+		want := ErrUnauthorized
+		if i == 5 {
+			want = ErrLimited
+		}
+		_, err := s.ConfirmTOTP(t.Context(), g.Token, g.CSRF, wrong)
+		expectError(t, err, want)
+	}
+}
+
+func TestPruneExpiredSetup(t *testing.T) {
+	for _, attempts := range []int{1, 5} {
+		t.Run(fmt.Sprint(attempts), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s, pool, g, _ := passkeySetup(t)
+			c := s.cfg.Clock.(*clock)
+			proof := CredentialProof{Password: factorPassword}
+			setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, proof)
+			must(t, err)
+			failSetup(t, s, g, setup.URI, 0, attempts)
+			c.now = c.now.Add(10 * time.Minute)
+			_, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, proof)
+			must(t, err)
+			var retained bool
+			must(t, pool.QueryRow(ctx, `SELECT stage='throttle' AND key_version IS NULL
+				AND secret_ciphertext IS NULL AND credential_digest IS NULL AND verified IS NULL
+				AND failed_attempts=$1 FROM credential_authorizations WHERE operation='setup_totp'`, attempts).Scan(&retained))
+			if !retained {
+				t.Fatal("expected only the setup throttle to remain")
+			}
+			setup, err = s.BeginTOTP(ctx, g.Token, g.CSRF, proof)
+			if attempts == 5 {
+				expectError(t, err, ErrLimited)
+			} else {
+				must(t, err)
+				failSetup(t, s, g, setup.URI, attempts, 5)
+			}
 		})
 	}
 }

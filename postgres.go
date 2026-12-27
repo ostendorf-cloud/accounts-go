@@ -107,7 +107,10 @@ func (p postgresStore) ReplacePassword(ctx context.Context, c Credential, h [32]
 }
 
 func replacePassword(ctx context.Context, q *db.Queries, id uuid.UUID, hash string, now time.Time) error {
-	if err := invalidate(ctx, q, id); err != nil {
+	if err := eraseChallenges(ctx, q, id); err != nil {
+		return err
+	}
+	if err := q.InvalidatePending(ctx, db.InvalidatePendingParams{AccountID: id, UpdatedAt: now, IncludeSessions: true}); err != nil {
 		return err
 	}
 	if err := q.ForgetReset(ctx, id); err != nil {

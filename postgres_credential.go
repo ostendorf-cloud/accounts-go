@@ -130,13 +130,17 @@ func (p postgresStore) change(ctx context.Context, c Credential, h [32]byte, clo
 }
 
 func invalidate(ctx context.Context, q *db.Queries, id uuid.UUID) error {
-	if err := q.EraseDeletionChallenges(ctx, id); err != nil {
-		return err
-	}
-	if err := q.EraseTotpChallenges(ctx, id); err != nil {
+	if err := eraseChallenges(ctx, q, id); err != nil {
 		return err
 	}
 	return q.ClearAuthorizations(ctx, id)
+}
+
+func eraseChallenges(ctx context.Context, q *db.Queries, id uuid.UUID) error {
+	if err := q.EraseDeletionChallenges(ctx, id); err != nil {
+		return err
+	}
+	return q.EraseTotpChallenges(ctx, id)
 }
 
 func (p postgresStore) BeginEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, f SealedFactor, expiry time.Time, a Authorization) error {
