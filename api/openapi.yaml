@@ -1,0 +1,301 @@
+# SPDX-License-Identifier: Apache-2.0
+openapi: 3.0.3
+info:
+  title: Accounts
+  version: 0.1.0
+  description: |
+    Mount below any prefix. JSON bodies are limited to 4096 bytes.
+    Supply the exact configured Origin on writes. Cookie names shown
+    are examples. Both require the __Host- prefix and distinct nonempty
+    suffixes. Unknown paths return 404 and wrong methods return 405
+    with Allow. All errors use Problem. Attempt limits are app-defined.
+  license:
+    name: Apache-2.0
+servers:
+  - url: /
+tags:
+  - name: Accounts
+    description: Password accounts and browser sessions.
+paths:
+  /v1/accounts:
+    post:
+      tags: [Accounts]
+      operationId: Signup
+      summary: Create an account
+      description: Start a session without verifying the mailbox.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Email and a new password.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Registration'
+      responses:
+        '201':
+          description: Account created with its first session.
+          headers:
+            Set-Cookie:
+              description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/sessions:
+    post:
+      tags: [Accounts]
+      operationId: Login
+      summary: Sign in
+      description: Start a new session with a password.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Registered email and password.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '200':
+          description: Signed in with fresh cookies.
+          headers:
+            Set-Cookie:
+              description: Set fresh Secure SameSite=Strict host cookies for session and CSRF.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/sessions/current:
+    get:
+      tags: [Accounts]
+      operationId: Current
+      summary: Read the current account
+      description: Return only ID and email.
+      security:
+        - Session: []
+      responses:
+        '200':
+          description: Current public identity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Accounts]
+      operationId: Logout
+      summary: Sign out
+      description: Revoke this session and clear both cookies. A successful response is empty.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '204':
+          description: Session revoked.
+          headers:
+            Set-Cookie:
+              description: Expire the two browser cookies.
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/password:
+    post:
+      tags: [Accounts]
+      operationId: ChangePassword
+      summary: Replace the password
+      description: Verify the current password and revoke every session. Success has no body.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Old and replacement passwords.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Replacement'
+      responses:
+        '204':
+          description: Password replaced and sessions revoked.
+          headers:
+            Set-Cookie:
+              description: Clear cookies for the calling browser.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+components:
+  parameters:
+    Origin:
+      description: Exact trusted HTTPS origin without a trailing slash.
+      name: Origin
+      in: header
+      required: true
+      schema:
+        type: string
+        example: https://example.org
+  securitySchemes:
+    Session:
+      description: HttpOnly bearer cookie.
+      type: apiKey
+      in: cookie
+      name: __Host-session
+    CSRF:
+      description: Readable proof bound to this session.
+      type: apiKey
+      in: cookie
+      name: __Host-csrf
+    Proof:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: Copy the CSRF cookie verbatim.
+  responses:
+    Error:
+      description: |
+        400 invalid input, 401 invalid credentials or session, 403 forbidden,
+        404 unknown route, 405 wrong method, 409 email conflict, 413 too large,
+        415 wrong content type, 429 throttled, 500 internal failure.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Account:
+      description: Public account fields. The email may be unverified.
+      type: object
+      required: [id, email]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 01942af0-2450-7011-8802-818191919191
+        email:
+          type: string
+          example: reader@example.org
+    Email:
+      type: string
+      description: At most 254 UTF-8 bytes before trimming whitespace.
+      maxLength: 254
+      example: reader@example.org
+    Registration:
+      description: Password signup input.
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          $ref: '#/components/schemas/Email'
+        password:
+          type: string
+          minLength: 10
+          maxLength: 200
+          example: synthetic example
+    Credentials:
+      description: Password login input.
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          $ref: '#/components/schemas/Email'
+        password:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: synthetic example
+    Replacement:
+      description: Proof of the current password and its replacement.
+      type: object
+      additionalProperties: false
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: synthetic example
+        new_password:
+          type: string
+          minLength: 10
+          maxLength: 200
+          example: different example
+    Problem:
+      description: Clients branch on code. Detail is for display.
+      type: object
+      required: [status, code, detail]
+      properties:
+        status:
+          type: integer
+          example: 401
+        code:
+          type: string
+          enum: [invalid, unauthorized, forbidden, missing, method, conflict, large, media, limited, internal]
+          example: unauthorized
+        detail:
+          type: string
+          example: Authentication required.
