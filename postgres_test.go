@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -695,4 +697,47 @@ func TestStoredAPIKeys(t *testing.T) {
 	must(t, err)
 	_, err = s.VerifyAPIKey(ctx, fresh.k.Secret(), "mcp", "read")
 	expectError(t, err, ErrUnauthorized)
+}
+
+type snapshotClock func() time.Time
+
+func (c snapshotClock) Now() time.Time { return c() }
+
+func TestAPIKeyRevocationSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	s, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	c, h, err := s.authorize(ctx, g.Token, &g.CSRF)
+	must(t, err)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	now := s.cfg.Clock.Now()
+	// SaveAPIKey reads the clock while holding the account and session locks.
+	// Establish the operator's snapshot then, before the insert commits.
+	clock := snapshotClock(func() time.Time {
+		_, err := tx.Exec(ctx, "SELECT 1")
+		must(t, err)
+		return now
+	})
+	key := APIKey{ID: uuid.New(), Name: "demo", Scope: "read", CreatedAt: now}
+	must(t, s.cfg.Store.(APIKeyStore).SaveAPIKey(ctx, c, h, clock, key, [32]byte{}, 1))
+	err = RevokeAccountAPIKeys(ctx, tx, c.ID, now)
+	var failure *pgconn.PgError
+	if !errors.As(err, &failure) || failure.Code != "40001" {
+		t.Fatalf("expected serialization failure, got %v", err)
+	}
+	must(t, tx.Rollback(ctx))
+	must(t, pgx.BeginFunc(ctx, pool, func(retry pgx.Tx) error {
+		return RevokeAccountAPIKeys(ctx, retry, c.ID, now)
+	}))
+	var revoked bool
+	must(t, pool.QueryRow(ctx, "SELECT revoked_at IS NOT NULL FROM api_keys WHERE id=$1", key.ID).Scan(&revoked))
+	if !revoked {
+		t.Fatal("retry missed the issued key")
+	}
 }

@@ -482,6 +482,10 @@ func (q *Queries) IdentityOwner(ctx context.Context, arg IdentityOwnerParams) (I
 }
 
 const insertAPIKey = `-- name: InsertAPIKey :exec
+WITH owner_update AS (
+    UPDATE public.accounts SET updated_at=GREATEST(updated_at, $6::timestamptz)
+    WHERE id=$2
+)
 INSERT INTO public.api_keys (id,account_id,name,scope,token_hash,created_at,updated_at,expires_at)
 VALUES ($1,$2,$3,$4,$5,$6,$6,$7)
 `
@@ -496,6 +500,7 @@ type InsertAPIKeyParams struct {
 	ExpiresAt pgtype.Timestamptz
 }
 
+// Write a new account row version so stale snapshots fail at the account lock.
 func (q *Queries) InsertAPIKey(ctx context.Context, arg InsertAPIKeyParams) error {
 	_, err := q.db.Exec(ctx, insertAPIKey,
 		arg.ID,

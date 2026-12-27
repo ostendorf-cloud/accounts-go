@@ -398,6 +398,7 @@ func (p postgresStore) RedeemMail(ctx context.Context, c Credential, h [32]byte,
 
 // RevokeAccountAPIKeys locks the account and revokes its outstanding keys
 // inside the caller's PostgreSQL transaction. Lock accounts before sessions.
+// Retry the whole transaction on serialization failure (SQLSTATE 40001).
 func RevokeAccountAPIKeys(ctx context.Context, tx pgx.Tx, id uuid.UUID, now time.Time) error {
 	q := db.New(tx)
 	if _, err := q.LockKeyOwner(ctx, id); err != nil {
