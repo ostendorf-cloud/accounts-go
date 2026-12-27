@@ -65,7 +65,16 @@ func (p postgresStore) locked(ctx context.Context, c Credential, fn func(*db.Que
 }
 
 func (p postgresStore) Issue(ctx context.Context, c Credential, s Session) error {
-	return p.locked(ctx, c, func(q *db.Queries) error { return insert(ctx, q, c.ID, s) })
+	return p.locked(ctx, c, func(q *db.Queries) error {
+		active, err := q.HasFactor(ctx, c.ID)
+		if err != nil {
+			return err
+		}
+		if active {
+			return ErrUnauthorized
+		}
+		return insert(ctx, q, c.ID, s)
+	})
 }
 
 func (p postgresStore) Active(ctx context.Context, h [32]byte, now time.Time) (Credential, [32]byte, error) {

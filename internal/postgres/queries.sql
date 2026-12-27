@@ -34,3 +34,57 @@ UPDATE public.accounts SET password_hash=$2,updated_at=$3 WHERE id=$1;
 -- name: RevokeAll :exec
 UPDATE public.sessions SET revoked_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time)
 WHERE account_id=$1 AND revoked_at IS NULL;
+
+-- name: HasFactor :one
+SELECT EXISTS(SELECT 1 FROM public.totp_enrollments WHERE account_id=$1 AND retired_at IS NULL AND confirmed_at IS NOT NULL);
+
+-- name: LockAuthorizer :one
+SELECT id,expires_at FROM public.sessions WHERE account_id=$1 AND token_hash=$2 AND revoked_at IS NULL FOR UPDATE;
+
+-- name: LockFactor :one
+SELECT id,session_id,key_version,secret_ciphertext,pending_expires_at,confirmed_at,last_used_step,failed_attempts,locked_until
+FROM public.totp_enrollments WHERE account_id=$1 AND retired_at IS NULL FOR UPDATE;
+
+-- name: RetireFactor :exec
+UPDATE public.totp_enrollments SET retired_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time) WHERE id=$1;
+
+-- name: BeginFactor :exec
+INSERT INTO public.totp_enrollments(id,account_id,session_id,key_version,secret_ciphertext,pending_expires_at,failed_attempts,locked_until,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9);
+
+-- name: FailFactor :exec
+UPDATE public.totp_enrollments SET failed_attempts=$2,locked_until=$3,updated_at=$4 WHERE id=$1;
+
+-- name: AcceptFactor :exec
+UPDATE public.totp_enrollments SET last_used_step=$2,failed_attempts=0,locked_until=NULL,
+confirmed_at=coalesce(confirmed_at,$3::timestamptz),updated_at=$3 WHERE id=$1;
+
+-- name: RevokeOthers :exec
+UPDATE public.sessions SET revoked_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time)
+WHERE account_id=$1 AND id<>$2 AND revoked_at IS NULL;
+
+-- name: SaveCodes :exec
+INSERT INTO public.totp_recovery_codes(id,enrollment_id,code_hash,created_at,updated_at)
+SELECT unnest(sqlc.arg(ids)::uuid[]),$1,unnest(sqlc.arg(hashes)::bytea[]),$2,$2;
+
+-- name: UnusedCodes :many
+SELECT id,code_hash FROM public.totp_recovery_codes WHERE enrollment_id=$1 AND used_at IS NULL ORDER BY id LIMIT 10 FOR UPDATE;
+
+-- name: SpendCode :exec
+UPDATE public.totp_recovery_codes SET used_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time) WHERE id=$1;
+
+-- name: StartChallenge :exec
+INSERT INTO public.totp_challenges(id,enrollment_id,challenge_hash,password_digest,expires_at,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6);
+
+-- name: ChallengeAccount :one
+SELECT a.id,a.email,a.email_key,a.password_hash FROM public.totp_challenges c
+JOIN public.totp_enrollments e ON c.enrollment_id=e.id JOIN public.accounts a ON a.id=e.account_id
+WHERE c.challenge_hash=$1 AND c.consumed_at IS NULL AND e.retired_at IS NULL AND a.deleted_at IS NULL;
+
+-- name: LockChallenge :one
+SELECT id,password_digest,expires_at FROM public.totp_challenges
+WHERE enrollment_id=$1 AND challenge_hash=$2 AND consumed_at IS NULL FOR UPDATE;
+
+-- name: ConsumeChallenge :exec
+UPDATE public.totp_challenges SET consumed_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time) WHERE id=$1;
