@@ -99,6 +99,25 @@ bearer and the route's required permission and channel to `VerifyAPIKey`.
 Email recovery revokes all keys even when key creation is disabled.
 See [API keys](docs/design.md#api-keys) for import and operator resets.
 
+## 🗑️ Delete the current account
+
+Keep the service returned by `WithDeletion`. Supply an idempotent
+`DeletionConfig.Cleanup` and run `RunPendingDeletions` at startup and
+periodically. The basic example has no app records and runs a pass every
+minute. After the last login above, try this before stopping the server.
+
+```sh
+request -H "X-CSRF-Token: $(proof)" \
+  -d '{"current_password":"different example"}' \
+  "$origin/v1/accounts/current/deletion"
+request "$current"
+```
+
+A 202 clears both cookies and ends all sessions and API key access. The
+read returns 401. Once cleanup finishes, signup with the same address
+returns a new UUID. See [account deletion](docs/design.md#account-deletion)
+for required factors, passkeys, provider callbacks and retries.
+
 ## Integrate
 
 Import `github.com/ostendorf-cloud/accounts-go`. Follow the
@@ -106,13 +125,14 @@ Import `github.com/ostendorf-cloud/accounts-go`. Follow the
 `accounts.Migrate(ctx, pool)` once per deployment before serving requests.
 It supports out-of-order migrations and tracks them in accounts_go_version.
 Use a trusted public search path. To reverse one migration, stop traffic and
-call `accounts.Rollback(ctx, pool)`. The first rollback moves api_keys to
-accounts_go_api_keys_rollback. The second moves account_mail_tokens to
-accounts_go_mail_rollback. The third moves provider tables
-to accounts_go_oidc_rollback. The fourth moves passkey tables
-to accounts_go_passkey_rollback. The fifth moves TOTP tables to accounts_go_totp_rollback.
+call `accounts.Rollback(ctx, pool)`. The first rollback moves deletion state to
+accounts_go_account_deletions_rollback. The second moves api_keys to
+accounts_go_api_keys_rollback. The third moves account_mail_tokens to
+accounts_go_mail_rollback. The fourth moves provider tables
+to accounts_go_oidc_rollback. The fifth moves passkey tables
+to accounts_go_passkey_rollback. The sixth moves TOTP tables to accounts_go_totp_rollback.
 Keep traffic stopped until you restore factor enforcement. Never run an old
-password-only binary against enrolled accounts. A sixth rollback moves the foundation tables
+password-only binary against enrolled accounts. A seventh rollback moves the foundation tables
 to accounts_go_rollback. Reapply with Migrate to recover them.
 
 Mount the handler directly or use `http.StripPrefix("/auth", handler)`
@@ -120,7 +140,7 @@ under `/auth/`. Configure an exact HTTPS origin without a trailing slash.
 Choose distinct cookie names with the `__Host-` prefix and nonempty suffixes.
 Reserve the hostname for trusted services on every HTTPS port.
 Copy the readable CSRF cookie to
-`X-CSRF-Token` for key writes, confirmation requests, logout and password changes. Keep application permissions
+`X-CSRF-Token` for deletion, key writes, confirmation requests, logout and password changes. Keep application permissions
 separate and treat signup email as unverified. Read the
 [security guidance](SECURITY.md) before reporting a vulnerability.
 

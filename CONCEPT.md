@@ -34,13 +34,18 @@ shows the secret once. The app decides which channels and permissions a
 scope allows. A key cannot start a session or manage accounts or keys.
 An ordinary password change preserves keys.
 
+Apps can let signed-in users delete their accounts after fresh authentication.
+Acceptance revokes every session and API key. The app retries cleanup by UUID.
+Once cleanup succeeds, the library erases the account and releases its email,
+passkeys and linked identities. Only the UUID and lifecycle timestamps remain.
+
 ## What it does not do
 
 The app controls invitations, tenant membership and authorization because a
 valid account alone grants no business permissions. It owns presentation,
 language, retention and deployment. Signup proves no mailbox ownership.
 The app supplies encryption keys and displays recovery codes.
-The app renders and delivers email. Account deletion is [planned](docs/design.md).
+The app renders and delivers email. The app schedules cleanup and handles external revocation.
 
 ## Basics
 

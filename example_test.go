@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -118,4 +119,29 @@ func ExampleService_VerifyAPIKey() {
 		return s.VerifyAPIKey(ctx, bearer, "export", "read")
 	}
 	_ = export
+}
+
+// An app can safely repeat a delete by the old UUID after a crash.
+func ExampleService_WithDeletion() {
+	configure := func(s *Service, pool *pgxpool.Pool) (*Service, error) {
+		return s.WithDeletion(DeletionConfig{Cleanup: func(ctx context.Context, id uuid.UUID, _ time.Time) (bool, error) {
+			_, err := pool.Exec(ctx, "DELETE FROM app_preferences WHERE account_id=$1", id)
+			return err == nil, err
+		}})
+	}
+	run := func(ctx context.Context, s *Service, report func(error)) {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			if err := s.RunPendingDeletions(ctx); err != nil {
+				report(err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}
+	_, _ = configure, run
 }

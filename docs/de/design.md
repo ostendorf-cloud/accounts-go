@@ -252,3 +252,72 @@ abgelaufenen Schlüssel ohne Widerruf nach dem Cursor in aufsteigender
 UUID-Reihenfolge. Beachte die angeforderte Seitengröße einschließlich der
 zusätzlichen Zeile für die nächste Seite. Prüfe Hash, Konto, Scope, Widerruf
 und Ablaufzeit erneut, bevor du die letzte Nutzung vermerkst.
+
+## Konto löschen
+
+Wer in zwei Sitzungen angemeldet ist und einen API-Schlüssel hat, kann das
+Konto aus einer Sitzung löschen. Sobald der Dienst den Auftrag annimmt,
+verfallen beide Sitzungen und der Schlüssel. Bereits autorisierte Anfragen
+können noch Daten schreiben. Prüfe deshalb bei wichtigen Änderungen die
+Berechtigung in der Transaktion erneut und warte vor dem Aufräumen auf
+laufende Schreibzugriffe.
+
+1. Führe Migrate aus, bevor du die Funktion aktivierst. Reserviere
+   public.account_deletions, public.deletion_challenges und
+   accounts_go_account_deletions_rollback. Verwende den Dienst, den
+   WithDeletion zurückgibt. Ohne DeletionConfig.Cleanup und DeletionStore
+   bleiben die Routen abgeschaltet. NewPostgres implementiert DeletionStore.
+   Konfiguriere die Faktoren auf allen Instanzen gleich.
+2. Verwende durchgehend dieselbe Sitzung und denselben CSRF-Nachweis.
+   Für POST unter `/v1/accounts/current/deletion` braucht der Browser
+   den exakten Origin, beide Cookies und X-CSRF-Token. Beim Rückruf des
+   Anbieters gilt dessen eigener Browsernachweis. API-Schlüssel, Nachweise
+   aus der Anmeldung und Zusicherungen der App reichen nicht aus.
+3. Setze für ein Passwort DeletionProof.Password oder sende
+   `current_password`. Für einen Passkey verwendest du BeginDeletionPasskey
+   und FinishDeletionPasskey. Rufe im Browser unter dem Löschpfad
+   `/passkeys/begin` per POST auf und übergib publicKey an
+   navigator.credentials.get. Behalte das Cookie und sende die Antwort als
+   JSON per POST an `/passkeys/finish`. Die Antwort mit Status 202 enthält
+   eine Challenge.
+4. Für einen verknüpften Anbieter rufst du StartDeletionOIDC auf oder
+   sendest die Anbieterkennung als JSON per POST an `/oidc/start` unter dem
+   Löschpfad. Öffne die zurückgegebene URL. Bei Erfolg liefert CompleteOIDC
+   einen Fehler vom Typ *DeletionChallenge, der Browser erhält die Challenge
+   mit Status 202. Issuer und Subject müssen übereinstimmen. Fehlt im
+   signierten Token auth_time oder liegt der Zeitpunkt außerhalb des
+   laufenden Vorgangs, lehnt der Dienst den Nachweis ab.
+5. Rufe DeleteAccount auf oder sende JSON per POST direkt an den Löschpfad.
+   Nach der Prüfung durch Passkey oder Anbieter verwendest du
+   DeletionProof.Challenge oder `challenge` vor expires_at, spätestens
+   fünf Minuten nach Beginn. Die Prüfung allein startet keine Sitzung und
+   löscht kein Konto. Ist ein zweiter Faktor aktiv, sende ihn in
+   DeletionProof.Factor oder als `totp_code` oder `recovery_code`. Nur wenn
+   der Passkey die Person bei der Registrierung und jetzt verifiziert hat,
+   entfällt der zweite Faktor. Die üblichen Versuchslimits gelten.
+6. Bei Erfolg meldet der letzte POST 202 und löscht beide Cookies. In einer
+   Transaktion sperrt der Dienst das Konto, entwertet offene Nachweise,
+   widerruft Sitzungen und Schlüssel und speichert den Auftrag mit der UUID.
+   Der Auftrag bleibt erhalten, auch wenn die Antwort verloren geht.
+
+Rufe RunPendingDeletions beim Start und danach regelmäßig aus der App auf.
+Der Dienst liest jeweils 64 Aufträge nach Zeitpunkt und UUID. Außerhalb
+der Transaktion erhält Cleanup den Kontext des Aufrufers, die alte UUID und
+die ursprüngliche UTC-Zeit. Gib false zurück, um die Arbeit aufzuschieben.
+Bei Fehlern bleibt der Auftrag offen. Der Dienst bearbeitet die übrigen
+Aufträge und meldet anschließend die Fehler. Ein Abbruch beendet den Lauf.
+
+Parallele Aufrufe und Neustarts können Cleanup auch nach Erfolg wiederholen.
+Sorge dafür, dass ein weiterer Aufruf für dieselbe UUID unschädlich ist.
+Die App bestimmt Fristen, Aufbewahrung, Protokollierung und den Widerruf
+bei externen Diensten. Entferne alle Verweise der App, bevor du true ohne
+Fehler zurückgibst.
+
+Erst beim Abschluss entfernt der Dienst Konto und Zugangsdaten in einer
+Transaktion und gibt E-Mail-Adresse, Passkeys und Anbieterbindungen frei.
+Nur die UUID und die Zeitpunkte von Auftrag und Abschluss bleiben erhalten.
+Eine neue Registrierung erhält eine neue UUID. Ein älterer Eintrag in
+deleted_at allein löst keinen Auftrag aus. Stoppe vor Rollback den Zugriff
+und die Verarbeitung. Rollback verschiebt Aufträge und laufende Nachweise
+in das geschützte Schema. Stelle sie mit Migrate wieder her, bevor du den
+Betrieb fortsetzt.
