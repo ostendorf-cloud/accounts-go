@@ -135,6 +135,12 @@ func TestHTTP(t *testing.T) {
 	fresh := cookies
 	cookies = old
 	request("DELETE", current, "", 403, "forbidden")
+	for _, c := range old {
+		if c.Name == "csrf" {
+			c.Value = proof
+		}
+	}
+	request("DELETE", current, "", 403, "forbidden")
 	cookies = fresh
 	request("POST", change, strings.Replace(replacement, "example", "invalid", 1), 401, "unauthorized")
 	request("POST", change, replacement, 204, "")

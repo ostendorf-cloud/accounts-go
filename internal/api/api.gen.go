@@ -55,7 +55,7 @@ func (e ProblemCode) Valid() bool {
 	}
 }
 
-// Account defines model for Account.
+// Account Public account fields. The email may be unverified.
 type Account struct {
 	// Email Example: reader@example.org
 	Email string `json:"email"`
@@ -64,7 +64,7 @@ type Account struct {
 	Id openapi_types.UUID `json:"id"`
 }
 
-// Credentials defines model for Credentials.
+// Credentials Password login or registration input.
 type Credentials struct {
 	// Email Example: reader@example.org
 	Email string `json:"email"`
@@ -75,7 +75,7 @@ type Credentials struct {
 	Password string `json:"password"`
 }
 
-// Problem defines model for Problem.
+// Problem Clients branch on code. Detail is for display.
 type Problem struct {
 	// Code Example: unauthorized
 	Code ProblemCode `json:"code"`
@@ -90,7 +90,7 @@ type Problem struct {
 // ProblemCode Example: unauthorized
 type ProblemCode string
 
-// Replacement defines model for Replacement.
+// Replacement Proof of the current password and its replacement.
 type Replacement struct {
 	// CurrentPassword Example: synthetic example
 	CurrentPassword string `json:"current_password"`
@@ -102,26 +102,30 @@ type Replacement struct {
 // Origin Example: https://example.org
 type Origin = string
 
-// Error defines model for Error.
+// Error Clients branch on code. Detail is for display.
 type Error = Problem
 
 // SignupParams defines parameters for Signup.
 type SignupParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
 
 // ChangePasswordParams defines parameters for ChangePassword.
 type ChangePasswordParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
 
 // LoginParams defines parameters for Login.
 type LoginParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
 
 // LogoutParams defines parameters for Logout.
 type LogoutParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
 

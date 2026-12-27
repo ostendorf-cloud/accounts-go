@@ -12,9 +12,13 @@ info:
     name: Apache-2.0
 servers:
   - url: /
+tags:
+  - name: Accounts
+    description: Password accounts and browser sessions.
 paths:
   /v1/accounts:
     post:
+      tags: [Accounts]
       operationId: Signup
       summary: Create an account
       description: Start a session without verifying the mailbox.
@@ -22,6 +26,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Origin'
       requestBody:
+        description: Email and a new password.
         required: true
         content:
           application/json:
@@ -29,7 +34,7 @@ paths:
               $ref: '#/components/schemas/Credentials'
       responses:
         '201':
-          description: Start a session without verifying the mailbox.
+          description: Account created with its first session.
           headers:
             Set-Cookie:
               description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
@@ -55,6 +60,7 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/sessions:
     post:
+      tags: [Accounts]
       operationId: Login
       summary: Sign in
       description: Start a new session with a password.
@@ -62,6 +68,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Origin'
       requestBody:
+        description: Registered email and password.
         required: true
         content:
           application/json:
@@ -69,10 +76,10 @@ paths:
               $ref: '#/components/schemas/Credentials'
       responses:
         '200':
-          description: Start a new session with a password.
+          description: Signed in with fresh cookies.
           headers:
             Set-Cookie:
-              description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
+              description: Set fresh Secure SameSite=Strict host cookies for session and CSRF.
               schema:
                 type: string
           content:
@@ -95,6 +102,7 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/sessions/current:
     get:
+      tags: [Accounts]
       operationId: Current
       summary: Read the current account
       description: Return only ID and email.
@@ -102,7 +110,7 @@ paths:
         - Session: []
       responses:
         '200':
-          description: Return only ID and email.
+          description: Current public identity.
           content:
             application/json:
               schema:
@@ -114,6 +122,7 @@ paths:
         '500':
           $ref: '#/components/responses/Error'
     delete:
+      tags: [Accounts]
       operationId: Logout
       summary: Sign out
       description: Revoke this session and clear both cookies. A successful response is empty.
@@ -125,10 +134,10 @@ paths:
         - $ref: '#/components/parameters/Origin'
       responses:
         '204':
-          description: Revoke this session and clear both cookies. A successful response is empty.
+          description: Session revoked.
           headers:
             Set-Cookie:
-              description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
+              description: Expire the two browser cookies.
               schema:
                 type: string
         '401':
@@ -139,6 +148,7 @@ paths:
           $ref: '#/components/responses/Error'
   /v1/accounts/current/password:
     post:
+      tags: [Accounts]
       operationId: ChangePassword
       summary: Replace the password
       description: Verify the current password and revoke every session. Success has no body.
@@ -149,6 +159,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Origin'
       requestBody:
+        description: Old and replacement passwords.
         required: true
         content:
           application/json:
@@ -156,10 +167,10 @@ paths:
               $ref: '#/components/schemas/Replacement'
       responses:
         '204':
-          description: Verify the current password and revoke every session. Success has no body.
+          description: Password replaced and sessions revoked.
           headers:
             Set-Cookie:
-              description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
+              description: Clear cookies for the calling browser.
               schema:
                 type: string
         '400':
@@ -179,6 +190,7 @@ paths:
 components:
   parameters:
     Origin:
+      description: Exact trusted HTTPS origin without a trailing slash.
       name: Origin
       in: header
       required: true
@@ -187,10 +199,12 @@ components:
         example: https://example.org
   securitySchemes:
     Session:
+      description: HttpOnly bearer cookie.
       type: apiKey
       in: cookie
       name: __Host-session
     CSRF:
+      description: Readable proof bound to this session.
       type: apiKey
       in: cookie
       name: __Host-csrf
@@ -211,6 +225,7 @@ components:
             $ref: '#/components/schemas/Problem'
   schemas:
     Account:
+      description: Public account fields. The email may be unverified.
       type: object
       required: [id, email]
       properties:
@@ -222,6 +237,7 @@ components:
           type: string
           example: reader@example.org
     Credentials:
+      description: Password login or registration input.
       type: object
       additionalProperties: false
       required: [email, password]
@@ -237,6 +253,7 @@ components:
           maxLength: 200
           example: synthetic example
     Replacement:
+      description: Proof of the current password and its replacement.
       type: object
       additionalProperties: false
       required: [current_password, new_password]
@@ -252,6 +269,7 @@ components:
           maxLength: 200
           example: different example
     Problem:
+      description: Clients branch on code. Detail is for display.
       type: object
       required: [status, code, detail]
       properties:
