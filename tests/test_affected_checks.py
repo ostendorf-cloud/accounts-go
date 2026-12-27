@@ -31,6 +31,15 @@ class Glob(unittest.TestCase):
         self.assertTrue(affected_checks.matches("a/b/c.py", ["**/*.py"]))
         self.assertTrue(affected_checks.matches("c.py", ["**/*.py"]))
 
+    def test_double_star_matches_every_filename_byte(self):
+        for byte in range(1, 256):
+            if byte == ord("/"):
+                continue
+            with self.subTest(byte=byte):
+                path = os.fsdecode(bytes([byte])) + "dir/file.py"
+                self.assertTrue(affected_checks.matches(path, ["**"]))
+                self.assertTrue(affected_checks.matches(path, ["**/*.py"]))
+
     def test_a_single_star_stays_in_one_directory(self):
         self.assertTrue(affected_checks.matches("docs/a.md", ["docs/*.md"]))
         self.assertFalse(affected_checks.matches("docs/x/a.md", ["docs/*.md"]))
@@ -61,6 +70,13 @@ class Affected(unittest.TestCase):
 
 
 class CheckJobs(unittest.TestCase):
+    def test_history_jobs_are_independent_of_the_selector(self):
+        workflow = (ROOT / ".github/workflows/check.yaml").read_text(encoding="utf-8")
+        for job in ("secrets", "commit-signatures", "commit-subjects", "commit-signoff"):
+            with self.subTest(job=job):
+                body = workflow.split(f"\n  {job}:\n", 1)[1].split("\n\n", 1)[0]
+                self.assertNotIn("affected", body)
+
     def test_scanner_inputs_and_checkers(self):
         checks = affected_checks.load_map(ROOT)
         for check, paths in {
@@ -135,12 +151,16 @@ class Main(unittest.TestCase):
                 ["-c", "commit.gpgsign=false", "commit", "-m", "base"],
             ):
                 subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
-            (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+            path = os.fsdecode(b"dir\nname/file\r\n\t\xff.py")
+            (root / path).parent.mkdir()
+            (root / path).touch()
             for command in (
                 ["add", "-A"],
                 ["-c", "commit.gpgsign=false", "commit", "-m", "change"],
             ):
                 subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
+            self.assertEqual(affected_checks.changed_files(root, "HEAD~1", "HEAD"), [path])
+            self.assertTrue(affected_checks.matches(path, ["**"]))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = affected_checks.main(["--base", "HEAD~1", "--head", "HEAD"], root)

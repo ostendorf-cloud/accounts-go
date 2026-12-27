@@ -78,8 +78,6 @@ jobs:
   # GitHub reports every commit of the pull request as verified. The job asks the API, so it needs no
   # history. On a push to the default branch the script passes without a request.
   commit-signatures:
-    needs: affected
-    if: ${{ !cancelled() && (needs.affected.result != 'success' || contains(fromJSON(needs.affected.outputs.checks), 'commit-signatures')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -96,8 +94,7 @@ jobs:
 
   # Every commit of the pull request has a Signed-off-by line. It needs the history.
   commit-signoff:
-    needs: affected
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.affected.result != 'success' || contains(fromJSON(needs.affected.outputs.checks), 'commit-signoff')) }}
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -113,8 +110,7 @@ jobs:
 
   # Every commit of the pull request has a Conventional Commit subject. Same checkout as above.
   commit-subjects:
-    needs: affected
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.affected.result != 'success' || contains(fromJSON(needs.affected.outputs.checks), 'commit-subjects')) }}
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -355,8 +351,6 @@ jobs:
       - run: task check:yaml
 
   secrets:
-    needs: affected
-    if: ${{ !cancelled() && (needs.affected.result != 'success' || contains(fromJSON(needs.affected.outputs.checks), 'secrets')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
