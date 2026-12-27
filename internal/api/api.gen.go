@@ -154,6 +154,12 @@ type AttestationType string
 // Example: 123456
 type AuthenticatorCode = string
 
+// Authorization defines model for Authorization.
+type Authorization struct {
+	// AuthorizationUrl Example: https://accounts.google.com/o/oauth2/v2/auth
+	AuthorizationUrl string `json:"authorization_url"`
+}
+
 // Challenge First factor accepted. A second factor is required.
 type Challenge struct {
 	// Challenge Opaque login proof bound to the first credential and enrollment.
@@ -284,6 +290,12 @@ type Problem struct {
 // ProblemCode Example: unauthorized
 type ProblemCode string
 
+// ProviderChoice defines model for ProviderChoice.
+type ProviderChoice struct {
+	// Provider Example: google
+	Provider string `json:"provider"`
+}
+
 // Provisioning Private setup material for the authenticator.
 type Provisioning struct {
 	// ExpiresAt Example: 2027-01-01T10:05:00Z
@@ -343,6 +355,12 @@ type SignupParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// StartOIDCLinkParams defines parameters for StartOIDCLink.
+type StartOIDCLinkParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // ListPasskeysParams defines parameters for ListPasskeys.
 type ListPasskeysParams struct {
 	// Limit Maximum number of passkeys to return.
@@ -394,6 +412,31 @@ type DisableTOTPParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// OIDCCallbackParams defines parameters for OIDCCallback.
+type OIDCCallbackParams struct {
+	// State Authorization response state.
+	State string `form:"state" json:"state"`
+
+	// Code Authorization response code.
+	Code *string `form:"code,omitempty" json:"code,omitempty"`
+
+	// Error Authorization response error.
+	Error *string `form:"error,omitempty" json:"error,omitempty"`
+}
+
+// AppleCallbackFormdataBody defines body for AppleCallback for application/x-www-form-urlencoded ContentType.
+type AppleCallbackFormdataBody struct {
+	Code  *string `form:"code,omitempty" json:"code,omitempty"`
+	Error *string `form:"error,omitempty" json:"error,omitempty"`
+	State string  `form:"state" json:"state"`
+}
+
+// AppleCallbackParams defines parameters for AppleCallback.
+type AppleCallbackParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // LoginParams defines parameters for Login.
 type LoginParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
@@ -408,6 +451,12 @@ type CompleteLoginParams struct {
 
 // LogoutParams defines parameters for Logout.
 type LogoutParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// StartOIDCParams defines parameters for StartOIDC.
+type StartOIDCParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -427,6 +476,9 @@ type FinishPasskeyLoginParams struct {
 // SignupJSONRequestBody defines body for Signup for application/json ContentType.
 type SignupJSONRequestBody = Registration
 
+// StartOIDCLinkJSONRequestBody defines body for StartOIDCLink for application/json ContentType.
+type StartOIDCLinkJSONRequestBody = ProviderChoice
+
 // FinishRegistrationJSONRequestBody defines body for FinishRegistration for application/json ContentType.
 type FinishRegistrationJSONRequestBody = Attestation
 
@@ -439,11 +491,17 @@ type ConfirmTOTPJSONRequestBody = Confirmation
 // DisableTOTPJSONRequestBody defines body for DisableTOTP for application/json ContentType.
 type DisableTOTPJSONRequestBody = Disablement
 
+// AppleCallbackFormdataRequestBody defines body for AppleCallback for application/x-www-form-urlencoded ContentType.
+type AppleCallbackFormdataRequestBody AppleCallbackFormdataBody
+
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = Credentials
 
 // CompleteLoginJSONRequestBody defines body for CompleteLogin for application/json ContentType.
 type CompleteLoginJSONRequestBody = Completion
+
+// StartOIDCJSONRequestBody defines body for StartOIDC for application/json ContentType.
+type StartOIDCJSONRequestBody = ProviderChoice
 
 // FinishPasskeyLoginJSONRequestBody defines body for FinishPasskeyLogin for application/json ContentType.
 type FinishPasskeyLoginJSONRequestBody = Assertion
@@ -453,6 +511,9 @@ type ServerInterface interface {
 	// Signup Create an account
 	// (POST /v1/accounts)
 	Signup(w http.ResponseWriter, r *http.Request, params SignupParams)
+	// StartOIDCLink Link a provider to this session
+	// (POST /v1/accounts/current/oidc/start)
+	StartOIDCLink(w http.ResponseWriter, r *http.Request, params StartOIDCLinkParams)
 	// ListPasskeys List your passkeys
 	// (GET /v1/accounts/current/passkeys)
 	ListPasskeys(w http.ResponseWriter, r *http.Request, params ListPasskeysParams)
@@ -477,6 +538,12 @@ type ServerInterface interface {
 	// DisableTOTP Turn off TOTP
 	// (POST /v1/accounts/current/totp/disable)
 	DisableTOTP(w http.ResponseWriter, r *http.Request, params DisableTOTPParams)
+	// OIDCCallback Receive a provider redirect
+	// (GET /v1/oidc/{provider}/callback)
+	OIDCCallback(w http.ResponseWriter, r *http.Request, provider string, params OIDCCallbackParams)
+	// AppleCallback Receive an Apple form post
+	// (POST /v1/oidc/{provider}/callback)
+	AppleCallback(w http.ResponseWriter, r *http.Request, provider string, params AppleCallbackParams)
 	// Login Sign in
 	// (POST /v1/sessions)
 	Login(w http.ResponseWriter, r *http.Request, params LoginParams)
@@ -489,6 +556,9 @@ type ServerInterface interface {
 	// Current Read the current account
 	// (GET /v1/sessions/current)
 	Current(w http.ResponseWriter, r *http.Request)
+	// StartOIDC Start provider sign-in
+	// (POST /v1/sessions/oidc/start)
+	StartOIDC(w http.ResponseWriter, r *http.Request, params StartOIDCParams)
 	// BeginPasskeyLogin Start discoverable sign-in
 	// (POST /v1/sessions/passkeys/begin)
 	BeginPasskeyLogin(w http.ResponseWriter, r *http.Request, params BeginPasskeyLoginParams)
@@ -542,6 +612,51 @@ func (siw *ServerInterfaceWrapper) Signup(w http.ResponseWriter, r *http.Request
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.Signup(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartOIDCLink operation middleware
+func (siw *ServerInterfaceWrapper) StartOIDCLink(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartOIDCLinkParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartOIDCLink(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -921,6 +1036,128 @@ func (siw *ServerInterfaceWrapper) DisableTOTP(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// OIDCCallback operation middleware
+func (siw *ServerInterfaceWrapper) OIDCCallback(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "provider" -------------
+	var provider string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider", r.PathValue("provider"), &provider, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params OIDCCallbackParams
+
+	// ------------- Required query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "state", r.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "code" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "code", r.URL.Query(), &params.Code, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "code"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "code", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "error" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "error", r.URL.Query(), &params.Error, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "error"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "error", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.OIDCCallback(w, r, provider, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AppleCallback operation middleware
+func (siw *ServerInterfaceWrapper) AppleCallback(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "provider" -------------
+	var provider string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider", r.PathValue("provider"), &provider, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AppleCallbackParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AppleCallback(w, r, provider, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // Login operation middleware
 func (siw *ServerInterfaceWrapper) Login(w http.ResponseWriter, r *http.Request) {
 
@@ -1061,6 +1298,51 @@ func (siw *ServerInterfaceWrapper) Current(w http.ResponseWriter, r *http.Reques
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.Current(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartOIDC operation middleware
+func (siw *ServerInterfaceWrapper) StartOIDC(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartOIDCParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartOIDC(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1295,6 +1577,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/passkeys/finish", wrapper.FinishPasskeyLogin)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/passkeys", wrapper.ListPasskeys)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/passkeys/{credentialId}", wrapper.RemovePasskey)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/oidc/start", wrapper.StartOIDC)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/oidc/start", wrapper.StartOIDCLink)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/oidc/{provider}/callback", wrapper.OIDCCallback)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/oidc/{provider}/callback", wrapper.AppleCallback)
 
 	return m
 }

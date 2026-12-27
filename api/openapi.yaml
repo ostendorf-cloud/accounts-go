@@ -6,7 +6,7 @@ info:
   description: |
     Mount below any prefix. JSON bodies are limited to 4096 bytes except
     passkey finishes (65536 bytes). Passkey finishes clear the ceremony cookie.
-    Supply the exact configured Origin on writes. Cookie names shown
+    Supply the exact configured Origin on writes except Apple callbacks. Cookie names shown
     are examples. All require the __Host- prefix and distinct nonempty
     suffixes. Unknown paths return 404 and wrong methods return 405
     with Allow. All errors use Problem. The app limits password attempts.
@@ -592,6 +592,220 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /v1/sessions/oidc/start:
+    post:
+      tags: [Accounts]
+      operationId: StartOIDC
+      summary: Start provider sign-in
+      description: Choose a configured provider. Navigate to the returned authorization URL.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: Trusted provider ID.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderChoice'
+      responses:
+        '200':
+          description: Authorization URL and a five-minute browser proof.
+          headers:
+            Set-Cookie:
+              description: Secure HttpOnly path / host cookie, SameSite=Lax or None for Apple.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/oidc/start:
+    post:
+      tags: [Accounts]
+      operationId: StartOIDCLink
+      summary: Link a provider to this session
+      description: Choose a configured provider. Navigate to the returned authorization URL.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: Trusted provider ID.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderChoice'
+      responses:
+        '200':
+          description: Authorization URL and a five-minute browser proof.
+          headers:
+            Set-Cookie:
+              description: Secure HttpOnly path / host cookie, SameSite=Lax or None for Apple.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/oidc/{provider}/callback:
+    parameters:
+      - name: provider
+        description: Provider selected at start.
+        in: path
+        required: true
+        schema:
+          type: string
+          example: google
+    get:
+      tags: [Accounts]
+      operationId: OIDCCallback
+      summary: Receive a provider redirect
+      description: Except Apple. Supply state and either code or error once within 8192 query bytes.
+      security:
+        - Browser: []
+      parameters:
+        - name: state
+          in: query
+          description: Authorization response state.
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          description: Authorization response code.
+          required: false
+          schema:
+            type: string
+        - name: error
+          in: query
+          description: Authorization response error.
+          required: false
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Linked to the original live session. Only the browser proof is cleared.
+        '200':
+          description: Browser proof cleared and session started.
+          headers:
+            Set-Cookie:
+              description: Set fresh Secure SameSite=Strict host cookies for session and CSRF.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '202':
+          description: Complete within five minutes. Only the browser proof is cleared.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Challenge'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Accounts]
+      operationId: AppleCallback
+      summary: Receive an Apple form post
+      description: Only from https://appleid.apple.com. No query. Supply state and either code or error once within 8192 bytes.
+      security:
+        - Browser: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: Apple authorization response.
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [state]
+              properties:
+                state:
+                  type: string
+                code:
+                  type: string
+                error:
+                  type: string
+      responses:
+        '204':
+          description: Linked to the original live session. Only the browser proof is cleared.
+        '200':
+          description: Browser proof cleared and session started.
+          headers:
+            Set-Cookie:
+              description: Set fresh Secure SameSite=Strict host cookies for session and CSRF.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '202':
+          description: Complete within five minutes. Only the browser proof is cleared.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Challenge'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   parameters:
     Origin:
@@ -603,6 +817,11 @@ components:
         type: string
         example: https://example.org
   securitySchemes:
+    Browser:
+      type: apiKey
+      in: cookie
+      name: __Host-oidc
+      description: Single browser proof cleared on completion, including provider errors.
     Ceremony:
       type: apiKey
       in: cookie
@@ -634,6 +853,22 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    ProviderChoice:
+      type: object
+      additionalProperties: false
+      required: [provider]
+      properties:
+        provider:
+          type: string
+          example: google
+    Authorization:
+      type: object
+      required: [authorization_url]
+      properties:
+        authorization_url:
+          type: string
+          format: uri
+          example: https://accounts.google.com/o/oauth2/v2/auth
     CredentialID:
       type: string
       pattern: '^[A-Za-z0-9_-]+$'
