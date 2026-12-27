@@ -524,3 +524,51 @@ func TestAppleExpiryDuringPasskeyRemoval(t *testing.T) {
 		t.Fatal("lost the last passkey")
 	}
 }
+
+func TestMailSnapshots(t *testing.T) {
+	ctx := t.Context()
+	pool := database(t)
+	cfg := config(NewPostgres(pool))
+	b := new(mailbox)
+	mc := b.config(ctx)
+	var work func(context.Context)
+	mc.Submit = func(f func(context.Context)) bool { work = f; return true }
+	s, err := NewWithMail(cfg, mc)
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+	must(t, s.Logout(ctx, g.Token, g.CSRF))
+	work(ctx)
+	if len(b.messages) != 0 {
+		t.Fatal("issued after logout")
+	}
+	g, err = s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	work(ctx)
+	must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+	work(ctx)
+	link := b.take(t, Confirmation, factorEmail)
+	digest := sha256.Sum256([]byte(link.Token))
+	store := cfg.Store.(MailStore)
+	c, err := store.MailCandidate(ctx, digest, Confirmation, cfg.Clock.Now())
+	must(t, err)
+	redeem := func() error { return store.RedeemMail(ctx, c, digest, Confirmation, "", cfg.Clock) }
+	_, err = pool.Exec(ctx, "UPDATE accounts SET email='other@example.org',email_key='other@example.org'")
+	must(t, err)
+	expectError(t, redeem(), ErrUnauthorized)
+	expectError(t, s.ConfirmEmail(ctx, link.Token), ErrInvalid)
+	_, err = pool.Exec(ctx, "UPDATE accounts SET email=$1,email_key=$1,deleted_at=now()", factorEmail)
+	must(t, err)
+	expectError(t, redeem(), ErrUnauthorized)
+	expectError(t, s.ConfirmEmail(ctx, link.Token), ErrInvalid)
+}
+
+func TestMailMigrationCollision(t *testing.T) {
+	pool := databaseAt(t, 20261227111927)
+	_, err := pool.Exec(t.Context(), "CREATE TABLE account_mail_tokens (id int)")
+	must(t, err)
+	if Migrate(t.Context(), pool) == nil {
+		t.Fatal("adopted unrelated mail table")
+	}
+}

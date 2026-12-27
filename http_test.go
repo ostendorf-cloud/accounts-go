@@ -720,3 +720,43 @@ func TestMailHTTP(t *testing.T) {
 	must(t, err)
 	generic(address, false)
 }
+
+type gatedMailStore struct {
+	Store
+	MailStore
+	entered, release chan struct{}
+}
+
+func (g gatedMailStore) Find(ctx context.Context, key string) (Credential, error) {
+	close(g.entered)
+	<-g.release
+	return g.Store.Find(ctx, key)
+}
+
+func TestResetResponseBeforeLookupCompletes(t *testing.T) {
+	ctx := t.Context()
+	store := NewPostgres(database(t))
+	gate := gatedMailStore{store, store.(MailStore), make(chan struct{}), make(chan struct{})}
+	done := make(chan struct{})
+	mc := new(mailbox).config(ctx)
+	mc.Submit = func(f func(context.Context)) bool {
+		go func() { f(ctx); close(done) }()
+		<-gate.entered
+		return true
+	}
+	s, err := NewWithMail(config(gate), mc)
+	must(t, err)
+	const origin = "https://example.org"
+	h, err := s.Handler(origin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	r := httptest.NewRequest("POST", "/v1/password-resets", strings.NewReader(`{"email":"reader@example.org"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", origin)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	close(gate.release)
+	<-done
+	if w.Code != 202 || w.Body.Len() != 0 {
+		t.Fatal("reset response")
+	}
+}
