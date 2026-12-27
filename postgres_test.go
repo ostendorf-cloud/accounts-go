@@ -175,8 +175,10 @@ func TestImportedFactor(t *testing.T) {
 		expectError(t, err, ErrUnauthorized)
 	}
 	available = false
-	_, err = s.CompleteLogin(ctx, h, Proof{TOTPCode: "359152"})
-	expectError(t, err, ErrUnauthorized)
+	for range 5 {
+		_, err = s.CompleteLogin(ctx, h, Proof{TOTPCode: "359152"})
+		expectError(t, err, ErrUnauthorized)
+	}
 	available = true
 	_, err = s.CompleteLogin(ctx, h, Proof{TOTPCode: "359152"})
 	must(t, err)

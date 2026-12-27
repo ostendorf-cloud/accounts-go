@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -104,12 +105,22 @@ func (p Proof) validate() error {
 	return nil
 }
 
+var errUnreadableFactor = errors.New("cannot open authenticator secret")
+
+// Hide key and ciphertext failures after the store rolls back the attempt.
+func factorError(err error) error {
+	if errors.Is(err, errUnreadableFactor) {
+		return ErrUnauthorized
+	}
+	return err
+}
+
 func (s *Service) verifier(c Credential, p Proof) FactorVerifier {
 	hash, validRecovery := totp.Hash(p.RecoveryCode)
 	return func(f SealedFactor, last int64, now time.Time) (int64, *[32]byte, error) {
 		raw, err := totp.Open(s.otp.Key(f.Version), c.ID, f.Ciphertext)
 		if err != nil {
-			return 0, nil, ErrUnauthorized
+			return 0, nil, errUnreadableFactor
 		}
 		if validRecovery {
 			return last, &hash, nil
@@ -140,7 +151,7 @@ func (s *Service) CompleteLogin(ctx context.Context, challenge string, p Proof) 
 	}
 	verify := s.verifier(c, p)
 	return s.issue(ctx, c, func(ctx context.Context, c Credential, g Session) error {
-		return s.factors.FinishChallenge(ctx, c, h, s.cfg.Clock, verify, g)
+		return factorError(s.factors.FinishChallenge(ctx, c, h, s.cfg.Clock, verify, g))
 	})
 }
 
@@ -180,7 +191,7 @@ func (s *Service) ConfirmTOTP(ctx context.Context, token, csrf, code string) (Re
 	}
 	codes, hashes := totp.Codes()
 	if err = s.factors.ConfirmEnrollment(ctx, c, h, s.cfg.Clock, s.verifier(c, p), hashes); err != nil {
-		return RecoveryCodes{}, err
+		return RecoveryCodes{}, factorError(err)
 	}
 	return RecoveryCodes{codes}, nil
 }
@@ -206,5 +217,5 @@ func (s *Service) DisableTOTP(ctx context.Context, token, csrf, value string, p 
 	if !password.Verify(c.PasswordHash, value) {
 		return ErrUnauthorized
 	}
-	return s.factors.DisableEnrollment(ctx, c, h, s.cfg.Clock, s.verifier(c, p))
+	return factorError(s.factors.DisableEnrollment(ctx, c, h, s.cfg.Clock, s.verifier(c, p)))
 }
