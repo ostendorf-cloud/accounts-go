@@ -80,6 +80,13 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != "GET" && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != a.origin) {
+		switch r.URL.Path {
+		case "/v1/accounts/current/passkeys/registration/finish", "/v1/sessions/passkeys/finish":
+			a.ceremonyCookie(w, "")
+			if !a.discardCeremony(w, r, cookie(r, a.service.passkeys.cookie)) {
+				return
+			}
+		}
 		failure(w, ErrForbidden)
 		return
 	}
@@ -375,6 +382,17 @@ func (a *adapter) BeginPasskeyLogin(w http.ResponseWriter, r *http.Request, _ ap
 	a.options(w, v, err)
 }
 
+func (a *adapter) discardCeremony(w http.ResponseWriter, r *http.Request, browser string) bool {
+	// A transport error still spends the browser's ceremony.
+	if h, ok := session.Digest(browser); ok {
+		if _, e := a.service.passkeys.ConsumeCeremony(r.Context(), h); e != nil && !errors.Is(e, ErrUnauthorized) {
+			failure(w, e)
+			return false
+		}
+	}
+	return true
+}
+
 func (a *adapter) credentialBody(w http.ResponseWriter, r *http.Request) (string, []byte, bool) {
 	browser := cookie(r, a.service.passkeys.cookie)
 	a.ceremonyCookie(w, "")
@@ -383,12 +401,8 @@ func (a *adapter) credentialBody(w http.ResponseWriter, r *http.Request) (string
 	if err == nil && parseErr == nil && media == "application/json" {
 		return browser, b, true
 	}
-	// A transport error still spends the browser's ceremony.
-	if h, ok := session.Digest(browser); ok {
-		if _, e := a.service.passkeys.ConsumeCeremony(r.Context(), h); e != nil && !errors.Is(e, ErrUnauthorized) {
-			failure(w, e)
-			return "", nil, false
-		}
+	if !a.discardCeremony(w, r, browser) {
+		return "", nil, false
 	}
 	var large *http.MaxBytesError
 	switch {

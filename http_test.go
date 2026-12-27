@@ -313,13 +313,13 @@ func TestPasskeyHTTP(t *testing.T) {
 	const reg = keys + "/registration"
 	const login = "/v1/sessions/passkeys"
 	const complete = "/v1/sessions/complete"
-	origin, csrf, token := rpOrigin, g.CSRF, g.Token
+	origins, csrf, token := []string{rpOrigin}, g.CSRF, g.Token
 	var browser string
 	request := func(method, path string, body []byte, status int) []byte {
 		t.Helper()
 		r := httptest.NewRequest(method, path, bytes.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Origin", origin)
+		r.Header["Origin"] = origins
 		r.Header.Set("X-CSRF-Token", csrf)
 		for name, value := range map[string]string{"__Host-sid": token, "__Host-proof": csrf, "__Host-passkey": browser} {
 			if value != "" {
@@ -379,12 +379,26 @@ func TestPasskeyHTTP(t *testing.T) {
 		}
 		return w.Body.Bytes()
 	}
-	origin = "https://other.example.org"
+	origins = []string{"https://other.example.org"}
 	request("POST", reg+"/begin", nil, 403)
-	origin = rpOrigin
+	origins = []string{rpOrigin}
 	csrf = ""
 	request("POST", reg+"/begin", nil, 403)
 	csrf = g.CSRF
+	checkFinishOrigin := func(path string, flags byte) {
+		t.Helper()
+		for _, invalid := range [][]string{nil, {rpOrigin, rpOrigin}, {"https://other.example.org"}} {
+			opts := request("POST", path+"/begin", nil, 200)
+			body := f.response(t, opts, flags, 0)
+			saved := browser
+			origins = invalid
+			request("POST", path+"/finish", body, 403)
+			origins = []string{rpOrigin}
+			browser = saved
+			request("POST", path+"/finish", body, 401)
+		}
+	}
+	checkFinishOrigin(reg, 77)
 	opts := request("POST", reg+"/begin", nil, 200)
 	body := append(f.response(t, opts, 77, 0), bytes.Repeat([]byte(" "), 5000)...)
 	var key api.Passkey
@@ -428,6 +442,7 @@ func TestPasskeyHTTP(t *testing.T) {
 	}
 	request("POST", login+"/begin", nil, 200)
 	request("POST", login+"/finish", make([]byte, 65537), 413)
+	checkFinishOrigin(login, 9)
 	signIn(9, 200)
 	setup, err := s.BeginTOTP(ctx, token, csrf)
 	must(t, err)
