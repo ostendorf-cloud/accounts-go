@@ -55,19 +55,27 @@ func (p postgresStore) manage(ctx context.Context, c Credential, h [32]byte, clo
 	})
 }
 
+const keyBatchSize = 64
+
 func (p postgresStore) Passkeys(ctx context.Context, c Credential, h [32]byte, clock Clock) (uuid.UUID, []Passkey, error) {
 	var id uuid.UUID
 	list := []Passkey{}
 	err := p.manage(ctx, c, h, clock, func(q *db.Queries, s uuid.UUID, _ time.Time) error {
 		id = s
-		keys, err := q.AccountKeys(ctx, c.ID)
-		if err != nil {
-			return err
+		page := db.KeyMetadataParams{AccountID: c.ID, CredentialID: []byte{}, Limit: keyBatchSize}
+		for {
+			keys, err := q.KeyMetadata(ctx, page)
+			if err != nil {
+				return err
+			}
+			for _, k := range keys {
+				list = append(list, Passkey{base64.RawURLEncoding.EncodeToString(k.CredentialID), k.CreatedAt.UTC()})
+			}
+			if len(keys) < keyBatchSize {
+				return nil
+			}
+			page.CredentialID = keys[len(keys)-1].CredentialID
 		}
-		for _, k := range keys {
-			list = append(list, Passkey{base64.RawURLEncoding.EncodeToString(k.CredentialID), k.CreatedAt.UTC()})
-		}
-		return nil
 	})
 	return id, list, err
 }
@@ -108,27 +116,33 @@ func (p postgresStore) RemovePasskey(ctx context.Context, c Credential, h [32]by
 		if password.Usable(c.PasswordHash) {
 			return nil
 		}
-		keys, err := q.AccountKeys(ctx, c.ID)
-		if err != nil {
-			return err
-		}
-		for _, key := range keys {
-			if _, err := webauthncose.ParsePublicKey(key.PublicKey); err == nil {
-				return nil
+		page := db.KeyMaterialParams{AccountID: c.ID, CredentialID: []byte{}, Limit: keyBatchSize}
+		for {
+			keys, err := q.KeyMaterial(ctx, page)
+			if err != nil {
+				return err
 			}
+			for _, k := range keys {
+				if _, err := webauthncose.ParsePublicKey(k.PublicKey); err == nil {
+					return nil
+				}
+			}
+			if len(keys) < keyBatchSize {
+				return ErrConflict
+			}
+			page.CredentialID = keys[len(keys)-1].CredentialID
 		}
-		return ErrConflict
 	})
 }
 
 // Use the existing first-factor digest slot. The domain prefix separates
 // this binding from a PHC hash. Counts and backup flags may change meanwhile.
-func keyDigest(k db.PasskeyCredential) [32]byte {
-	id := sha256.Sum256(k.CredentialID)
-	key := sha256.Sum256(k.PublicKey)
+func keyDigest(credentialID, publicKey []byte, createdAt time.Time) [32]byte {
+	id := sha256.Sum256(credentialID)
+	key := sha256.Sum256(publicKey)
 	b := append([]byte("passkey\x00"), id[:]...)
 	b = append(b, key[:]...)
-	return sha256.Sum256(k.CreatedAt.UTC().AppendFormat(b, time.RFC3339Nano))
+	return sha256.Sum256(createdAt.UTC().AppendFormat(b, time.RFC3339Nano))
 }
 
 func checkBinding(ctx context.Context, q *db.Queries, c Credential, digest []byte) error {
@@ -138,17 +152,23 @@ func checkBinding(ctx context.Context, q *db.Queries, c Credential, digest []byt
 			return nil
 		}
 	}
-	keys, err := q.AccountKeys(ctx, c.ID)
-	if err != nil {
-		return err
-	}
-	for _, k := range keys {
-		hash := keyDigest(k)
-		if bytes.Equal(hash[:], digest) {
-			return nil
+	page := db.KeyBindingsParams{AccountID: c.ID, CredentialID: []byte{}, Limit: keyBatchSize}
+	for {
+		keys, err := q.KeyBindings(ctx, page)
+		if err != nil {
+			return err
 		}
+		for _, k := range keys {
+			hash := keyDigest(k.CredentialID, k.PublicKey, k.CreatedAt)
+			if bytes.Equal(hash[:], digest) {
+				return nil
+			}
+		}
+		if len(keys) < keyBatchSize {
+			return ErrUnauthorized
+		}
+		page.CredentialID = keys[len(keys)-1].CredentialID
 	}
-	return ErrUnauthorized
 }
 
 func storedKey(k db.PasskeyCredential) webauthn.Credential {
@@ -198,7 +218,7 @@ func (p postgresStore) AuthenticatePasskey(ctx context.Context, c Credential, cl
 					return err
 				}
 				pending = true
-				digest := keyDigest(k)
+				digest := keyDigest(k.CredentialID, k.PublicKey, k.CreatedAt)
 				return q.StartChallenge(ctx, db.StartChallengeParams{ID: id, EnrollmentID: e.ID, ChallengeHash: a.ChallengeHash[:], PasswordDigest: digest[:], CreatedAt: now, ExpiresAt: expiry})
 			}
 		}

@@ -29,44 +29,6 @@ func (q *Queries) AcceptFactor(ctx context.Context, arg AcceptFactorParams) erro
 	return err
 }
 
-const accountKeys = `-- name: AccountKeys :many
-SELECT credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at
-FROM public.passkey_credentials WHERE account_id=$1 ORDER BY credential_id LIMIT ALL FOR UPDATE
-`
-
-func (q *Queries) AccountKeys(ctx context.Context, accountID uuid.UUID) ([]PasskeyCredential, error) {
-	rows, err := q.db.Query(ctx, accountKeys, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []PasskeyCredential
-	for rows.Next() {
-		var i PasskeyCredential
-		if err := rows.Scan(
-			&i.CredentialID,
-			&i.AccountID,
-			&i.PublicKey,
-			&i.SignCount,
-			&i.Transports,
-			&i.Aaguid,
-			&i.BackupEligible,
-			&i.BackupState,
-			&i.UvInitialized,
-			&i.AttestationType,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const active = `-- name: Active :one
 SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash FROM public.sessions s
 JOIN public.accounts a ON a.id=s.account_id
@@ -296,6 +258,115 @@ func (q *Queries) HasFactor(ctx context.Context, accountID uuid.UUID) (bool, err
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const keyBindings = `-- name: KeyBindings :many
+SELECT credential_id,public_key,created_at FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3
+`
+
+type KeyBindingsParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
+	Limit        int32
+}
+
+type KeyBindingsRow struct {
+	CredentialID []byte
+	PublicKey    []byte
+	CreatedAt    time.Time
+}
+
+func (q *Queries) KeyBindings(ctx context.Context, arg KeyBindingsParams) ([]KeyBindingsRow, error) {
+	rows, err := q.db.Query(ctx, keyBindings, arg.AccountID, arg.CredentialID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KeyBindingsRow
+	for rows.Next() {
+		var i KeyBindingsRow
+		if err := rows.Scan(&i.CredentialID, &i.PublicKey, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const keyMaterial = `-- name: KeyMaterial :many
+SELECT credential_id,public_key FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3
+`
+
+type KeyMaterialParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
+	Limit        int32
+}
+
+type KeyMaterialRow struct {
+	CredentialID []byte
+	PublicKey    []byte
+}
+
+func (q *Queries) KeyMaterial(ctx context.Context, arg KeyMaterialParams) ([]KeyMaterialRow, error) {
+	rows, err := q.db.Query(ctx, keyMaterial, arg.AccountID, arg.CredentialID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KeyMaterialRow
+	for rows.Next() {
+		var i KeyMaterialRow
+		if err := rows.Scan(&i.CredentialID, &i.PublicKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const keyMetadata = `-- name: KeyMetadata :many
+SELECT credential_id,created_at FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3
+`
+
+type KeyMetadataParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
+	Limit        int32
+}
+
+type KeyMetadataRow struct {
+	CredentialID []byte
+	CreatedAt    time.Time
+}
+
+func (q *Queries) KeyMetadata(ctx context.Context, arg KeyMetadataParams) ([]KeyMetadataRow, error) {
+	rows, err := q.db.Query(ctx, keyMetadata, arg.AccountID, arg.CredentialID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KeyMetadataRow
+	for rows.Next() {
+		var i KeyMetadataRow
+		if err := rows.Scan(&i.CredentialID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockAccount = `-- name: LockAccount :one

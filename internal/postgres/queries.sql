@@ -105,9 +105,17 @@ RETURNING kind,rp_id,origin,account_id,session_id,session_data,expires_at;
 SELECT a.id,a.email,a.email_key,a.password_hash FROM public.accounts a
 JOIN public.passkey_credentials k ON k.account_id=a.id WHERE k.credential_id=$1 AND a.deleted_at IS NULL;
 
--- name: AccountKeys :many
-SELECT credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at
-FROM public.passkey_credentials WHERE account_id=$1 ORDER BY credential_id LIMIT ALL FOR UPDATE;
+-- name: KeyMetadata :many
+SELECT credential_id,created_at FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3;
+
+-- name: KeyMaterial :many
+SELECT credential_id,public_key FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3;
+
+-- name: KeyBindings :many
+SELECT credential_id,public_key,created_at FROM public.passkey_credentials
+WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3;
 
 -- name: SaveKey :execrows
 INSERT INTO public.passkey_credentials(credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at)

@@ -298,3 +298,43 @@ func TestPasskeyRegistration(t *testing.T) {
 	must(t, err)
 	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id)), ErrConflict)
 }
+
+func TestPasskeyBatches(t *testing.T) {
+	s, pool, g, f := passkeySetup(t)
+	ctx := t.Context()
+	must(t, enrollKey(t, s, g, f))
+	spare := f
+	spare.id = []byte("spare")
+	must(t, enrollKey(t, s, g, spare))
+	// Imported, unusable keys sort before both usable credentials.
+	_, err := pool.Exec(ctx, `INSERT INTO passkey_credentials
+		(credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at)
+		SELECT int4send(i),account_id,'x',0,transports,aaguid,false,false,false,attestation_type,created_at,updated_at
+		FROM passkey_credentials CROSS JOIN generate_series(1,$1::int) i WHERE credential_id=$2`, keyBatchSize, f.id)
+	must(t, err)
+	opts, err := s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin)
+	must(t, err)
+	var options struct {
+		PublicKey struct{ ExcludeCredentials []struct{ ID string } }
+	}
+	must(t, json.Unmarshal(opts.Options, &options))
+	excluded := options.PublicKey.ExcludeCredentials
+	if len(excluded) != keyBatchSize+2 || excluded[len(excluded)-1].ID != encodeID(f.id) {
+		t.Fatal("incomplete exclusions")
+	}
+	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	must(t, err)
+	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+	must(t, err)
+	_, err = pool.Exec(ctx, "UPDATE accounts SET password_hash=NULL WHERE id=$1", g.Account.ID)
+	must(t, err)
+	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(spare.id)))
+	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id)), ErrConflict)
+	_, err = assertion(t, s, f, 9, 0)()
+	var pending *ChallengeRequired
+	if !errors.As(err, &pending) {
+		t.Fatalf("expected challenge, got %v", err)
+	}
+	_, err = s.CompleteLogin(ctx, pending.Challenge, Proof{RecoveryCode: codes.Codes[0]})
+	must(t, err)
+}
