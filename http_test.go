@@ -987,6 +987,18 @@ func TestDeletionHTTP(t *testing.T) {
 	request("", data, 500)
 	_, err = pool.Exec(ctx, "ALTER TABLE account_deletions DROP CONSTRAINT refuse")
 	must(t, err)
-	request("", data, 202)
+	pending, err := service.BeginTOTP(ctx, g.Token, g.CSRF)
+	must(t, err)
+	clock := service.cfg.Clock.(*clock)
+	spent := authenticator(t, pending.URI, clock.now)
+	_, err = service.ConfirmTOTP(ctx, g.Token, g.CSRF, spent)
+	must(t, err)
+	withCode := func(code string) string {
+		return `{"current_password":"synthetic example","totp_code":"` + code + `"}`
+	}
+	request("", withCode(spent), 401)
+	clock.now = clock.now.Add(30 * time.Second)
+	request("", withCode(wrongAuthenticatorCode(t, pending.URI, clock.now)), 401)
+	request("", withCode(authenticator(t, pending.URI, clock.now)), 202)
 	request("", data, 401)
 }

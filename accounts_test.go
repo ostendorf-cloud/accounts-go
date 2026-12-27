@@ -302,6 +302,19 @@ func (r revokingStore) ConfirmEnrollment(ctx context.Context, c Credential, h [3
 	return r.TOTPStore.ConfirmEnrollment(ctx, c, h, clock, v, hashes)
 }
 
+func wrongAuthenticatorCode(t *testing.T, uri string, now time.Time) string {
+	t.Helper()
+	validCodes := map[string]bool{}
+	for _, offset := range []time.Duration{-30 * time.Second, 0, 30 * time.Second} {
+		validCodes[authenticator(t, uri, now.Add(offset))] = true
+	}
+	wrong := "000000"
+	for n := 1; validCodes[wrong]; n++ {
+		wrong = fmt.Sprintf("%06d", n)
+	}
+	return wrong
+}
+
 func TestPendingAttempts(t *testing.T) {
 	ctx := t.Context()
 	cfg := config(NewPostgres(database(t)))
@@ -312,14 +325,7 @@ func TestPendingAttempts(t *testing.T) {
 	for i := range 5 {
 		pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
 		must(t, err)
-		validCodes := map[string]bool{}
-		for _, offset := range []time.Duration{-30 * time.Second, 0, 30 * time.Second} {
-			validCodes[authenticator(t, pending.URI, cfg.Clock.Now().Add(offset))] = true
-		}
-		wrong := "000000"
-		for n := 1; validCodes[wrong]; n++ {
-			wrong = fmt.Sprintf("%06d", n)
-		}
+		wrong := wrongAuthenticatorCode(t, pending.URI, cfg.Clock.Now())
 		_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, wrong)
 		if i == 4 {
 			expectError(t, err, ErrLimited)
