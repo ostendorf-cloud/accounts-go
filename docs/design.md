@@ -85,9 +85,10 @@ Preserve used_at and SHA-256 digests of normalized recovery codes. Lowercase
 ASCII, strip ASCII spaces and hyphens, map o to 0 and i or l to 1. New codes
 have four groups of five Crockford characters. Two groups also work on import.
 
-Stop traffic before rollback. The first rollback moves passkey tables
-into accounts_go_passkey_rollback. The second moves factor tables into
-accounts_go_totp_rollback. The third moves the foundation tables. Run Migrate
+Stop traffic before rollback. The first rollback moves identity and attempt tables into
+accounts_go_oidc_rollback. The second moves passkey tables
+into accounts_go_passkey_rollback. The third moves factor tables into
+accounts_go_totp_rollback. The fourth moves the foundation tables. Run Migrate
 and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
 
@@ -117,8 +118,8 @@ serve enrolled accounts.
    JSON to FinishPasskeyLogin. Only 200 starts a session. If TOTP is active,
    verification at enrollment and in this assertion satisfies both factors.
    Otherwise an enrolled account receives 202. Use CompleteLogin as above.
-5. Call RemovePasskey with the ID and CSRF proof. A password or another
-   passkey must remain. Authenticator and recovery codes do not count.
+5. Call RemovePasskey with the ID and CSRF proof. A usable password, another passkey or an identity with a configured
+   provider must remain. Authenticator and recovery codes do not count.
    A 409 leaves the credential in place. Removal invalidates pending
    challenges for that key.
 
@@ -137,14 +138,57 @@ backup state with the session or challenge. For passkey challenges,
 password_digest holds a binding to the credential ID, key and creation
 time. Recheck that binding before spending a second factor.
 
+## OpenID Connect
+
+1. Run Migrate and reserve public.oidc_identities, public.oidc_attempts
+   and accounts_go_oidc_rollback. Give every replica the same settings.
+   Call WithOIDC on the service before Handler and keep its return value.
+   Without it, the routes are absent. Discovery runs during setup.
+2. Choose a unique lowercase provider ID such as `work`. Register the exact
+   callback `https://app.example.org/auth/v1/oidc/work/callback` when
+   mounting at `/auth`. Use the handler origin and include your mount prefix.
+   Supply the web client ID, secret and either `client_secret_basic` or
+   `client_secret_post`. Use one client per exact HTTPS issuer. Configure
+   only trusted discovery servers with RS256 keys.
+3. Limit `oidc` starts and callbacks by client. Post the provider ID as
+   JSON with the app Origin to the login or link start in the
+   [contract](../api/openapi.yaml). Follow the returned URL in that browser.
+   Keep the separate Secure HttpOnly host cookie. A new start replaces it.
+   Complete within five minutes. Exclude query strings, form bodies,
+   cookies and provider responses from logs.
+4. Handle 200 as login and 202 with CompleteLogin as for passwords.
+   Provider login always requires the enrolled second factor. Admit
+   receives the stored account or the proposed UUID and address. The
+   exact issuer and subject identify the account even if email changes.
+   New accounts have no password and no verified address. Missing, invalid
+   or reserved addresses prevent signup. To link, sign in first, start
+   with the session and CSRF proof, then complete before logout. A 204
+   keeps the original session and address.
+5. For custom stores implement OIDCStore. Save digests of state, nonce and
+   browser proof plus the short-lived verifier. Consume once before exchange.
+   Serialize grants, identity ownership and last-method checks under the
+   account lock. Recheck the original session for links. For pending login,
+   bind the challenge to the identity and recheck ownership at completion.
+   Never store provider tokens or client secrets in PostgreSQL.
+
+Google uses `https://accounts.google.com`. For Keycloak use the realm issuer,
+for example `https://id.example.org/realms/work`. Microsoft requires a
+separate `https://login.microsoftonline.com/<tenant-uuid>/v2.0` issuer
+per allowed tenant. Check the tenant and signing key issuer. Microsoft
+email needs independent confirmation in the address confirmation work
+(task 2152). Sign-in requests only openid and email. Calendar access needs
+separate consent.
+
+Apple uses `https://appleid.apple.com`, `client_secret_post` and a signed
+ES256 client secret. Supply its public verification key as AppleKey.
+Rotate within six months (at most 180 days here) and rebuild the service.
+Apple uses form_post with its own Origin and a SameSite=None browser
+proof. This flow has no PKCE for Apple. All other providers must enforce
+S256 and return by GET with a SameSite=Lax proof. Session cookies stay
+Strict for every provider.
+
 ## Planned extensions
 
-- Use go-oidc with state, nonce, PKCE and browser binding. Validate issuer,
-  audience, signature and expiry. Store unique issuer and subject pairs.
-  Require explicit authenticated linking for Google, Microsoft, Apple and
-  generic providers. Email alone cannot link accounts. Microsoft claims do
-  not prove mailbox ownership. Rotate Apple client secrets within six months.
-  Calendar access needs separate consent.
 - A future Mail adapter delivers by purpose and recipient. Bind confirmation
   and reset token digests to account, address, purpose and expiry. Consume
   once, revoke sessions on reset and send new sign-in notices separately.

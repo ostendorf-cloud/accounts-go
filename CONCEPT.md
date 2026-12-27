@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Give a Go app passwords, passkeys, authenticators and browser sessions that it can mount alongside
+Give a Go app passwords, passkeys, OpenID Connect, authenticators and browser sessions that it can mount alongside
 its own routes. The app keeps its database and decides who may enter.
 
 ## Users
@@ -15,7 +15,10 @@ sign in, inspect their current account, sign out and change passwords.
 A password signup creates an account and a session together. Login checks the
 stored password. Signed-in users can add and list passkeys and remove one
 if another sign-in method remains. A passkey identifies an existing account
-without a username. People who confirm an authenticator need a fresh code
+without a username. A provider identifies an account by exact issuer and
+subject. A new identity needs an available address and app admission.
+Signed-in users can link an identity explicitly. Provider sign-in counts
+as a first factor. People who confirm an authenticator need a fresh code
 or an unused recovery code unless the passkey verified the user both at
 registration and at this sign-in. Confirmation
 ends other sessions. Turning off the authenticator requires the current
@@ -29,7 +32,7 @@ The app controls invitations, tenant membership and authorization because a
 valid account alone grants no business permissions. It owns presentation,
 language, retention and deployment. Signup proves no mailbox ownership.
 The app supplies encryption keys and displays recovery codes.
-Providers, mail, API keys and account deletion
+Mail, API keys and account deletion
 are [planned](docs/design.md).
 
 ## Basics

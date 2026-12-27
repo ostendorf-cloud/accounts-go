@@ -96,6 +96,20 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if file, enabled := os.LookupEnv("ACCOUNTS_GOOGLE_SECRET_FILE"); enabled {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		s, err = s.WithOIDC(ctx, "__Host-oidc", accounts.OIDCProvider{
+			ID: "google", Issuer: "https://accounts.google.com",
+			ClientID: os.Getenv("ACCOUNTS_GOOGLE_CLIENT_ID"), ClientSecret: strings.TrimSpace(string(data)),
+			AuthMethod: "client_secret_post", RedirectURI: "https://localhost:8443/v1/oidc/google/callback",
+		})
+		if err != nil {
+			return err
+		}
+	}
 	h, err := s.Handler("https://localhost:8443", "__Host-session", "__Host-csrf")
 	if err != nil {
 		return err
@@ -106,7 +120,7 @@ func run(ctx context.Context) error {
 
 func main() {
 	if run(context.Background()) != nil {
-		fmt.Fprintln(os.Stderr, "Account server failed. Check PostgreSQL settings, migrations, certificate, TOTP key and port.")
+		fmt.Fprintln(os.Stderr, "Account server failed. Check PostgreSQL settings, migrations, certificate, TOTP key, Google settings and port.")
 		os.Exit(1)
 	}
 }

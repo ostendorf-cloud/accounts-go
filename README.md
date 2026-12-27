@@ -1,6 +1,6 @@
 # accounts-go
 
-Add password signup, passkeys, optional TOTP and browser sessions to a Go app with PostgreSQL.
+Add password signup, passkeys, OpenID Connect, optional TOTP and browser sessions to a Go app with PostgreSQL.
 The app supplies its own admission policy and rate limiter. Compatibility
 starts at 1.0.0. See the [concept](CONCEPT.md), [design](docs/design.md)
 and [HTTP contract](api/openapi.yaml).
@@ -88,10 +88,11 @@ Import `github.com/ostendorf-cloud/accounts-go`. Follow the
 `accounts.Migrate(ctx, pool)` once per deployment before serving requests.
 It supports out-of-order migrations and tracks them in accounts_go_version.
 Use a trusted public search path. To reverse one migration, stop traffic and
-call `accounts.Rollback(ctx, pool)`. The first rollback moves passkey tables
-to accounts_go_passkey_rollback. The second moves TOTP tables to accounts_go_totp_rollback.
+call `accounts.Rollback(ctx, pool)`. The first rollback moves provider tables
+to accounts_go_oidc_rollback. The second moves passkey tables
+to accounts_go_passkey_rollback. The third moves TOTP tables to accounts_go_totp_rollback.
 Keep traffic stopped until you restore factor enforcement. Never run an old
-password-only binary against enrolled accounts. A third rollback moves the foundation tables
+password-only binary against enrolled accounts. A fourth rollback moves the foundation tables
 to accounts_go_rollback. Reapply with Migrate to recover them.
 
 Mount the handler directly or use `http.StripPrefix("/auth", handler)`
@@ -106,3 +107,17 @@ separate and treat signup email as unverified. Read the
 ## License
 
 [Apache-2.0](LICENSE)
+
+## Sign in with a provider
+
+To enable Google in the example, register
+`https://localhost:8443/v1/oidc/google/callback` for a web client.
+Set `ACCOUNTS_GOOGLE_CLIENT_ID` and point `ACCOUNTS_GOOGLE_SECRET_FILE`
+at its private secret file before starting the server. Leave both unset
+to run offline. In the browser, post `{"provider":"google"}` as JSON to
+`/v1/sessions/oidc/start` and navigate to `authorization_url`. A 202
+requires the existing second factor. To link an existing account, sign in
+first and use `/v1/accounts/current/oidc/start` with the CSRF header.
+
+See [provider setup](docs/design.md#openid-connect) for Google, Microsoft,
+Apple and generic issuers such as Keycloak. Keep calendar consent separate.
