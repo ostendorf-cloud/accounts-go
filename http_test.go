@@ -788,3 +788,98 @@ func TestResetResponseBeforeLookupCompletes(t *testing.T) {
 		t.Fatal("reset response")
 	}
 }
+
+func TestAPIKeyHTTP(t *testing.T) {
+	t.Parallel()
+	s, g := keySetup(t)
+	const origin = "https://example.org"
+	const path = "/v1/accounts/current/api-keys"
+	const body = `{"name":"demo","scope":"read","expires_at":"2031-01-01T00:00:00Z"}`
+	h, err := s.Handler(origin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	sid, proof, from := g.Token, g.CSRF, origin
+	var secret string
+	request := func(method, url, data string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, url, strings.NewReader(data))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", from)
+		if sid != "" {
+			r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: sid})
+		}
+		r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: g.CSRF})
+		r.Header.Set("X-CSRF-Token", proof)
+		if secret != "" {
+			r.Header.Set("Authorization", "Bearer "+secret)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("%s %s got %d want %d or wrong headers", method, url, w.Code, status)
+		}
+		if status >= 400 {
+			var problem api.Problem
+			must(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			if w.Header().Get("Content-Type") != "application/problem+json" || int(problem.Status) != status || problem.Code == "" {
+				t.Fatal("problem")
+			}
+		}
+		if status != 201 && (strings.Contains(w.Body.String(), "secret") || strings.Contains(w.Body.String(), "hash") || secret != "" && strings.Contains(w.Body.String(), secret)) {
+			t.Fatal("disclosure")
+		}
+		return w
+	}
+	off, err := New(s.cfg)
+	must(t, err)
+	enabled := h
+	h, err = off.Handler(origin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	request("GET", path, "", 404)
+	h = enabled
+	sid = ""
+	request("POST", path, body, 401)
+	sid = g.Token
+	proof = ""
+	request("POST", path, body, 403)
+	proof = g.CSRF
+	from = "https://other.example.org"
+	request("POST", path, body, 403)
+	from = origin
+	for _, data := range []string{`{}`, `{"name":" ","scope":"read"}`, `{"name":"x","scope":"read","expires_at":"bad"}`, `{"name":"x","scope":"read","scope":"write"}`} {
+		request("POST", path, data, 400)
+	}
+	request("POST", path, `{"name":"x","scope":"admin"}`, 403)
+	var grant api.APIKeyGrant
+	must(t, json.Unmarshal(request("POST", path, body, 201).Body.Bytes(), &grant))
+	secret = grant.Secret
+	if len(secret) != 46 || grant.Key.ExpiresAt == nil {
+		t.Fatal("creation")
+	}
+	request("POST", path, body, 409)
+	var page api.APIKeys
+	must(t, json.Unmarshal(request("GET", path+"?limit=1", "", 200).Body.Bytes(), &page))
+	if len(page.Items) != 1 || !reflect.DeepEqual(page.Items[0], grant.Key) {
+		t.Fatal("metadata")
+	}
+	item := path + "/" + grant.Key.Id.String()
+	request("GET", path+"?limit=0", "", 400)
+	request("GET", path+"?cursor=x", "", 400)
+	request("DELETE", path+"/bad", "", 400)
+	request("DELETE", item+"/more", "", 404)
+	if request("GET", item, "", 405).Header().Get("Allow") != "DELETE" || request("PUT", path, "", 405).Header().Get("Allow") != "GET, POST" {
+		t.Fatal("allow")
+	}
+	sid = secret
+	request("GET", "/v1/sessions/current", "", 401)
+	request("GET", path, "", 401)
+	request("POST", path, body, 401)
+	request("DELETE", item, "", 401)
+	sid = g.Token
+	proof = "wrong"
+	request("DELETE", item, "", 403)
+	proof = g.CSRF
+	request("DELETE", path+"/54e54171-64ac-4739-a5b1-bb88ee9a78a3", "", 204)
+	request("DELETE", item, "", 204)
+	_, err = s.VerifyAPIKey(t.Context(), secret, "mcp", "read")
+	expectError(t, err, ErrUnauthorized)
+}

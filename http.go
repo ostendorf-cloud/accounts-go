@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/ostendorf-cloud/accounts-go/internal/api"
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
@@ -57,6 +59,9 @@ func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, e
 // Keep generated registrations so route errors have the same JSON shape.
 func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
 	method, path, _ := strings.Cut(pattern, " ")
+	if a.service.keys == nil && strings.Contains(path, "/api-keys") {
+		return
+	}
 	if a.service.oidc == nil && strings.Contains(path, "/oidc/") {
 		return
 	}
@@ -95,10 +100,14 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	const prefix = "/v1/accounts/current/passkeys/"
-	if id, ok := strings.CutPrefix(r.URL.Path, prefix); ok && id != "" && !strings.Contains(id, "/") {
-		routes = a.routes[prefix+"{credentialId}"]
-		r.SetPathValue("credentialId", id)
+	for _, route := range []struct{ prefix, param string }{
+		{"/v1/accounts/current/passkeys/", "credentialId"},
+		{"/v1/accounts/current/api-keys/", "id"},
+	} {
+		if id, ok := strings.CutPrefix(r.URL.Path, route.prefix); ok && id != "" && !strings.Contains(id, "/") {
+			routes = a.routes[route.prefix+"{"+route.param+"}"]
+			r.SetPathValue(route.param, id)
+		}
 	}
 	if routes == nil {
 		problem(w, 404, "missing")
@@ -475,9 +484,7 @@ func (a *adapter) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request, _ a
 }
 
 func (a *adapter) ListPasskeys(w http.ResponseWriter, r *http.Request, params api.ListPasskeysParams) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 ||
-		query.Has("limit") && query.Get("limit") == "" || query.Has("cursor") && query.Get("cursor") == "" {
+	if !validPage(r) {
 		failure(w, ErrInvalid)
 		return
 	}
@@ -630,4 +637,63 @@ func (a *adapter) ResetPassword(w http.ResponseWriter, r *http.Request, _ api.Re
 	if readBody(w, r, &v, "token", "newPassword") {
 		mailResult(w, 204, a.service.ResetPassword(r.Context(), v.Token, v.NewPassword))
 	}
+}
+
+func apiKeyMetadata(k APIKey) api.APIKey {
+	return api.APIKey{Id: k.ID, Name: k.Name, Scope: k.Scope, CreatedAt: k.CreatedAt, UpdatedAt: k.UpdatedAt, LastUsedAt: k.LastUsedAt, ExpiresAt: k.ExpiresAt}
+}
+
+func (a *adapter) CreateAPIKey(w http.ResponseWriter, r *http.Request, _ api.CreateAPIKeyParams) {
+	var body api.APIKeyInput
+	if !readBody(w, r, &body, "name", "scope", "expires_at") {
+		return
+	}
+	g, err := a.service.CreateAPIKey(r.Context(), cookie(r, a.token), a.proof(r), body.Name, body.Scope, body.ExpiresAt)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 201, api.APIKeyGrant{Key: apiKeyMetadata(g.Key), Secret: g.Secret()})
+}
+
+func (a *adapter) ListAPIKeys(w http.ResponseWriter, r *http.Request, params api.ListAPIKeysParams) {
+	if !validPage(r) {
+		failure(w, ErrInvalid)
+		return
+	}
+	limit := int32(64)
+	if params.Limit != nil {
+		limit = *params.Limit
+	}
+	keys, next, err := a.service.ListAPIKeys(r.Context(), cookie(r, a.token), limit, r.URL.Query().Get("cursor"))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	result := api.APIKeys{NextCursor: next, Items: make([]api.APIKey, 0, len(keys))}
+	for _, k := range keys {
+		result.Items = append(result.Items, apiKeyMetadata(k))
+	}
+	respond(w, 200, result)
+}
+
+func (a *adapter) RevokeAPIKey(w http.ResponseWriter, r *http.Request, id uuid.UUID, _ api.RevokeAPIKeyParams) {
+	if !emptyBody(w, r) {
+		return
+	}
+	if r.PathValue("id") != id.String() {
+		failure(w, ErrInvalid)
+		return
+	}
+	if err := a.service.RevokeAPIKey(r.Context(), cookie(r, a.token), a.proof(r), id); err != nil {
+		failure(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func validPage(r *http.Request) bool {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	return err == nil && len(query["limit"]) <= 1 && len(query["cursor"]) <= 1 &&
+		(!query.Has("limit") || query.Get("limit") != "") && (!query.Has("cursor") || query.Get("cursor") != "")
 }
