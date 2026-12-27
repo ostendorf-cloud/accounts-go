@@ -85,10 +85,11 @@ Preserve used_at and SHA-256 digests of normalized recovery codes. Lowercase
 ASCII, strip ASCII spaces and hyphens, map o to 0 and i or l to 1. New codes
 have four groups of five Crockford characters. Two groups also work on import.
 
-Stop traffic before rollback. The first rollback moves identity and attempt tables into
-accounts_go_oidc_rollback. The second moves passkey tables
-into accounts_go_passkey_rollback. The third moves factor tables into
-accounts_go_totp_rollback. The fourth moves the foundation tables. Run Migrate
+Stop traffic before rollback. The first rollback moves account_mail_tokens to accounts_go_mail_rollback.
+The second moves identity and attempt tables into
+accounts_go_oidc_rollback. The third moves passkey tables
+into accounts_go_passkey_rollback. The fourth moves factor tables into
+accounts_go_totp_rollback. The fifth moves the foundation tables. Run Migrate
 and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
 
@@ -175,8 +176,7 @@ Google uses `https://accounts.google.com`. For Keycloak use the realm issuer,
 for example `https://id.example.org/realms/work`. Microsoft requires a
 separate `https://login.microsoftonline.com/<tenant-uuid>/v2.0` issuer
 per allowed tenant. Check the tenant and signing key issuer. Microsoft
-email needs independent confirmation in the address confirmation work
-(task 2152). Sign-in requests only openid and email. Calendar access needs
+email needs independent confirmation through a mailbox link. Sign-in requests only openid and email. Calendar access needs
 separate consent.
 
 Apple uses `https://appleid.apple.com`, `client_secret_post` and a signed
@@ -187,11 +187,53 @@ proof. This flow has no PKCE for Apple. All other providers must enforce
 S256 and return by GET with a SameSite=Lax proof. Session cookies stay
 Strict for every provider.
 
+## Account mail
+
+1. Run Migrate and reserve public.account_mail_tokens and
+   accounts_go_mail_rollback. Configure the same policy on every replica.
+   Use NewWithMail or keep the copy returned by WithMail after NewWithTOTP.
+   The [basic example](../examples/basic/main.go) passes nil to run by
+   default. Supply your Mail implementation there. Set ACCOUNTS_PASSWORD_RESET
+   to true only if you allow mailbox recovery. Otherwise keep operator-only
+   recovery. Authenticated password changes work independently.
+2. Implement Send to render Message.Purpose for Message.Recipient.
+   Build a link from a fixed HTTPS app origin. Put the token in a fragment
+   on a page without third-party scripts. Remove it from browser history
+   immediately. Require a deliberate user action before posting JSON to the
+   [redemption route](../api/openapi.yaml). Never log messages, tokens or
+   request bodies. Keep delivery diagnostics inside your adapter.
+3. Submit must return immediately. Bound concurrency and use a separate
+   timeout for each accepted job. Return false when full. Run admission
+   using account data available to the worker. Limit requests by client
+   and normalized address across replicas. Limit redemption by client and
+   purpose and bound concurrent password hashing.
+4. Sign up, then call RequestEmailConfirmation with the session and CSRF
+   proof. Only the stored address receives a link. Call ConfirmEmail within
+   24 hours. Neither signup nor provider claims prove mailbox ownership.
+   Confirmation also works for accounts without passwords.
+5. Call RequestPasswordReset with the email. Every valid request returns
+   202 even when disabled, limited or refused. Only admitted accounts with
+   a confirmed address and an existing password qualify. Call ResetPassword
+   within 30 minutes. Send token and newPassword. A successful reset ends
+   every session and keeps second factors and linked methods. Sign in again.
+   Both redemptions return 204 without cookies. Invalid links return 400.
+
+Only the newest link for each purpose works. A password change cancels
+reset links. A failed send triggers deletion of that digest. Request a
+new link after failure. Jobs are best effort and can be lost on shutdown.
+After a completed login to an existing account, Send receives a NewSignIn
+notice for a verified current address. Notice failure leaves the session
+intact. Signup, linking and pending challenges send no notice.
+
+Custom stores implement MailStore. Save only digests. Lock the active
+account before rechecking credentials, verification and the initiating
+session for confirmation requests. Recheck the address key, purpose,
+digest and exclusive expiry at redemption. Consume and apply the change
+in one transaction. Clear verification and outstanding proofs if you
+change an address outside the library.
+
 ## Planned extensions
 
-- A future Mail adapter delivers by purpose and recipient. Bind confirmation
-  and reset token digests to account, address, purpose and expiry. Consume
-  once, revoke sessions on reset and send new sign-in notices separately.
 - Store scoped API key digests, expiry and revocation times. Show keys once.
 - Mark deletion and revoke sessions and keys in one transaction. Persist
   pending cleanup by stable UUID. Invoke an idempotent app hook outside the

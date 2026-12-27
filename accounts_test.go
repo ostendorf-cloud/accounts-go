@@ -411,3 +411,225 @@ func TestOIDCConfig(t *testing.T) {
 	enabled.oidc.providers["demo"].ClientID = f.config.ClientID
 	expectError(t, complete("demo", start.Browser), ErrUnauthorized)
 }
+
+type mailbox struct {
+	messages []Message
+	send     func(Message) error
+}
+
+func (b *mailbox) Send(_ context.Context, m Message) error {
+	b.messages = append(b.messages, m)
+	if b.send != nil {
+		return b.send(m)
+	}
+	return nil
+}
+
+func (b *mailbox) config(ctx context.Context) MailConfig {
+	return MailConfig{Mail: b, PasswordReset: true, Submit: func(work func(context.Context)) bool { work(ctx); return true }}
+}
+
+func (b *mailbox) take(t *testing.T, purpose MailPurpose, email string) Message {
+	t.Helper()
+	if len(b.messages) != 1 {
+		t.Fatalf("got %d messages for %s", len(b.messages), purpose)
+	}
+	m := b.messages[0]
+	b.messages = nil
+	if m.Purpose != purpose || m.Recipient != email || (purpose == NewSignIn) != (m.Token == "" && m.ExpiresAt.IsZero()) {
+		t.Fatal("unexpected message")
+	}
+	return m
+}
+
+func TestMail(t *testing.T) {
+	ctx := t.Context()
+	pool := database(t)
+	cfg := config(NewPostgres(pool))
+	b := new(mailbox)
+	mc := b.config(ctx)
+	_, err := NewWithMail(config(struct{ Store }{cfg.Store}), mc)
+	expectError(t, err, ErrInvalid)
+	for _, bad := range []MailConfig{{Mail: b}, {Submit: mc.Submit}} {
+		_, err = NewWithMail(cfg, bad)
+		expectError(t, err, ErrInvalid)
+	}
+	admitted, allowed := true, true
+	cfg.Admit = func(context.Context, Account) bool { return admitted }
+	cfg.Allow = func(context.Context, string) bool { return allowed }
+	s, err := NewWithMail(cfg, mc)
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	must(t, s.RequestPasswordReset(ctx, factorEmail))
+	request := func() Message {
+		t.Helper()
+		must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+		return b.take(t, Confirmation, factorEmail)
+	}
+	old := request()
+	link := request()
+	data, err := json.Marshal(link)
+	must(t, err)
+	formatted := fmt.Sprintf("%v %#v %d", link, link, link)
+	if strings.Contains(formatted, link.Token) || strings.Contains(formatted, link.Recipient) {
+		t.Fatal("message formatting exposed private fields")
+	}
+	if strings.Contains(string(data), link.Token) || link.ExpiresAt.Sub(link.EventTime) != 24*time.Hour {
+		t.Fatal("confirmation metadata")
+	}
+	expectError(t, s.ConfirmEmail(ctx, old.Token), ErrInvalid)
+	expectError(t, s.ResetPassword(ctx, link.Token, factorPassword), ErrInvalid)
+	admitted = false
+	expectError(t, s.ConfirmEmail(ctx, link.Token), ErrInvalid)
+	admitted = true
+	allowed = false
+	expectError(t, s.ConfirmEmail(ctx, link.Token), ErrLimited)
+	allowed = true
+	now := cfg.Clock.(*clock)
+	now.now = link.ExpiresAt
+	expectError(t, s.ConfirmEmail(ctx, link.Token), ErrInvalid)
+	now.now = link.EventTime
+	race := func(fn func() error) {
+		t.Helper()
+		results := make(chan error, 2)
+		for range 2 {
+			go func() { results <- fn() }()
+		}
+		a, b := <-results, <-results
+		if a != nil {
+			a, b = b, a
+		}
+		must(t, a)
+		expectError(t, b, ErrInvalid)
+	}
+	race(func() error { return s.ConfirmEmail(ctx, link.Token) })
+	expectError(t, s.ConfirmEmail(ctx, link.Token), ErrInvalid)
+	must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+	must(t, s.RequestPasswordReset(ctx, "unknown@example.org"))
+	admitted = false
+	must(t, s.RequestPasswordReset(ctx, factorEmail))
+	admitted = true
+	allowed = false
+	must(t, s.RequestPasswordReset(ctx, factorEmail))
+	allowed = true
+	disabled := mc
+	disabled.PasswordReset = false
+	off, err := NewWithMail(cfg, disabled)
+	must(t, err)
+	must(t, off.RequestPasswordReset(ctx, factorEmail))
+	b.send = func(Message) error { return context.DeadlineExceeded }
+	other, err := s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	b.take(t, NewSignIn, factorEmail)
+	reset := func() Message {
+		t.Helper()
+		must(t, s.RequestPasswordReset(ctx, " READER@example.org "))
+		return b.take(t, PasswordReset, factorEmail)
+	}
+	const next = "new password"
+	expectError(t, s.ResetPassword(ctx, reset().Token, next), ErrInvalid)
+	b.send = func(Message) error {
+		b.send = nil
+		must(t, s.RequestPasswordReset(ctx, factorEmail))
+		return context.DeadlineExceeded
+	}
+	must(t, s.RequestPasswordReset(ctx, factorEmail))
+	if len(b.messages) != 2 {
+		t.Fatal("missing replacement")
+	}
+	first := b.messages[0]
+	b.messages = b.messages[1:]
+	link = b.take(t, PasswordReset, factorEmail)
+	expectError(t, s.ResetPassword(ctx, first.Token, next), ErrInvalid)
+	expectError(t, off.ResetPassword(ctx, link.Token, next), ErrInvalid)
+	expectError(t, s.ConfirmEmail(ctx, link.Token), ErrInvalid)
+	expectError(t, s.ResetPassword(ctx, link.Token, "short"), ErrInvalid)
+	now.now = link.EventTime.Add(30 * time.Minute)
+	expectError(t, s.ResetPassword(ctx, link.Token, next), ErrInvalid)
+	now.now = link.EventTime
+	stale, err := cfg.Store.Find(ctx, factorEmail)
+	must(t, err)
+	var digest []byte
+	must(t, pool.QueryRow(ctx, "SELECT token_hash FROM account_mail_tokens").Scan(&digest))
+	if [32]byte(digest) != sha256.Sum256([]byte(link.Token)) {
+		t.Fatal("stored digest")
+	}
+	_, err = pool.Exec(ctx, "ALTER TABLE sessions ADD CONSTRAINT keep_live CHECK (revoked_at IS NULL)")
+	must(t, err)
+	if s.ResetPassword(ctx, link.Token, next) == nil {
+		t.Fatal("partial reset")
+	}
+	_, err = pool.Exec(ctx, "ALTER TABLE sessions DROP CONSTRAINT keep_live")
+	must(t, err)
+	race(func() error { return s.ResetPassword(ctx, link.Token, next) })
+	expectError(t, s.ResetPassword(ctx, link.Token, next), ErrInvalid)
+	expectError(t, cfg.Store.Issue(ctx, stale, Session{}), ErrUnauthorized)
+	for _, grant := range []Grant{g, other} {
+		_, err = s.Current(ctx, grant.Token)
+		expectError(t, err, ErrUnauthorized)
+	}
+	_, err = s.Login(ctx, factorEmail, factorPassword)
+	expectError(t, err, ErrUnauthorized)
+	g, err = s.Login(ctx, factorEmail, next)
+	must(t, err)
+	b.take(t, NewSignIn, factorEmail)
+	link = reset()
+	must(t, s.ChangePassword(ctx, g.Token, g.CSRF, next, factorPassword))
+	expectError(t, s.ResetPassword(ctx, link.Token, next), ErrInvalid)
+}
+
+func TestMailFactors(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	s, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	b := new(mailbox)
+	s, err = s.WithMail(b.config(ctx))
+	must(t, err)
+	s, err = s.WithPasskeys(rpConfig())
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+	must(t, s.ConfirmEmail(ctx, b.take(t, Confirmation, factorEmail).Token))
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+	_, err = assertion(t, s, key, 13, 1)()
+	must(t, err)
+	b.take(t, NewSignIn, factorEmail)
+	p, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	must(t, err)
+	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, p.URI, cfg.Clock.Now()))
+	must(t, err)
+	must(t, s.RequestPasswordReset(ctx, factorEmail))
+	must(t, s.ResetPassword(ctx, b.take(t, PasswordReset, factorEmail).Token, "changed password"))
+	_, err = s.Login(ctx, factorEmail, "changed password")
+	var challenge *ChallengeRequired
+	if !errors.As(err, &challenge) || len(b.messages) != 0 {
+		t.Fatal("expected pending factor")
+	}
+	_, err = s.CompleteLogin(ctx, challenge.Challenge, Proof{RecoveryCode: codes.Codes[0]})
+	must(t, err)
+	b.take(t, NewSignIn, factorEmail)
+}
+
+func TestMailProvider(t *testing.T) {
+	ctx := t.Context()
+	b := new(mailbox)
+	base, err := NewWithMail(config(NewPostgres(database(t))), b.config(ctx))
+	must(t, err)
+	s, f := testProvider(t, base, microsoftBase+tenantID+"/v2.0")
+	f.claims["tid"] = tenantID
+	f.keyIssuer = microsoftBase + "{tenantid}/v2.0"
+	g, err := f.login(t, s)
+	must(t, err)
+	_, err = f.login(t, s)
+	must(t, err)
+	must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+	must(t, s.ConfirmEmail(ctx, b.take(t, Confirmation, g.Account.Email).Token))
+	must(t, s.RequestPasswordReset(ctx, g.Account.Email))
+	_, err = f.login(t, s)
+	must(t, err)
+	b.take(t, NewSignIn, g.Account.Email)
+}

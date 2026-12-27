@@ -596,3 +596,38 @@ func (a *adapter) callback(w http.ResponseWriter, r *http.Request, id, raw strin
 	}
 	a.loginResult(w, g, err, 200)
 }
+
+func mailResult(w http.ResponseWriter, status int, err error) {
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	w.WriteHeader(status)
+}
+
+func (a *adapter) RequestEmailConfirmation(w http.ResponseWriter, r *http.Request, _ api.RequestEmailConfirmationParams) {
+	if emptyBody(w, r) {
+		mailResult(w, 202, a.service.RequestEmailConfirmation(r.Context(), cookie(r, a.token), a.proof(r)))
+	}
+}
+
+func (a *adapter) ConfirmEmail(w http.ResponseWriter, r *http.Request, _ api.ConfirmEmailParams) {
+	var v api.ConfirmEmailInput
+	if readBody(w, r, &v, "token") {
+		mailResult(w, 204, a.service.ConfirmEmail(r.Context(), v.Token))
+	}
+}
+
+func (a *adapter) RequestPasswordReset(w http.ResponseWriter, r *http.Request, _ api.RequestPasswordResetParams) {
+	var v api.RequestPasswordResetInput
+	if readBody(w, r, &v, "email") {
+		mailResult(w, 202, a.service.RequestPasswordReset(r.Context(), v.Email))
+	}
+}
+
+func (a *adapter) ResetPassword(w http.ResponseWriter, r *http.Request, _ api.ResetPasswordParams) {
+	var v api.ResetPasswordInput
+	if readBody(w, r, &v, "token", "newPassword") {
+		mailResult(w, 204, a.service.ResetPassword(r.Context(), v.Token, v.NewPassword))
+	}
+}

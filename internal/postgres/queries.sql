@@ -162,3 +162,35 @@ ORDER BY issuer,subject LIMIT $2 OFFSET $3;
 
 -- name: HasIdentity :one
 SELECT EXISTS(SELECT 1 FROM public.oidc_identities WHERE account_id=$1 AND issuer=ANY(sqlc.arg(issuers)::text[]));
+
+-- name: MailAddress :one
+SELECT email,(email_verified_at IS NOT NULL)::boolean AS verified
+FROM public.accounts WHERE id=$1 AND deleted_at IS NULL;
+
+-- name: SaveMail :exec
+INSERT INTO public.account_mail_tokens(account_id,purpose,email_key,token_hash,created_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT (account_id,purpose) DO UPDATE SET
+email_key=excluded.email_key,token_hash=excluded.token_hash,
+created_at=excluded.created_at,expires_at=excluded.expires_at;
+
+-- name: MailCandidate :one
+SELECT a.id,a.email,a.email_key,a.password_hash
+FROM public.account_mail_tokens m JOIN public.accounts a ON a.id=m.account_id
+WHERE m.token_hash=$1 AND m.purpose=$2 AND m.expires_at>$3
+AND m.email_key=a.email_key AND a.deleted_at IS NULL
+AND ((m.purpose='confirmation' AND a.email_verified_at IS NULL)
+ OR (m.purpose='password_reset' AND a.email_verified_at IS NOT NULL AND a.password_hash IS NOT NULL));
+
+-- name: LockMail :one
+SELECT expires_at FROM public.account_mail_tokens
+WHERE account_id=$1 AND purpose=$2 AND email_key=$3 AND token_hash=$4 FOR UPDATE;
+
+-- name: ForgetMail :exec
+DELETE FROM public.account_mail_tokens WHERE token_hash=$1;
+
+-- name: ForgetReset :exec
+DELETE FROM public.account_mail_tokens WHERE account_id=$1 AND purpose='password_reset';
+
+-- name: VerifyAddress :exec
+UPDATE public.accounts SET email_verified_at=$2::timestamptz,updated_at=$2 WHERE id=$1;

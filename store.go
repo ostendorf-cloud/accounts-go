@@ -157,3 +157,33 @@ type OIDCStore interface {
 	LoginIdentity(context.Context, Credential, Identity, Clock, *[32]byte, Session) (bool, error)
 	RemoveWithIdentities(context.Context, Credential, [32]byte, Clock, []byte, func(time.Time) []string) error
 }
+
+// MailPurpose distinguishes mailbox proofs, recovery and informational notices.
+type MailPurpose string
+
+const (
+	Confirmation  MailPurpose = "confirmation"
+	PasswordReset MailPurpose = "password_reset"
+	NewSignIn     MailPurpose = "new_sign_in"
+)
+
+// MailLink binds a digest to one credential snapshot and delivery window.
+type MailLink struct {
+	Purpose              MailPurpose
+	Digest               [32]byte
+	CreatedAt, ExpiresAt time.Time
+}
+
+// MailStore is optional. IssueMail replaces the current link under the account
+// lock after checking eligibility and, for confirmation, the session digest.
+// RedeemMail rechecks the credential, address, proof state and expiry under
+// lock, consumes once and verifies the address or sets the supplied password
+// hash and ends all sessions atomically. Return ErrUnauthorized for stale data.
+// ReplacePassword must also remove outstanding reset links.
+type MailStore interface {
+	MailAddress(context.Context, uuid.UUID) (string, bool, error)
+	IssueMail(context.Context, Credential, MailLink, [32]byte, Clock) error
+	MailCandidate(context.Context, [32]byte, MailPurpose, time.Time) (Credential, error)
+	ForgetMail(context.Context, [32]byte) error
+	RedeemMail(context.Context, Credential, [32]byte, MailPurpose, string, Clock) error
+}

@@ -22,6 +22,15 @@ type Account struct {
 	UpdatedAt       time.Time
 }
 
+type AccountMailToken struct {
+	AccountID uuid.UUID
+	Purpose   string
+	EmailKey  string
+	TokenHash []byte
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
 type OidcAttempt struct {
 	StateHash   []byte
 	BrowserHash []byte

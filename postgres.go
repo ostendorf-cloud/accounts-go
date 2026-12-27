@@ -104,11 +104,18 @@ func (p postgresStore) ReplacePassword(ctx context.Context, c Credential, h [32]
 		if _, err := q.LockSession(ctx, db.LockSessionParams{AccountID: c.ID, TokenHash: h[:], ExpiresAt: now}); err != nil {
 			return lookupError(err)
 		}
-		if err := q.Replace(ctx, db.ReplaceParams{ID: c.ID, PasswordHash: &hash, UpdatedAt: now}); err != nil {
-			return err
-		}
-		return q.RevokeAll(ctx, db.RevokeAllParams{AccountID: c.ID, AtTime: now})
+		return replacePassword(ctx, q, c.ID, hash, now)
 	})
+}
+
+func replacePassword(ctx context.Context, q *db.Queries, id uuid.UUID, hash string, now time.Time) error {
+	if err := q.ForgetReset(ctx, id); err != nil {
+		return err
+	}
+	if err := q.Replace(ctx, db.ReplaceParams{ID: id, PasswordHash: &hash, UpdatedAt: now}); err != nil {
+		return err
+	}
+	return q.RevokeAll(ctx, db.RevokeAllParams{AccountID: id, AtTime: now})
 }
 
 func (p postgresStore) StartChallenge(ctx context.Context, c Credential, h [32]byte, clock Clock, expiry time.Time) (bool, error) {
@@ -312,4 +319,76 @@ func spendCode(ctx context.Context, q *db.Queries, id uuid.UUID, h [32]byte, now
 		return ErrUnauthorized
 	}
 	return q.SpendCode(ctx, db.SpendCodeParams{ID: match, AtTime: now})
+}
+
+func (p postgresStore) MailAddress(ctx context.Context, id uuid.UUID) (string, bool, error) {
+	a, err := db.New(p.pool).MailAddress(ctx, id)
+	return a.Email, a.Verified, lookupError(err)
+}
+
+func eligibleMail(ctx context.Context, q *db.Queries, c Credential, purpose MailPurpose) error {
+	a, err := q.MailAddress(ctx, c.ID)
+	if err != nil {
+		return lookupError(err)
+	}
+	if purpose == Confirmation && !a.Verified || purpose == PasswordReset && a.Verified && c.PasswordHash != nil {
+		return nil
+	}
+	return ErrUnauthorized
+}
+
+func (p postgresStore) IssueMail(ctx context.Context, c Credential, l MailLink, h [32]byte, clock Clock) error {
+	return p.locked(ctx, c, func(q *db.Queries) error {
+		if err := eligibleMail(ctx, q, c, l.Purpose); err != nil {
+			return err
+		}
+		if l.Purpose == Confirmation {
+			authorizer, err := q.LockAuthorizer(ctx, db.LockAuthorizerParams{AccountID: c.ID, TokenHash: h[:]})
+			if err != nil {
+				return lookupError(err)
+			}
+			if !clock.Now().Before(authorizer.ExpiresAt) {
+				return ErrUnauthorized
+			}
+		}
+		if !clock.Now().Before(l.ExpiresAt) {
+			return ErrUnauthorized
+		}
+		return q.SaveMail(ctx, db.SaveMailParams{AccountID: c.ID, Purpose: string(l.Purpose), EmailKey: c.EmailKey, TokenHash: l.Digest[:], CreatedAt: l.CreatedAt, ExpiresAt: l.ExpiresAt})
+	})
+}
+
+func (p postgresStore) MailCandidate(ctx context.Context, h [32]byte, purpose MailPurpose, now time.Time) (Credential, error) {
+	a, err := db.New(p.pool).MailCandidate(ctx, db.MailCandidateParams{TokenHash: h[:], Purpose: string(purpose), ExpiresAt: now})
+	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
+}
+
+func (p postgresStore) ForgetMail(ctx context.Context, h [32]byte) error {
+	return db.New(p.pool).ForgetMail(ctx, h[:])
+}
+
+func (p postgresStore) RedeemMail(ctx context.Context, c Credential, h [32]byte, purpose MailPurpose, hash string, clock Clock) error {
+	return p.locked(ctx, c, func(q *db.Queries) error {
+		if err := eligibleMail(ctx, q, c, purpose); err != nil {
+			return err
+		}
+		expiry, err := q.LockMail(ctx, db.LockMailParams{AccountID: c.ID, Purpose: string(purpose), TokenHash: h[:], EmailKey: c.EmailKey})
+		if err != nil {
+			return lookupError(err)
+		}
+		now := clock.Now().UTC()
+		if !now.Before(expiry) {
+			return ErrUnauthorized
+		}
+		if purpose == PasswordReset {
+			if hash == "" {
+				return ErrUnauthorized
+			}
+			return replacePassword(ctx, q, c.ID, hash, now)
+		}
+		if err := q.ForgetMail(ctx, h[:]); err != nil {
+			return err
+		}
+		return q.VerifyAddress(ctx, db.VerifyAddressParams{ID: c.ID, UpdatedAt: now})
+	})
 }

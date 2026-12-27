@@ -73,7 +73,8 @@ func service(cfg accounts.Config) (*accounts.Service, error) {
 	})
 }
 
-func run(ctx context.Context) error {
+// Supply a delivery adapter to enable mail. Limit this process to four jobs.
+func run(ctx context.Context, delivery accounts.Mail) error {
 	pool, err := pgxpool.New(ctx, "")
 	if err != nil {
 		return err
@@ -89,6 +90,30 @@ func run(ctx context.Context) error {
 	})
 	if err != nil {
 		return err
+	}
+	if delivery != nil {
+		slots := make(chan struct{}, 4)
+		s, err = s.WithMail(accounts.MailConfig{
+			Mail:          delivery,
+			PasswordReset: os.Getenv("ACCOUNTS_PASSWORD_RESET") == "true",
+			Submit: func(work func(context.Context)) bool {
+				select {
+				case slots <- struct{}{}:
+					go func() {
+						defer func() { <-slots }()
+						job, cancel := context.WithTimeout(ctx, 10*time.Second)
+						defer cancel()
+						work(job)
+					}()
+					return true
+				default:
+					return false
+				}
+			},
+		})
+		if err != nil {
+			return err
+		}
 	}
 	s, err = s.WithPasskeys(accounts.PasskeyConfig{
 		RPID: "localhost", DisplayName: "Example", Origins: []string{"https://localhost:8443"}, CookieName: "__Host-passkey",
@@ -119,7 +144,7 @@ func run(ctx context.Context) error {
 }
 
 func main() {
-	if run(context.Background()) != nil {
+	if run(context.Background(), nil) != nil {
 		fmt.Fprintln(os.Stderr, "Account server failed. Check PostgreSQL settings, migrations, certificate, TOTP key, Google settings and port.")
 		os.Exit(1)
 	}

@@ -59,12 +59,22 @@ ASCII-Buchstaben klein, entferne ASCII-Leerzeichen und Bindestriche und
 ersetze o durch 0 sowie i und l durch 1. Neue Codes haben vier Gruppen
 mit je fünf Crockford-Zeichen. Für den Import reichen auch zwei Gruppen.
 
-Stoppe vor dem Rollback den Datenverkehr. Der erste Schritt verschiebt
-die Passkey-Tabellen nach accounts_go_passkey_rollback, der zweite die
-TOTP-Tabellen nach accounts_go_totp_rollback und der dritte die
-Basistabellen. Führe Migrate aus und stelle die Schlüssel wieder her,
-bevor du Anfragen zulässt. Ältere Versionen mit reiner Passwortprüfung
-dürfen keine Konten mit aktivem TOTP bedienen.
+## Migrationen zurücknehmen
+
+Stoppe vor dem Rollback den Datenverkehr. Jeder Schritt verschiebt die
+Tabellen einer Migration in das zugehörige Schema.
+
+| Schritt | Tabellen | Schema |
+| --- | --- | --- |
+| 1 | account_mail_tokens | accounts_go_mail_rollback |
+| 2 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
+| 3 | Passkey-Tabellen | accounts_go_passkey_rollback |
+| 4 | TOTP-Tabellen | accounts_go_totp_rollback |
+| 5 | Basistabellen | accounts_go_rollback |
+
+Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
+zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
+mit aktivem TOTP bedienen.
 
 ## Passkeys
 
@@ -116,3 +126,73 @@ der Einrichtung. Der Zähler muss steigen oder bei null bleiben. Sperre das
 Konto, prüfe den aktuellen Schlüssel und speichere Zähler und Backup-Status
 mit der Sitzung oder Challenge. Prüfe vor dem zweiten Faktor, ob die Bindung
 in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
+
+## E-Mails für Benutzerkonten einrichten
+
+1. Führe Migrate aus und reserviere public.account_mail_tokens und
+   accounts_go_mail_rollback. Verwende auf allen Servern dieselben Einstellungen.
+   Rufe NewWithMail auf. Wenn du NewWithTOTP verwendest, rufe anschließend
+   WithMail auf und arbeite mit dem zurückgegebenen Dienst weiter.
+2. Übergib im [Beispiel](../../examples/basic/main.go) anstelle von nil
+   deine Implementierung von Mail. Standardmäßig kann nur der Betreiber
+   den Zugang wiederherstellen. Wenn du das Zurücksetzen per E-Mail erlaubst,
+   setze ACCOUNTS_PASSWORD_RESET auf true. Angemeldete Personen können ihr
+   Passwort unabhängig davon ändern.
+3. Erstelle in Send die Nachricht für Message.Recipient passend zu
+   Message.Purpose. Verwende für Links eine fest vorgegebene HTTPS-Origin
+   deiner Anwendung und setze das Token hinter das Rautezeichen im URL-Fragment.
+   Lade auf der Zielseite keine Skripte von Dritten und entferne das Token
+   sofort aus dem Browserverlauf. Sende die JSON-Anfrage an den
+   [HTTP-Endpunkt](../../api/openapi.yaml) erst, wenn die Person die Aktion
+   ausdrücklich bestätigt. Protokolliere weder Nachrichten noch Token oder
+   Anfrageinhalte. Behandle Versandfehler innerhalb deines Adapters.
+4. Submit muss sofort zurückkehren. Begrenze die Zahl paralleler Aufträge und
+   setze für jeden angenommenen Auftrag eine eigene Zeitgrenze. Wenn alle
+   Plätze belegt sind, gib false zurück. Prüfe die Zugangsberechtigung anhand
+   der Kontodaten, die beim Ausführen des Auftrags vorliegen.
+5. Begrenze Anfragen serverübergreifend pro Client und normalisierter
+   E-Mail-Adresse. Begrenze das Einlösen von Links pro Client und Zweck
+   sowie die Zahl der gleichzeitig berechneten Passwort-Hashes.
+
+### Adresse bestätigen und Passwort zurücksetzen
+
+Weder die Registrierung noch die Angaben eines Anmeldeanbieters belegen
+den Zugriff auf das Postfach. Rufe nach der Registrierung
+RequestEmailConfirmation mit Sitzung und CSRF-Nachweis auf. Der Link geht
+nur an die gespeicherte Adresse. Rufe ConfirmEmail mit dem Token innerhalb
+von 24 Stunden auf. Das geht auch bei Konten ohne Passwort.
+
+Übergib RequestPasswordReset die E-Mail-Adresse. Jede gültige Anfrage erhält
+HTTP 202, auch wenn du die Funktion deaktiviert hast, ein Limit greift oder
+Submit den Auftrag ablehnt. Einen Link erhalten nur zugelassene Konten mit
+bestätigter Adresse und vorhandenem Passwort. Übergib ResetPassword innerhalb
+von 30 Minuten das Token und das neue Passwort (token und newPassword im
+JSON-Objekt). Sobald das Passwort zurückgesetzt ist, enden alle Sitzungen.
+Zweite Faktoren und verknüpfte Anmeldeverfahren bleiben erhalten. Melde dich
+erneut an.
+
+Beide Endpunkte antworten beim Einlösen mit HTTP 204 ohne Cookies.
+Ein ungültiger Link ergibt HTTP 400. Pro Konto und Zweck gilt nur der
+neueste Link. Eine Passwortänderung macht offene Links zum Zurücksetzen
+ungültig. Wenn der Versand fehlschlägt, löscht der Dienst den zugehörigen
+Hash. Fordere dann einen neuen Link an.
+
+### Benachrichtigung bei der Anmeldung
+
+Nach erfolgreicher Anmeldung an einem bestehenden Konto erhält Send eine
+Nachricht mit dem Zweck NewSignIn, sofern die aktuelle Adresse bestätigt ist.
+Bei der Registrierung, beim Verknüpfen einer Identität und bei einer offenen
+Challenge entfällt die Nachricht. Auch wenn der Versand scheitert, bleibt
+die Sitzung gültig. Beim Herunterfahren können offene Versandaufträge
+verloren gehen.
+
+### Eigene Speicher
+
+Implementiere MailStore und speichere nur die Hashes der Token. Sperre das
+aktive Konto, bevor du die Anmeldedaten und den Bestätigungsstatus erneut
+prüfst. Prüfe bei einer Bestätigungsanfrage auch die auslösende Sitzung.
+Prüfe beim Einlösen die normalisierte Adresse, den Zweck, den Hash und die
+Ablaufzeit erneut. Schon zum Ablaufzeitpunkt ist der Link ungültig.
+Verbrauche das Token und ändere das Konto in derselben Transaktion.
+Wenn du die Adresse außerhalb der Bibliothek änderst, lösche die Bestätigung
+und alle offenen Nachweise.

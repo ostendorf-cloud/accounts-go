@@ -322,6 +322,24 @@ func (q *Queries) Find(ctx context.Context, emailKey string) (FindRow, error) {
 	return i, err
 }
 
+const forgetMail = `-- name: ForgetMail :exec
+DELETE FROM public.account_mail_tokens WHERE token_hash=$1
+`
+
+func (q *Queries) ForgetMail(ctx context.Context, tokenHash []byte) error {
+	_, err := q.db.Exec(ctx, forgetMail, tokenHash)
+	return err
+}
+
+const forgetReset = `-- name: ForgetReset :exec
+DELETE FROM public.account_mail_tokens WHERE account_id=$1 AND purpose='password_reset'
+`
+
+func (q *Queries) ForgetReset(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, forgetReset, accountID)
+	return err
+}
+
 const hasFactor = `-- name: HasFactor :one
 SELECT EXISTS(SELECT 1 FROM public.totp_enrollments WHERE account_id=$1 AND retired_at IS NULL AND confirmed_at IS NOT NULL)
 `
@@ -697,6 +715,30 @@ func (q *Queries) LockLinkSession(ctx context.Context, arg LockLinkSessionParams
 	return expires_at, err
 }
 
+const lockMail = `-- name: LockMail :one
+SELECT expires_at FROM public.account_mail_tokens
+WHERE account_id=$1 AND purpose=$2 AND email_key=$3 AND token_hash=$4 FOR UPDATE
+`
+
+type LockMailParams struct {
+	AccountID uuid.UUID
+	Purpose   string
+	EmailKey  string
+	TokenHash []byte
+}
+
+func (q *Queries) LockMail(ctx context.Context, arg LockMailParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, lockMail,
+		arg.AccountID,
+		arg.Purpose,
+		arg.EmailKey,
+		arg.TokenHash,
+	)
+	var expires_at time.Time
+	err := row.Scan(&expires_at)
+	return expires_at, err
+}
+
 const lockSession = `-- name: LockSession :one
 SELECT id FROM public.sessions WHERE account_id=$1 AND token_hash=$2
 AND revoked_at IS NULL AND expires_at>$3 FOR UPDATE
@@ -713,6 +755,57 @@ func (q *Queries) LockSession(ctx context.Context, arg LockSessionParams) (uuid.
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const mailAddress = `-- name: MailAddress :one
+SELECT email,(email_verified_at IS NOT NULL)::boolean AS verified
+FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
+`
+
+type MailAddressRow struct {
+	Email    string
+	Verified bool
+}
+
+func (q *Queries) MailAddress(ctx context.Context, id uuid.UUID) (MailAddressRow, error) {
+	row := q.db.QueryRow(ctx, mailAddress, id)
+	var i MailAddressRow
+	err := row.Scan(&i.Email, &i.Verified)
+	return i, err
+}
+
+const mailCandidate = `-- name: MailCandidate :one
+SELECT a.id,a.email,a.email_key,a.password_hash
+FROM public.account_mail_tokens m JOIN public.accounts a ON a.id=m.account_id
+WHERE m.token_hash=$1 AND m.purpose=$2 AND m.expires_at>$3
+AND m.email_key=a.email_key AND a.deleted_at IS NULL
+AND ((m.purpose='confirmation' AND a.email_verified_at IS NULL)
+ OR (m.purpose='password_reset' AND a.email_verified_at IS NOT NULL AND a.password_hash IS NOT NULL))
+`
+
+type MailCandidateParams struct {
+	TokenHash []byte
+	Purpose   string
+	ExpiresAt time.Time
+}
+
+type MailCandidateRow struct {
+	ID           uuid.UUID
+	Email        string
+	EmailKey     string
+	PasswordHash *string
+}
+
+func (q *Queries) MailCandidate(ctx context.Context, arg MailCandidateParams) (MailCandidateRow, error) {
+	row := q.db.QueryRow(ctx, mailCandidate, arg.TokenHash, arg.Purpose, arg.ExpiresAt)
+	var i MailCandidateRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailKey,
+		&i.PasswordHash,
+	)
+	return i, err
 }
 
 const passkeyOwner = `-- name: PasskeyOwner :one
@@ -925,6 +1018,35 @@ func (q *Queries) SaveKey(ctx context.Context, arg SaveKeyParams) (int64, error)
 	return result.RowsAffected(), nil
 }
 
+const saveMail = `-- name: SaveMail :exec
+INSERT INTO public.account_mail_tokens(account_id,purpose,email_key,token_hash,created_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT (account_id,purpose) DO UPDATE SET
+email_key=excluded.email_key,token_hash=excluded.token_hash,
+created_at=excluded.created_at,expires_at=excluded.expires_at
+`
+
+type SaveMailParams struct {
+	AccountID uuid.UUID
+	Purpose   string
+	EmailKey  string
+	TokenHash []byte
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+func (q *Queries) SaveMail(ctx context.Context, arg SaveMailParams) error {
+	_, err := q.db.Exec(ctx, saveMail,
+		arg.AccountID,
+		arg.Purpose,
+		arg.EmailKey,
+		arg.TokenHash,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const saveOIDC = `-- name: SaveOIDC :exec
 INSERT INTO public.oidc_attempts(state_hash,browser_hash,nonce_hash,provider_id,issuer,client_id,redirect_uri,config_hash,kind,method,verifier,account_id,session_id,created_at,expires_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
@@ -1088,5 +1210,19 @@ func (q *Queries) UpdateKey(ctx context.Context, arg UpdateKeyParams) error {
 		arg.UpdatedAt,
 		arg.AccountID,
 	)
+	return err
+}
+
+const verifyAddress = `-- name: VerifyAddress :exec
+UPDATE public.accounts SET email_verified_at=$2::timestamptz,updated_at=$2 WHERE id=$1
+`
+
+type VerifyAddressParams struct {
+	ID        uuid.UUID
+	UpdatedAt time.Time
+}
+
+func (q *Queries) VerifyAddress(ctx context.Context, arg VerifyAddressParams) error {
+	_, err := q.db.Exec(ctx, verifyAddress, arg.ID, arg.UpdatedAt)
 	return err
 }

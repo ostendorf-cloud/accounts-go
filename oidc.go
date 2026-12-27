@@ -361,7 +361,7 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string) (
 	if !s.cfg.Admit(ctx, c.Account) {
 		return Grant{}, ErrForbidden
 	}
-	return s.issue(ctx, c, func(ctx context.Context, c Credential, g Session) error {
+	return s.issue(ctx, !create, c, func(ctx context.Context, c Credential, g Session) error {
 		if create {
 			return s.oidc.CreateIdentity(ctx, c, i, g)
 		}

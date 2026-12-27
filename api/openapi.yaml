@@ -20,6 +20,121 @@ tags:
   - name: Accounts
     description: Password accounts and browser sessions.
 paths:
+  /v1/accounts/current/email-confirmation:
+    post:
+      tags: [Accounts]
+      operationId: RequestEmailConfirmation
+      summary: Request address confirmation
+      description: Use only the current session address. Send an empty body.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '202':
+          description: Request accepted.
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+  /v1/email-confirmations/confirm:
+    post:
+      tags: [Accounts]
+      operationId: ConfirmEmail
+      summary: Confirm a mailbox
+      description: Consume a confirmation link without a session. Invalid links return 400.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmEmailInput'
+      responses:
+        '204':
+          description: Link consumed.
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+  /v1/password-resets:
+    post:
+      tags: [Accounts]
+      operationId: RequestPasswordReset
+      summary: Request password recovery
+      description: Every valid address receives the same response even when recovery is off.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestPasswordResetInput'
+      responses:
+        '202':
+          description: Request accepted.
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/password-resets/confirm:
+    post:
+      tags: [Accounts]
+      operationId: ResetPassword
+      summary: Reset an existing password
+      description: Consume a reset link and end all sessions. Invalid links return 400.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordInput'
+      responses:
+        '204':
+          description: Link consumed.
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /v1/accounts:
     post:
       tags: [Accounts]
@@ -853,6 +968,38 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    ConfirmEmailInput:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 43
+          maxLength: 43
+          example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    RequestPasswordResetInput:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          $ref: '#/components/schemas/Email'
+    ResetPasswordInput:
+      type: object
+      additionalProperties: false
+      required: [token, newPassword]
+      properties:
+        token:
+          type: string
+          minLength: 43
+          maxLength: 43
+          example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        newPassword:
+          type: string
+          minLength: 10
+          maxLength: 200
+          example: synthetic example
     ProviderChoice:
       type: object
       additionalProperties: false
