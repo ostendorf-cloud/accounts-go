@@ -323,3 +323,99 @@ func TestAtomicFactors(t *testing.T) {
 		})
 	}
 }
+
+func TestOIDCRaces(t *testing.T) {
+	ctx := t.Context()
+	pool := database(t)
+	store := NewPostgres(pool).(OIDCStore)
+	base, err := New(config(store))
+	must(t, err)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	race := func(a, b func() error) {
+		t.Helper()
+		results := make(chan error, 2)
+		go func() { results <- a() }()
+		go func() { results <- b() }()
+		first, second := <-results, <-results
+		if first != nil {
+			first, second = second, first
+		}
+		must(t, first)
+		expectError(t, second, ErrUnauthorized)
+	}
+	start, err := s.StartOIDC(ctx, "demo")
+	must(t, err)
+	f.prepare(t, start.URL)
+	finish := func() error {
+		_, err := s.CompleteOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved")
+		return err
+	}
+	race(finish, finish)
+	identity := Identity{f.config.Issuer, "another"}
+	create := func(email string) func() error {
+		return func() error {
+			_, err := s.issue(ctx, Credential{Account: Account{uuid.New(), email}, EmailKey: email}, func(ctx context.Context, c Credential, g Session) error {
+				return store.CreateIdentity(ctx, c, identity, g)
+			})
+			return err
+		}
+	}
+	race(create("one@example.org"), create("two@example.org"))
+	var accounts, sessions int
+	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM accounts),(SELECT count(*) FROM sessions)").Scan(&accounts, &sessions))
+	if accounts != 2 || sessions != 2 {
+		t.Fatal("partial signup")
+	}
+	left, err := store.Owner(ctx, identity)
+	must(t, err)
+	right, err := store.Owner(ctx, Identity{f.config.Issuer, "person"})
+	must(t, err)
+	link := func(c Credential, subject string) func() error {
+		t.Helper()
+		var sid uuid.UUID
+		must(t, pool.QueryRow(ctx, "SELECT id FROM sessions WHERE account_id=$1", c.ID).Scan(&sid))
+		return func() error { return store.LinkIdentity(ctx, c, sid, Identity{f.config.Issuer, subject}, s.cfg.Clock) }
+	}
+	race(link(left, "shared"), link(right, "shared"))
+	for _, tc := range []struct {
+		subject, sql string
+		c            Credential
+	}{
+		{"revoked", "UPDATE sessions SET revoked_at=now() WHERE account_id=$1", left},
+		{"deleted", "UPDATE accounts SET deleted_at=now() WHERE id=$1", right},
+	} {
+		attempt := link(tc.c, tc.subject)
+		tx, err := pool.Begin(ctx)
+		must(t, err)
+		_, err = tx.Exec(ctx, tc.sql, tc.c.ID)
+		must(t, err)
+		result := make(chan error, 1)
+		go func() { result <- attempt() }()
+		must(t, tx.Commit(ctx))
+		expectError(t, <-result, ErrUnauthorized)
+	}
+}
+
+func TestOIDCLastPasskey(t *testing.T) {
+	ctx := t.Context()
+	base, _, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	g, err := f.login(t, s)
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+	remove := func(s *Service) error { return s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id)) }
+	expectError(t, remove(base), ErrConflict)
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- remove(s) }()
+	}
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	must(t, a)
+	expectError(t, b, ErrUnauthorized)
+	_, err = f.login(t, s)
+	must(t, err)
+}

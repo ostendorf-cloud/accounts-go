@@ -370,3 +370,44 @@ func TestPasskeyConfig(t *testing.T) {
 	_, err = plain.WithPasskeys(PasskeyConfig{"localhost", "Example", "__Host-passkey", []string{"https://localhost:8443"}})
 	must(t, err)
 }
+
+func TestOIDCConfig(t *testing.T) {
+	ctx := t.Context()
+	s, err := New(config(NewPostgres(database(t))))
+	must(t, err)
+	enabled, f := testProvider(t, s, "https://accounts.google.com")
+	for name, change := range map[string]func(*OIDCProvider){
+		"issuer":   func(p *OIDCProvider) { p.Issuer = "http://example.org" },
+		"tenant":   func(p *OIDCProvider) { p.Issuer = microsoftBase + "common/v2.0" },
+		"callback": func(p *OIDCProvider) { p.RedirectURI += "?return=other" },
+		"provider": func(p *OIDCProvider) { p.ID = "../demo" },
+		"secret":   func(p *OIDCProvider) { p.ClientSecret = "" },
+		"method":   func(p *OIDCProvider) { p.AuthMethod = "none" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := f.config
+			change(&c)
+			_, err := s.WithOIDC(ctx, "__Host-oidc", c)
+			expectError(t, err, ErrInvalid)
+		})
+	}
+	c := rpConfig()
+	c.CookieName = "__Host-oidc"
+	_, err = enabled.WithPasskeys(c)
+	expectError(t, err, ErrInvalid)
+	start, err := enabled.StartOIDC(ctx, "demo")
+	must(t, err)
+	f.prepare(t, start.URL)
+	complete := func(id, browser string) error {
+		_, err := enabled.CompleteOIDC(ctx, id, browser, f.params.Get("state"), "approved")
+		return err
+	}
+	other, err := enabled.StartOIDC(ctx, "demo")
+	must(t, err)
+	expectError(t, complete("demo", other.Browser), ErrUnauthorized)
+	expectError(t, complete("other", start.Browser), ErrUnauthorized)
+	enabled.oidc.providers["demo"].ClientID = "changed"
+	expectError(t, complete("demo", start.Browser), ErrUnauthorized)
+	enabled.oidc.providers["demo"].ClientID = f.config.ClientID
+	expectError(t, complete("demo", start.Browser), ErrUnauthorized)
+}

@@ -147,7 +147,7 @@ INSERT INTO public.oidc_identities(issuer,subject,account_id,created_at)
 VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING;
 
 -- name: IdentityOwner :one
-SELECT a.id,a.email,a.email_key,a.password_hash FROM public.accounts a
+SELECT a.id,a.email,a.email_key,a.password_hash,i.created_at FROM public.accounts a
 JOIN public.oidc_identities i ON i.account_id=a.id WHERE i.issuer=$1 AND i.subject=$2 AND a.deleted_at IS NULL;
 
 -- name: LinkTarget :one

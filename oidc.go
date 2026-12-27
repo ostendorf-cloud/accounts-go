@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package accounts
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/go-jose/go-jose/v4"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
+	"github.com/ostendorf-cloud/accounts-go/internal/session"
+	"golang.org/x/oauth2"
+)
+
+const (
+	appleIssuer   = "https://appleid.apple.com"
+	microsoftBase = "https://login.microsoftonline.com/"
+)
+
+// OIDCProvider names a trusted discovery issuer and fixed callback. Use
+// client_secret_basic or client_secret_post. For Apple supply the public
+// key for the ES256 client secret. Never log the secret.
+type OIDCProvider struct {
+	ID, Issuer, ClientID, RedirectURI, AuthMethod string
+	ClientSecret                                  string `json:"-"`
+	AppleKey                                      *ecdsa.PublicKey
+}
+
+func (OIDCProvider) GoString() string { return "[OIDC provider]" }
+func (OIDCProvider) String() string   { return "[OIDC provider]" }
+
+type oidcService struct {
+	OIDCStore
+	providers map[string]*provider
+	cookie    string
+	client    *http.Client
+}
+
+type provider struct {
+	OIDCProvider
+	oauth    oauth2.Config
+	verifier *oidc.IDTokenVerifier
+	tenant   string
+	binding  [32]byte
+}
+
+func secureURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "?#\\") && (u.Path == "" || strings.TrimSuffix(u.Path, "/") == path.Clean(u.Path) || u.Path == "/") && u.RawPath == "" && u.String() == raw
+}
+
+func (p OIDCProvider) usable(now time.Time) bool {
+	if p.Issuer != appleIssuer {
+		return p.AppleKey == nil
+	}
+	if p.AppleKey == nil || p.AuthMethod != "client_secret_post" {
+		return false
+	}
+	c := new(jwt.RegisteredClaims)
+	_, err := jwt.ParseWithClaims(p.ClientSecret, c, func(*jwt.Token) (any, error) { return p.AppleKey, nil },
+		jwt.WithValidMethods([]string{"ES256"}), jwt.WithAudience(appleIssuer), jwt.WithSubject(p.ClientID), jwt.WithIssuedAt(), jwt.WithExpirationRequired(), jwt.WithTimeFunc(func() time.Time { return now }))
+	return err == nil && c.Issuer != "" && c.IssuedAt != nil && c.ExpiresAt.Sub(c.IssuedAt.Time) <= 180*24*time.Hour
+}
+
+// WithOIDC discovers the trusted providers and returns a configured copy.
+// Configure each issuer once. Use a distinct __Host- cookie for all attempts.
+func (s *Service) WithOIDC(ctx context.Context, cookie string, providers ...OIDCProvider) (*Service, error) {
+	store, ok := s.cfg.Store.(OIDCStore)
+	if !ok || len(providers) == 0 || !hostCookie(cookie) || s.passkeys != nil && s.passkeys.cookie == cookie {
+		return nil, ErrInvalid
+	}
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if supplied, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok && supplied != nil {
+		client.Transport = supplied.Transport
+	}
+	registry := &oidcService{store, make(map[string]*provider), cookie, client}
+	seen := make(map[string]bool)
+	for _, c := range providers {
+		if registry.providers[c.ID] != nil || seen[c.Issuer] {
+			return nil, ErrInvalid
+		}
+		p, err := discover(oidc.ClientContext(ctx, client), c, s.cfg.Clock)
+		if err != nil {
+			return nil, err
+		}
+		registry.providers[c.ID] = p
+		seen[c.Issuer] = true
+	}
+	copyService := *s
+	copyService.oidc = registry
+	return &copyService, nil
+}
+
+func discover(ctx context.Context, c OIDCProvider, clock Clock) (*provider, error) {
+	if !regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,63}$").MatchString(c.ID) || !secureURL(c.Issuer) || !secureURL(c.RedirectURI) || !strings.HasSuffix(c.RedirectURI, "/v1/oidc/"+c.ID+"/callback") || strings.TrimSpace(c.ClientID) == "" || strings.TrimSpace(c.ClientSecret) == "" || !c.usable(clock.Now()) {
+		return nil, ErrInvalid
+	}
+	style := oauth2.AuthStyleInHeader
+	if c.AuthMethod == "client_secret_post" {
+		style = oauth2.AuthStyleInParams
+	} else if c.AuthMethod != "client_secret_basic" {
+		return nil, ErrInvalid
+	}
+	p := &provider{OIDCProvider: c}
+	u, _ := url.Parse(c.Issuer)
+	switch strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) {
+	case "appleid.apple.com":
+		if c.Issuer != appleIssuer {
+			return nil, ErrInvalid
+		}
+	case "login.microsoftonline.com":
+		tenant := strings.TrimSuffix(strings.TrimPrefix(c.Issuer, microsoftBase), "/v2.0")
+		id, err := uuid.Parse(tenant)
+		if err != nil || id == uuid.Nil || c.Issuer != microsoftBase+id.String()+"/v2.0" {
+			return nil, ErrInvalid
+		}
+		p.tenant = tenant
+	}
+	d, err := oidc.NewProvider(ctx, c.Issuer)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	var meta struct {
+		Keys       string   `json:"jwks_uri"`
+		Methods    []string `json:"code_challenge_methods_supported"`
+		Auth       []string `json:"token_endpoint_auth_methods_supported"`
+		Algorithms []string `json:"id_token_signing_alg_values_supported"`
+	}
+	ep := d.Endpoint()
+	if d.Claims(&meta) != nil || !secureURL(meta.Keys) || !secureURL(ep.AuthURL) || !secureURL(ep.TokenURL) {
+		return nil, ErrInvalid
+	}
+	if c.Issuer != appleIssuer && meta.Methods != nil && !slices.Contains(meta.Methods, "S256") ||
+		meta.Auth != nil && !slices.Contains(meta.Auth, c.AuthMethod) ||
+		meta.Algorithms != nil && !slices.Contains(meta.Algorithms, oidc.RS256) {
+		return nil, ErrInvalid
+	}
+	ep.AuthStyle = style
+	p.oauth = oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, RedirectURL: c.RedirectURI, Endpoint: ep, Scopes: []string{"openid", "email"}}
+	p.binding = sha256.Sum256([]byte(strings.Join([]string{ep.AuthURL, ep.TokenURL, meta.Keys, c.AuthMethod}, "\x00")))
+	cfg := &oidc.Config{ClientID: c.ClientID, Now: clock.Now, SupportedSigningAlgs: []string{oidc.RS256}}
+	p.verifier = d.VerifierContext(ctx, cfg)
+	if p.tenant != "" {
+		p.verifier = oidc.NewVerifier(c.Issuer, tenantKeys{meta.Keys, c.Issuer}, cfg)
+	}
+	return p, nil
+}
+
+// Only keys scoped to this tenant or the Microsoft tenant template qualify.
+type tenantKeys struct{ endpoint, issuer string }
+
+func (k tenantKeys) VerifySignature(ctx context.Context, raw string) ([]byte, error) {
+	signed, err := jose.ParseSignedCompact(raw, []jose.SignatureAlgorithm{jose.RS256})
+	if err != nil || len(signed.Signatures) != 1 || signed.Signatures[0].Header.KeyID == "" {
+		return nil, ErrUnauthorized
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.endpoint, nil)
+	if err != nil {
+		return nil, ErrUnauthorized
+	}
+	client := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, ErrUnauthorized
+	}
+	defer func() { _ = res.Body.Close() }()
+	var doc struct{ Keys []json.RawMessage }
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&doc) != nil {
+		return nil, ErrUnauthorized
+	}
+	keys := new(oidc.StaticKeySet)
+	for _, data := range doc.Keys {
+		var scope struct{ Issuer string }
+		var key jose.JSONWebKey
+		if json.Unmarshal(data, &scope) == nil && (scope.Issuer == k.issuer || scope.Issuer == microsoftBase+"{tenantid}/v2.0") && json.Unmarshal(data, &key) == nil && key.KeyID == signed.Signatures[0].Header.KeyID && key.IsPublic() && (key.Use == "" || key.Use == "sig") && (key.Algorithm == "" || key.Algorithm == "RS256") {
+			keys.PublicKeys = append(keys.PublicKeys, key.Key)
+		}
+	}
+	return keys.VerifySignature(ctx, raw)
+}
+
+// OIDCStart carries the redirect and the private browser cookie value.
+type OIDCStart struct {
+	URL     string
+	Browser string `json:"-"`
+}
+
+func (OIDCStart) GoString() string { return "[OIDC start]" }
+func (OIDCStart) String() string   { return "[OIDC start]" }
+
+// StartOIDC starts a login without choosing an account.
+func (s *Service) StartOIDC(ctx context.Context, id string) (OIDCStart, error) {
+	return s.startOIDC(ctx, id, "", nil)
+}
+
+// StartOIDCLink binds the attempt to the current session.
+func (s *Service) StartOIDCLink(ctx context.Context, id, token, csrf string) (OIDCStart, error) {
+	return s.startOIDC(ctx, id, token, &csrf)
+}
+
+func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string) (OIDCStart, error) {
+	if s.oidc == nil || s.oidc.providers[id] == nil {
+		return OIDCStart{}, ErrInvalid
+	}
+	if !s.cfg.Allow(ctx, "oidc") {
+		return OIDCStart{}, ErrLimited
+	}
+	p := s.oidc.providers[id]
+	now := s.cfg.Clock.Now().UTC()
+	if !p.usable(now) {
+		return OIDCStart{}, ErrUnauthorized
+	}
+	a := OIDCAttempt{Kind: "login", Provider: id, Issuer: p.Issuer, ClientID: p.ClientID, RedirectURI: p.RedirectURI, Config: p.binding, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)}
+	var c Credential
+	var h [32]byte
+	if csrf != nil {
+		var err error
+		c, h, err = s.authorize(ctx, token, csrf)
+		if err != nil {
+			return OIDCStart{}, err
+		}
+		a.Kind = "link"
+		a.AccountID = c.ID
+	}
+	state, nonce, browser := session.New(), session.New(), session.New()
+	a.State, _ = session.Digest(state)
+	a.Nonce, _ = session.Digest(nonce)
+	a.Browser, _ = session.Digest(browser)
+	opts := []oauth2.AuthCodeOption{oidc.Nonce(nonce)}
+	if p.Issuer == appleIssuer {
+		a.Method = "apple"
+		opts = append(opts, oauth2.SetAuthURLParam("response_mode", "form_post"))
+	} else {
+		verifier := oauth2.GenerateVerifier()
+		a.Method = "S256"
+		a.Verifier = &verifier
+		opts = append(opts, oauth2.S256ChallengeOption(verifier))
+	}
+	if err := s.oidc.SaveAttempt(ctx, a, c, h, s.cfg.Clock); err != nil {
+		return OIDCStart{}, err
+	}
+	return OIDCStart{p.oauth.AuthCodeURL(state, opts...), browser}, nil
+}
+
+// CompleteOIDC consumes a callback, including refusals (empty code).
+// A successful link returns an empty grant. Login can return ChallengeRequired.
+func (s *Service) CompleteOIDC(ctx context.Context, id, browser, state, code string) (Grant, error) {
+	b, ok := session.Digest(browser)
+	h, validState := session.Digest(state)
+	if !ok || !validState || s.oidc == nil || s.oidc.providers[id] == nil {
+		return Grant{}, ErrUnauthorized
+	}
+	if !s.cfg.Allow(ctx, "oidc") {
+		return Grant{}, ErrLimited
+	}
+	a, err := s.oidc.TakeAttempt(ctx, id, h, b, s.cfg.Clock.Now())
+	if err != nil {
+		return Grant{}, err
+	}
+	p := s.oidc.providers[id]
+	if code == "" || len(code) > 4096 || a.Provider != id || a.Config != p.binding || a.Issuer != p.Issuer || a.ClientID != p.ClientID || a.RedirectURI != p.RedirectURI || !p.usable(s.cfg.Clock.Now()) {
+		return Grant{}, ErrUnauthorized
+	}
+	i, email, err := p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock)
+	if err != nil {
+		return Grant{}, ErrUnauthorized
+	}
+	if a.Kind == "link" {
+		c, err := s.oidc.LinkTarget(ctx, a.AccountID)
+		if err != nil {
+			return Grant{}, err
+		}
+		if !s.cfg.Admit(ctx, c.Account) {
+			return Grant{}, ErrForbidden
+		}
+		return Grant{}, s.oidc.LinkIdentity(ctx, c, a.SessionID, i, s.cfg.Clock)
+	}
+	if a.Kind != "login" {
+		return Grant{}, ErrUnauthorized
+	}
+	return s.identityLogin(ctx, i, email)
+}
+
+func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock) (Identity, string, error) {
+	var opts []oauth2.AuthCodeOption
+	if p.Issuer != appleIssuer {
+		if a.Method != "S256" || a.Verifier == nil || *a.Verifier == "" {
+			return Identity{}, "", ErrUnauthorized
+		}
+		opts = append(opts, oauth2.VerifierOption(*a.Verifier))
+	} else if a.Method != "apple" || a.Verifier != nil {
+		return Identity{}, "", ErrUnauthorized
+	}
+	// A code is single-use. Never retry an exchange.
+	t, err := p.oauth.Exchange(ctx, code, opts...)
+	if err != nil {
+		return Identity{}, "", ErrUnauthorized
+	}
+	raw, _ := t.Extra("id_token").(string)
+	token, err := p.verifier.Verify(ctx, raw)
+	if err != nil || token.Issuer != p.Issuer || !clock.Now().Before(token.Expiry) || strings.TrimSpace(token.Subject) == "" || strings.ContainsRune(token.Subject, 0) || sha256.Sum256([]byte(token.Nonce)) != a.Nonce {
+		return Identity{}, "", ErrUnauthorized
+	}
+	var claims struct {
+		Party  json.RawMessage `json:"azp"`
+		Tenant string          `json:"tid"`
+		Email  json.RawMessage `json:"email"`
+	}
+	if token.Claims(&claims) != nil || p.tenant != "" && claims.Tenant != p.tenant {
+		return Identity{}, "", ErrUnauthorized
+	}
+	var party string
+	if (claims.Party != nil || len(token.Audience) > 1) && (json.Unmarshal(claims.Party, &party) != nil || party != p.ClientID) {
+		return Identity{}, "", ErrUnauthorized
+	}
+	var email string
+	if json.Unmarshal(claims.Email, &email) != nil {
+		email = ""
+	}
+	return Identity{p.Issuer, token.Subject}, strings.TrimSpace(email), nil
+}
+
+func (s *Service) identityLogin(ctx context.Context, i Identity, email string) (Grant, error) {
+	c, err := s.oidc.Owner(ctx, i)
+	create := errors.Is(err, ErrUnauthorized)
+	if create {
+		if !validAddress(email) {
+			return Grant{}, ErrUnauthorized
+		}
+		id, err := uuid.NewV7()
+		if err != nil {
+			return Grant{}, err
+		}
+		c = Credential{Account: Account{id, email}, EmailKey: strings.ToLower(email)}
+	} else if err != nil {
+		return Grant{}, err
+	}
+	if !s.cfg.Admit(ctx, c.Account) {
+		return Grant{}, ErrForbidden
+	}
+	return s.issue(ctx, c, func(ctx context.Context, c Credential, g Session) error {
+		if create {
+			return s.oidc.CreateIdentity(ctx, c, i, g)
+		}
+		challenge := session.New()
+		var h *[32]byte
+		if s.factors != nil {
+			digest, _ := session.Digest(challenge)
+			h = &digest
+		}
+		pending, err := s.oidc.LoginIdentity(ctx, c, i, s.cfg.Clock, h, g)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return &ChallengeRequired{challenge, g.CreatedAt.Add(5 * time.Minute)}
+		}
+		return nil
+	})
+}

@@ -126,3 +126,32 @@ type PasskeyAttempt struct {
 	ChallengeHash         *[32]byte
 	Verify                func(webauthn.Credential) error
 }
+
+// Identity is the exact OIDC ownership key.
+type Identity struct{ Issuer, Subject string }
+
+// OIDCAttempt binds one browser to a provider and, for links, a live session.
+// SaveAttempt sets SessionID under lock for links. Only Apple omits Verifier.
+type OIDCAttempt struct {
+	State, Browser, Nonce, Config                         [32]byte
+	Provider, Issuer, ClientID, RedirectURI, Kind, Method string
+	Verifier                                              *string `json:"-"`
+	AccountID, SessionID                                  uuid.UUID
+	CreatedAt, ExpiresAt                                  time.Time
+}
+
+// OIDCStore commits consumption before exchange. Return ErrUnauthorized for
+// unknown owners. Recheck account and ownership under lock on login and
+// challenge completion. Link only under the original active session lock.
+// CreateIdentity must insert all three records or none.
+type OIDCStore interface {
+	Store
+	SaveAttempt(context.Context, OIDCAttempt, Credential, [32]byte, Clock) error
+	TakeAttempt(context.Context, string, [32]byte, [32]byte, time.Time) (OIDCAttempt, error)
+	Owner(context.Context, Identity) (Credential, error)
+	LinkTarget(context.Context, uuid.UUID) (Credential, error)
+	LinkIdentity(context.Context, Credential, uuid.UUID, Identity, Clock) error
+	CreateIdentity(context.Context, Credential, Identity, Session) error
+	LoginIdentity(context.Context, Credential, Identity, Clock, *[32]byte, Session) (bool, error)
+	RemoveWithIdentities(context.Context, Credential, [32]byte, Clock, []byte, []string) error
+}

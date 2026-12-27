@@ -387,7 +387,7 @@ func (q *Queries) IdentityBindings(ctx context.Context, arg IdentityBindingsPara
 }
 
 const identityOwner = `-- name: IdentityOwner :one
-SELECT a.id,a.email,a.email_key,a.password_hash FROM public.accounts a
+SELECT a.id,a.email,a.email_key,a.password_hash,i.created_at FROM public.accounts a
 JOIN public.oidc_identities i ON i.account_id=a.id WHERE i.issuer=$1 AND i.subject=$2 AND a.deleted_at IS NULL
 `
 
@@ -401,6 +401,7 @@ type IdentityOwnerRow struct {
 	Email        string
 	EmailKey     string
 	PasswordHash *string
+	CreatedAt    time.Time
 }
 
 func (q *Queries) IdentityOwner(ctx context.Context, arg IdentityOwnerParams) (IdentityOwnerRow, error) {
@@ -411,6 +412,7 @@ func (q *Queries) IdentityOwner(ctx context.Context, arg IdentityOwnerParams) (I
 		&i.Email,
 		&i.EmailKey,
 		&i.PasswordHash,
+		&i.CreatedAt,
 	)
 	return i, err
 }
