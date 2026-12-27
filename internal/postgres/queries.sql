@@ -130,3 +130,35 @@ DELETE FROM public.passkey_credentials WHERE credential_id=$1 AND account_id=$2;
 -- name: LockKey :one
 SELECT credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at
 FROM public.passkey_credentials WHERE account_id=$1 AND credential_id=$2 FOR UPDATE;
+
+-- name: SaveOIDC :exec
+INSERT INTO public.oidc_attempts(state_hash,browser_hash,nonce_hash,provider_id,issuer,client_id,redirect_uri,config_hash,kind,method,verifier,account_id,session_id,created_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15);
+
+-- name: PruneOIDC :exec
+DELETE FROM public.oidc_attempts WHERE expires_at<=$1;
+
+-- name: ConsumeOIDC :one
+DELETE FROM public.oidc_attempts WHERE state_hash=$1 AND browser_hash=$2 AND provider_id=$3 AND expires_at>$4
+RETURNING nonce_hash,issuer,client_id,redirect_uri,config_hash,kind,method,verifier,account_id,session_id;
+
+-- name: AttachIdentity :execrows
+INSERT INTO public.oidc_identities(issuer,subject,account_id,created_at)
+VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING;
+
+-- name: IdentityOwner :one
+SELECT a.id,a.email,a.email_key,a.password_hash FROM public.accounts a
+JOIN public.oidc_identities i ON i.account_id=a.id WHERE i.issuer=$1 AND i.subject=$2 AND a.deleted_at IS NULL;
+
+-- name: LinkTarget :one
+SELECT id,email,email_key,password_hash FROM public.accounts WHERE id=$1 AND deleted_at IS NULL;
+
+-- name: LockLinkSession :one
+SELECT expires_at FROM public.sessions WHERE account_id=$1 AND id=$2 AND revoked_at IS NULL FOR UPDATE;
+
+-- name: IdentityBindings :many
+SELECT issuer,subject,created_at FROM public.oidc_identities WHERE account_id=$1
+ORDER BY issuer,subject LIMIT $2 OFFSET $3;
+
+-- name: HasIdentity :one
+SELECT EXISTS(SELECT 1 FROM public.oidc_identities WHERE account_id=$1 AND issuer=ANY(sqlc.arg(issuers)::text[]));
