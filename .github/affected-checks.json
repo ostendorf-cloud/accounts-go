@@ -41,6 +41,7 @@
     "ruff.toml"
   ],
   "scripts-test": [
+    ".github/workflows/codeql.yaml",
     "**/*.py"
   ],
   "spelling": [
