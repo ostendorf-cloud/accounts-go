@@ -49,6 +49,16 @@ type oidcService struct {
 	client    *http.Client
 }
 
+func (s *oidcService) usableIssuers(now time.Time) []string {
+	var issuers []string
+	for _, p := range s.providers {
+		if p.usable(now) {
+			issuers = append(issuers, p.Issuer)
+		}
+	}
+	return issuers
+}
+
 type provider struct {
 	OIDCProvider
 	oauth    oauth2.Config

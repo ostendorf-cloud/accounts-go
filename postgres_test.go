@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -418,4 +419,52 @@ func TestOIDCLastPasskey(t *testing.T) {
 	expectError(t, b, ErrUnauthorized)
 	_, err = f.login(t, s)
 	must(t, err)
+}
+
+type removalClock struct {
+	before  time.Time
+	expired atomic.Bool
+}
+
+func (c *removalClock) Now() time.Time {
+	if c.expired.Load() {
+		return c.before.Add(time.Second)
+	}
+	return c.before
+}
+
+func TestAppleExpiryDuringPasskeyRemoval(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	base, pool, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, appleIssuer)
+	clock := &removalClock{before: s.cfg.Clock.Now().Add(180*24*time.Hour - time.Second)}
+	s.cfg.Clock = clock
+	f.clock = clock
+	g, err := f.login(t, s)
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SELECT id FROM accounts WHERE id=$1 FOR UPDATE", g.Account.ID)
+	must(t, err)
+	result := make(chan error, 1)
+	go func() { result <- s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id)) }()
+	for waiting := false; !waiting; {
+		must(t, pool.QueryRow(ctx, `SELECT EXISTS (
+ SELECT FROM pg_stat_activity WHERE datname=current_database()
+ AND $1 = ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting))
+	}
+	clock.expired.Store(true)
+	must(t, tx.Commit(ctx))
+	expectError(t, <-result, ErrConflict)
+	keys, _, err := s.ListPasskeys(ctx, g.Token, 1, "")
+	must(t, err)
+	if len(keys) != 1 || keys[0].ID != encodeID(key.id) {
+		t.Fatal("lost the last passkey")
+	}
 }

@@ -144,6 +144,8 @@ type OIDCAttempt struct {
 // unknown owners. Recheck account and ownership under lock on login and
 // challenge completion. Link only under the original active session lock.
 // CreateIdentity must insert all three records or none.
+// RemoveWithIdentities must evaluate the issuer callback with the time
+// read after locking the account and session. A nil callback counts no identities.
 type OIDCStore interface {
 	Store
 	SaveAttempt(context.Context, OIDCAttempt, Credential, [32]byte, Clock) error
@@ -153,5 +155,5 @@ type OIDCStore interface {
 	LinkIdentity(context.Context, Credential, uuid.UUID, Identity, Clock) error
 	CreateIdentity(context.Context, Credential, Identity, Session) error
 	LoginIdentity(context.Context, Credential, Identity, Clock, *[32]byte, Session) (bool, error)
-	RemoveWithIdentities(context.Context, Credential, [32]byte, Clock, []byte, []string) error
+	RemoveWithIdentities(context.Context, Credential, [32]byte, Clock, []byte, func(time.Time) []string) error
 }

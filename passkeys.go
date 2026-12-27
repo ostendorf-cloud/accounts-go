@@ -270,13 +270,7 @@ func (s *Service) RemovePasskey(ctx context.Context, token, csrf, id string) err
 		return err
 	}
 	if s.oidc != nil {
-		var issuers []string
-		for _, p := range s.oidc.providers {
-			if p.usable(s.cfg.Clock.Now()) {
-				issuers = append(issuers, p.Issuer)
-			}
-		}
-		return s.oidc.RemoveWithIdentities(ctx, c, h, s.cfg.Clock, raw, issuers)
+		return s.oidc.RemoveWithIdentities(ctx, c, h, s.cfg.Clock, raw, s.oidc.usableIssuers)
 	}
 	return s.passkeys.RemovePasskey(ctx, c, h, s.cfg.Clock, raw)
 }

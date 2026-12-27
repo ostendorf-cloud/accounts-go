@@ -111,8 +111,8 @@ func (p postgresStore) RemovePasskey(ctx context.Context, c Credential, h [32]by
 	return p.RemoveWithIdentities(ctx, c, h, clock, id, nil)
 }
 
-func (p postgresStore) RemoveWithIdentities(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, issuers []string) error {
-	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, _ time.Time) error {
+func (p postgresStore) RemoveWithIdentities(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, usableIssuers func(time.Time) []string) error {
+	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
 		n, err := q.DeleteKey(ctx, db.DeleteKeyParams{AccountID: c.ID, CredentialID: id})
 		if err != nil {
 			return err
@@ -120,8 +120,8 @@ func (p postgresStore) RemoveWithIdentities(ctx context.Context, c Credential, h
 		if n == 0 {
 			return ErrUnauthorized
 		}
-		if len(issuers) > 0 {
-			usable, err := q.HasIdentity(ctx, db.HasIdentityParams{AccountID: c.ID, Issuers: issuers})
+		if usableIssuers != nil {
+			usable, err := q.HasIdentity(ctx, db.HasIdentityParams{AccountID: c.ID, Issuers: usableIssuers(now)})
 			if err != nil || usable {
 				return err
 			}
