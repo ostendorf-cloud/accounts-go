@@ -85,14 +85,19 @@ dürfen keine Konten mit aktivem TOTP bedienen.
    Das Gerät muss den Passkey auffindbar speichern und dich verifizieren.
    Die Anfrage verlangt keine Attestierung. Sende das Ergebnis von toJSON()
    an FinishRegistration.
-4. Prüfe ID und Erstellungszeit mit ListPasskeys. Melde dich ab und rufe
-   BeginPasskeyLogin auf. Wandle publicKey mit parseRequestOptionsFromJSON
+4. Prüfe ID und Erstellungszeit mit ListPasskeys. Über HTTP erhältst du
+   standardmäßig bis zu 64 Passkeys pro Seite. Mit `limit` kannst du die
+   Seitengröße auf 1 bis 64 festlegen. Lass `cursor` bei der ersten Anfrage
+   weg. Solange `next_cursor` nicht leer ist, übergib den Wert als `cursor`
+   für die nächste Seite.
+5. Melde dich ab und rufe BeginPasskeyLogin auf.
+   Wandle publicKey mit parseRequestOptionsFromJSON
    um und rufe navigator.credentials.get ohne Benutzernamen auf. Sende das
    Ergebnis von toJSON() an FinishPasskeyLogin. Nur 200 startet eine Sitzung.
    Bei aktivem TOTP genügt der Passkey, wenn das Gerät dich bei der Einrichtung
    und jetzt verifiziert hat. Bei 202 schließt du die Anmeldung wie oben mit
    CompleteLogin ab.
-5. Entferne einen Passkey mit RemovePasskey, ID und CSRF-Nachweis. Ohne
+6. Entferne einen Passkey mit RemovePasskey, ID und CSRF-Nachweis. Ohne
    Passwort oder weiteren Passkey bleibt er erhalten und du erhältst 409.
    TOTP und Wiederherstellungscodes zählen nicht. Nach dem Entfernen kannst
    du offene Anmeldungen mit diesem Passkey nicht mehr abschließen.
