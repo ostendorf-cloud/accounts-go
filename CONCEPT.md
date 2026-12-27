@@ -24,7 +24,10 @@ registration and at this sign-in. Confirmation
 ends other sessions. Turning off the authenticator requires the current
 password and a second factor. Logout ends one session. Changing
 the password ends all sessions. PostgreSQL stores credentials and session
-digests. The app runs migrations explicitly.
+digests. People can confirm their mailbox by email. Apps can enable
+password recovery for confirmed addresses. A reset ends all sessions
+and keeps second factors. Completed sign-ins to existing accounts can
+trigger notices to confirmed addresses. The app runs migrations explicitly.
 
 ## What it does not do
 
@@ -32,7 +35,7 @@ The app controls invitations, tenant membership and authorization because a
 valid account alone grants no business permissions. It owns presentation,
 language, retention and deployment. Signup proves no mailbox ownership.
 The app supplies encryption keys and displays recovery codes.
-Mail, API keys and account deletion
+The app renders and delivers email. API keys and account deletion
 are [planned](docs/design.md).
 
 ## Basics

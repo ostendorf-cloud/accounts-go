@@ -76,3 +76,24 @@ func ExampleService_WithOIDC() {
 	}
 	_ = configure
 }
+
+// A test adapter lets the app exercise delivery without an SMTP server.
+type exampleInbox chan Message
+
+func (inbox exampleInbox) Send(ctx context.Context, m Message) error {
+	select {
+	case inbox <- m:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func ExampleNewWithMail() {
+	configure := func(cfg Config, submit func(func(context.Context)) bool) (*Service, <-chan Message, error) {
+		inbox := make(exampleInbox, 4)
+		s, err := NewWithMail(cfg, MailConfig{Mail: inbox, PasswordReset: true, Submit: submit})
+		return s, inbox, err
+	}
+	_ = configure
+}

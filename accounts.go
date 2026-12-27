@@ -23,7 +23,9 @@ type Clock interface{ Now() time.Time }
 // and the stored identity thereafter. Allow charges a password attempt against
 // the normalized email key before expensive work. Passkey login charges
 // "passkey" at begin and finish. OIDC charges "oidc" at start and callback.
-// Include client identity in the limit.
+// Mail requests charge the address key. Redemption charges "confirmation"
+// or "password_reset". Include client identity in the limit. With mail,
+// Admit must also work in a background context without a browser session.
 type Config struct {
 	Store    Store
 	Clock    Clock
