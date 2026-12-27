@@ -111,6 +111,7 @@ func TestHTTP(t *testing.T) {
 	request("POST", signup, body, 403, "forbidden")
 	from = origin
 	allow = false
+	request("POST", login, `{"email":"user\u0000@example.org","password":"example password"}`, 400, "invalid")
 	request("POST", signup, body, 429, "limited")
 	allow = true
 	admit = false

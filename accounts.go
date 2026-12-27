@@ -70,7 +70,7 @@ func valid(value string, min int) bool {
 }
 
 func (s *Service) attempt(ctx context.Context, email, value string, min int) (string, error) {
-	if len(email) > 254 || !valid(value, min) {
+	if len(email) > 254 || strings.IndexByte(email, '\x00') >= 0 || !valid(value, min) {
 		return "", ErrInvalid
 	}
 	key := strings.ToLower(strings.TrimSpace(email))
