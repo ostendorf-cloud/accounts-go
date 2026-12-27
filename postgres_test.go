@@ -133,6 +133,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	store := NewPostgres(pool)
 	now := time.Unix(1800000000, 0)
 	c := Credential{Account: Account{uuid.New(), "Test@example.org"}, EmailKey: "test@example.org"}
@@ -183,10 +184,17 @@ func TestStorage(t *testing.T) {
 	if !indexed {
 		t.Fatal("missing account index")
 	}
+	_, err = pool.Exec(ctx, "INSERT INTO account_deletions VALUES (gen_random_uuid(),now(),NULL),(gen_random_uuid(),now(),now())")
+	must(t, err)
+	must(t, pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_indexes WHERE tablename='account_deletions' AND indexdef LIKE '%(requested_at, account_id) WHERE (completed_at IS NULL)%')").Scan(&indexed))
+	if !indexed {
+		t.Fatal("missing pending deletion index")
+	}
 	snapshot := func() string {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(d) ORDER BY account_id) FROM account_deletions d),
  (SELECT jsonb_agg(to_jsonb(k)) FROM api_keys k),
  (SELECT jsonb_agg(to_jsonb(m)) FROM account_mail_tokens m),
  (SELECT jsonb_agg(to_jsonb(i)) FROM oidc_identities i),
@@ -199,12 +207,20 @@ func TestStorage(t *testing.T) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','api_keys')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','api_keys')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	before := snapshot()
+	must(t, Rollback(ctx, pool))
+	var deletionHidden bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_deletions') IS NULL AND to_regclass('accounts_go_account_deletions_rollback.account_deletions') IS NOT NULL AND to_regclass('public.api_keys') IS NOT NULL").Scan(&deletionHidden))
+	must(t, Migrate(ctx, pool))
+	if !deletionHidden || before != snapshot() {
+		t.Fatal("deletion rollback changed storage")
+	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	var keysHidden bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.account_mail_tokens') IS NOT NULL AND to_regclass('accounts_go_api_keys_rollback.api_keys') IS NOT NULL").Scan(&keysHidden))
@@ -215,6 +231,7 @@ func TestStorage(t *testing.T) {
 	}
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var moved bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.account_mail_tokens') IS NULL AND to_regclass('public.oidc_identities') IS NOT NULL").Scan(&moved))
 	must(t, Migrate(ctx, pool))
@@ -223,6 +240,7 @@ func TestStorage(t *testing.T) {
 		t.Fatal("mail rollback")
 	}
 
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -240,6 +258,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("passkey rollback")
@@ -248,6 +267,7 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -267,6 +287,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("tables still visible")
@@ -277,7 +298,7 @@ func TestStorage(t *testing.T) {
 		t.Fatal("round trip changed schema or data")
 	}
 	for _, stmt := range []string{
-		"UPDATE api_keys SET name=' '", "UPDATE api_keys SET scope=''", "UPDATE api_keys SET token_hash='x'", "UPDATE api_keys SET account_id=gen_random_uuid()", "UPDATE api_keys SET expires_at=created_at", "INSERT INTO api_keys (id,account_id,name,scope,token_hash,created_at,updated_at) SELECT gen_random_uuid(),account_id,name,scope,token_hash,created_at,updated_at FROM api_keys",
+		"UPDATE account_deletions SET completed_at=requested_at-interval '1 second'", "UPDATE api_keys SET name=' '", "UPDATE api_keys SET scope=''", "UPDATE api_keys SET token_hash='x'", "UPDATE api_keys SET account_id=gen_random_uuid()", "UPDATE api_keys SET expires_at=created_at", "INSERT INTO api_keys (id,account_id,name,scope,token_hash,created_at,updated_at) SELECT gen_random_uuid(),account_id,name,scope,token_hash,created_at,updated_at FROM api_keys",
 		"UPDATE account_mail_tokens SET purpose='notice'", "UPDATE account_mail_tokens SET email_key=' '", "UPDATE account_mail_tokens SET token_hash='x'", "UPDATE account_mail_tokens SET expires_at=created_at", "UPDATE account_mail_tokens SET account_id=gen_random_uuid()", "INSERT INTO account_mail_tokens SELECT account_id,'password_reset',email_key,token_hash,created_at,expires_at FROM account_mail_tokens",
 		"UPDATE oidc_identities SET issuer=''", "UPDATE oidc_identities SET subject=''", "INSERT INTO oidc_identities SELECT * FROM oidc_identities", "UPDATE oidc_identities SET account_id=gen_random_uuid()",
 		"UPDATE oidc_attempts SET state_hash='x'", "UPDATE oidc_attempts SET browser_hash='x'", "UPDATE oidc_attempts SET nonce_hash='x'", "UPDATE oidc_attempts SET kind='login'", "UPDATE oidc_attempts SET account_id=NULL", "UPDATE oidc_attempts SET session_id=gen_random_uuid()", "UPDATE oidc_attempts SET verifier=NULL", "UPDATE oidc_attempts SET method='apple', verifier=NULL", "UPDATE oidc_attempts SET expires_at=created_at+interval '301 seconds'",
