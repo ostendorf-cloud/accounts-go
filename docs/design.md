@@ -85,12 +85,18 @@ Preserve used_at and SHA-256 digests of normalized recovery codes. Lowercase
 ASCII, strip ASCII spaces and hyphens, map o to 0 and i or l to 1. New codes
 have four groups of five Crockford characters. Two groups also work on import.
 
-Stop traffic before rollback. The first rollback moves account_mail_tokens to accounts_go_mail_rollback.
-The second moves identity and attempt tables into
-accounts_go_oidc_rollback. The third moves passkey tables
-into accounts_go_passkey_rollback. The fourth moves factor tables into
-accounts_go_totp_rollback. The fifth moves the foundation tables. Run Migrate
-and restore keys before resuming. Older password-only binaries must never
+Stop traffic before rollback. Each rollback moves one group of tables.
+
+| Step | Tables | Schema |
+| --- | --- | --- |
+| 1 | api_keys | accounts_go_api_keys_rollback |
+| 2 | account_mail_tokens | accounts_go_mail_rollback |
+| 3 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
+| 4 | Passkey tables | accounts_go_passkey_rollback |
+| 5 | TOTP tables | accounts_go_totp_rollback |
+| 6 | Foundation tables | accounts_go_rollback |
+
+Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
 
 ## Passkeys
@@ -263,7 +269,9 @@ change an address outside the library.
 
 For an operator reset, lock the account before changing the password or
 revoking sessions. Call RevokeAccountAPIKeys with the same pgx transaction
-and roll back on error. Email recovery always includes key revocation,
+and roll back on error. Issuing a key updates the account row. If PostgreSQL
+reports a serialization failure (SQLSTATE 40001), retry the entire transaction
+with a fresh snapshot. Email recovery always includes key revocation,
 even without WithAPIKeys. A signed-in password change preserves keys.
 
 Custom stores implement APIKeyStore. Serialize management on the active
