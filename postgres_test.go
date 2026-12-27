@@ -128,6 +128,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	store := NewPostgres(pool)
 	now := time.Unix(1800000000, 0)
 	c := Credential{Account: Account{uuid.New(), "Test@example.org"}, EmailKey: "test@example.org"}
@@ -169,10 +170,13 @@ func TestStorage(t *testing.T) {
 	must(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO oidc_attempts VALUES ($1,$1,$1,'demo','issuer','client','redirect',$1,'link','S256','proof',$2,$3,$4,$5)`, make([]byte, 32), c.ID, s.ID, now, now.Add(5*time.Minute))
 	must(t, err)
+	_, err = pool.Exec(ctx, "INSERT INTO account_mail_tokens VALUES ($1,'confirmation',$2,$3,$4,$5)", c.ID, c.EmailKey, make([]byte, 32), now, s.ExpiresAt)
+	must(t, err)
 	snapshot := func() string {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(m)) FROM account_mail_tokens m),
  (SELECT jsonb_agg(to_jsonb(i)) FROM oidc_identities i),
  (SELECT jsonb_agg(to_jsonb(o)) FROM oidc_attempts o),
  (SELECT jsonb_agg(to_jsonb(k) ORDER BY credential_id) FROM passkey_credentials k),
@@ -183,12 +187,22 @@ func TestStorage(t *testing.T) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	before := snapshot()
+	must(t, Rollback(ctx, pool))
+	var moved bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_mail_tokens') IS NULL AND to_regclass('public.oidc_identities') IS NOT NULL").Scan(&moved))
+	must(t, Migrate(ctx, pool))
+	must(t, Migrate(ctx, pool))
+	if !moved || before != snapshot() {
+		t.Fatal("mail rollback")
+	}
+
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	var hidden bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.oidc_identities') IS NULL AND to_regclass('public.oidc_attempts') IS NULL AND to_regclass('public.passkey_credentials') IS NOT NULL").Scan(&hidden))
@@ -202,6 +216,7 @@ func TestStorage(t *testing.T) {
 	}
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("passkey rollback")
@@ -210,6 +225,7 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -225,6 +241,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("tables still visible")
@@ -235,6 +252,7 @@ func TestStorage(t *testing.T) {
 		t.Fatal("round trip changed schema or data")
 	}
 	for _, stmt := range []string{
+		"UPDATE account_mail_tokens SET purpose='notice'", "UPDATE account_mail_tokens SET email_key=' '", "UPDATE account_mail_tokens SET token_hash='x'", "UPDATE account_mail_tokens SET expires_at=created_at", "UPDATE account_mail_tokens SET account_id=gen_random_uuid()", "INSERT INTO account_mail_tokens SELECT account_id,'password_reset',email_key,token_hash,created_at,expires_at FROM account_mail_tokens",
 		"UPDATE oidc_identities SET issuer=''", "UPDATE oidc_identities SET subject=''", "INSERT INTO oidc_identities SELECT * FROM oidc_identities", "UPDATE oidc_identities SET account_id=gen_random_uuid()",
 		"UPDATE oidc_attempts SET state_hash='x'", "UPDATE oidc_attempts SET browser_hash='x'", "UPDATE oidc_attempts SET nonce_hash='x'", "UPDATE oidc_attempts SET kind='login'", "UPDATE oidc_attempts SET account_id=NULL", "UPDATE oidc_attempts SET session_id=gen_random_uuid()", "UPDATE oidc_attempts SET verifier=NULL", "UPDATE oidc_attempts SET method='apple', verifier=NULL", "UPDATE oidc_attempts SET expires_at=created_at+interval '301 seconds'",
 		"UPDATE passkey_credentials SET credential_id=''", "UPDATE passkey_credentials SET public_key=''", "UPDATE passkey_credentials SET account_id=gen_random_uuid()", "UPDATE passkey_credentials SET sign_count=-1", "UPDATE passkey_credentials SET sign_count=4294967296", "UPDATE passkey_credentials SET aaguid='x'", "INSERT INTO passkey_credentials SELECT * FROM passkey_credentials",
