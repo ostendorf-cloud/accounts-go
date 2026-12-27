@@ -11,6 +11,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ostendorf-cloud/accounts-go/internal/api"
 )
 
 func TestHTTP(t *testing.T) {
@@ -180,4 +183,123 @@ func TestHandlerCookieNames(t *testing.T) {
 			t.Errorf("Handler with %q returned %v, want ErrInvalid", names, err)
 		}
 	}
+}
+
+func TestFactorHTTP(t *testing.T) {
+	cfg := config(NewPostgres(database(t)))
+	s, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	const origin = "https://example.org"
+	handler, err := s.Handler(origin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	const begin = "/v1/accounts/current/totp-enrollments"
+	const confirm = begin + "/confirm"
+	const disable = "/v1/accounts/current/totp/disable"
+	const login = "/v1/sessions"
+	const complete = login + "/complete"
+	const credentials = `{"email":"reader@example.org","password":"synthetic example"}`
+	var cookies []*http.Cookie
+	from, csrf := origin, ""
+	post := func(path, body string, status int, problem string, dst any) {
+		t.Helper()
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", from)
+		r.Header.Set("X-CSRF-Token", csrf)
+		for _, c := range cookies {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		resp := w.Result()
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		if w.Code != status || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s got %d want %d", path, w.Code, status)
+		}
+		if status < 300 && (path == "/v1/accounts" || path == complete || path == login && status == 200) {
+			cookies = resp.Cookies()
+			if len(cookies) != 2 {
+				t.Fatal("missing cookies")
+			}
+			for _, c := range cookies {
+				if c.Name == "__Host-proof" {
+					csrf = c.Value
+				}
+			}
+		} else if len(resp.Cookies()) != 0 {
+			t.Fatal("unexpected cookie")
+		}
+		if problem != "" {
+			var p api.Problem
+			must(t, json.Unmarshal(w.Body.Bytes(), &p))
+			if string(p.Code) != problem || p.Status != status || resp.Header.Get("Content-Type") != "application/problem+json" {
+				t.Fatal("wrong problem")
+			}
+		} else if dst != nil {
+			d := json.NewDecoder(w.Body)
+			d.DisallowUnknownFields()
+			must(t, d.Decode(dst))
+		} else if status == 204 && w.Body.Len() != 0 {
+			t.Fatal("unexpected body")
+		}
+	}
+	routes := map[string]string{begin: "", confirm: `{"totp_code":"123456"}`, disable: `{"current_password":"example","totp_code":"123456"}`}
+	for path, body := range routes {
+		post(path, body, 401, "unauthorized", nil)
+		from = "https://foreign.example.org"
+		post(path, body, 403, "forbidden", nil)
+		from = origin
+		post(path, strings.Repeat("x", 4097), 413, "large", nil)
+	}
+	post("/v1/accounts", credentials, 201, "", nil)
+	saved := csrf
+	csrf = ""
+	for path, body := range routes {
+		post(path, body, 403, "forbidden", nil)
+	}
+	csrf = saved
+	var setup api.Provisioning
+	post(begin, "", 201, "", &setup)
+	if !setup.ExpiresAt.Equal(cfg.Clock.Now().Add(10 * time.Minute)) {
+		t.Fatal("setup expiry")
+	}
+	code := authenticator(t, setup.ProvisioningUri, cfg.Clock.Now())
+	var codes api.RecoveryCodes
+	post(confirm, `{"totp_code":"`+code+`"}`, 200, "", &codes)
+	if len(codes.RecoveryCodes) != 10 {
+		t.Fatal("recovery count")
+	}
+	post(begin, "", 409, "conflict", nil)
+	cookies = nil
+	csrf = ""
+	var ch api.Challenge
+	post(login, credentials, 202, "", &ch)
+	if len(ch.Challenge) != 43 || !ch.ExpiresAt.Equal(cfg.Clock.Now().Add(5*time.Minute)) {
+		t.Fatal("challenge")
+	}
+	prefix := `{"challenge":"` + ch.Challenge + `",`
+	for _, bad := range []string{"{", prefix + `"totp_code":null}`, prefix + `"totp_code":"123456","recovery_code":"12345-abcde"}`, prefix + `"totp_code":"123456","totp_code":"123456"}`} {
+		post(complete, bad, 400, "invalid", nil)
+	}
+	post(complete, strings.Repeat("x", 4097), 413, "large", nil)
+	body := prefix + `"recovery_code":"` + codes.RecoveryCodes[0] + `"}`
+	from = "https://foreign.example.org"
+	post(complete, body, 403, "forbidden", nil)
+	from = origin
+	var account api.Account
+	post(complete, body, 200, "", &account)
+	if account.Email != factorEmail || csrf == saved {
+		t.Fatal("completion")
+	}
+	post(complete, body, 401, "unauthorized", nil)
+	post(login, credentials, 202, "", &ch)
+	replay := `{"challenge":"` + ch.Challenge + `","recovery_code":"` + codes.RecoveryCodes[0] + `"}`
+	for range 4 {
+		post(complete, replay, 401, "unauthorized", nil)
+	}
+	post(complete, replay, 429, "limited", nil)
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(15 * time.Minute)
+	post(complete, replay, 401, "unauthorized", nil)
+	post(disable, `{"current_password":"synthetic example","recovery_code":"`+codes.RecoveryCodes[1]+`"}`, 204, "", nil)
+	post(login, credentials, 200, "", &account)
 }
