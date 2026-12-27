@@ -39,6 +39,66 @@ user. Serve untrusted content on a separate hostname. Cookies span
 ports, so reserve every HTTPS port on the cookie hostname for trusted
 services. Use distinct `__Host-` names for the session and CSRF cookies.
 
+## Authorize a credential change
+
+A full sign-in at 12:00 lets you create an API key through 12:10 by
+default. Set `cfg.FreshAuthMaxAge = 3 * time.Minute` for three minutes.
+This time.Duration defaults to ten minutes at zero. New rejects negative
+values. Signup counts. If sign-in requires another factor, time starts
+when you complete it. A change to the authenticator cancels freshness
+even for the session you keep.
+
+1. Pass `CredentialProof{}` as the last argument to start a registration,
+   link or authenticator setup, remove a passkey, unlink an identity,
+   set a password, disable TOTP, replace recovery codes or create a key.
+   Keep the session and CSRF proof. Browser writes also need the exact
+   Origin, both cookies and X-CSRF-Token.
+2. On ErrFreshAuthenticationRequired or HTTP 403 with
+   `fresh_authentication_required`, retry with the current password
+   in CredentialProof.Password or JSON `current_password`. Keep the new
+   password separate. Even during the interval, any proof you send must
+   be valid. A retry authorizes one operation and leaves the interval unchanged.
+3. For an account without a password, use an existing passkey or linked
+   provider. Choose the operation from the [contract](../api/openapi.yaml),
+   for example `create_api_key`. Call BeginCredentialPasskey and
+   FinishCredentialPasskey or StartCredentialOIDC and CompleteOIDC.
+   Use the same browser steps as for deletion under
+   `/v1/accounts/current/credential-changes`. The provider must sign
+   auth_time within the flow. CompleteOIDC returns a *CredentialChallenge
+   error. HTTP returns 202. Send the challenge in CredentialProof.Challenge
+   or JSON `challenge` in the same session before five minutes elapse
+   from the start. Deletion always needs its own proof.
+4. If enrolled, add a fresh code in CredentialProof.Factor or JSON
+   `totp_code` or `recovery_code`. You can omit it when the existing
+   passkey verified the user at enrollment and assertion.
+5. Finish registration or linking within five minutes of starting it.
+   Confirm a new authenticator within ten minutes with its own code.
+   These deadlines apply even if the sign-in interval ends. The old
+   authenticator and codes work until confirmation. RegenerateRecoveryCodes
+   replaces all codes at once. Save them when shown.
+6. Use ChangePassword for a first password too. It ends all sessions.
+   Pass the configured provider ID and exact subject to UnlinkOIDC.
+   Keep a usable password, passkey or configured identity.
+
+### Upgrade before serving
+
+This pre-1.0 change breaks Go and store signatures. Stop traffic, reserve
+public.credential_authorizations and accounts_go_credential_authorizations_rollback
+and run Migrate. Upgrade all replicas and clients together. Old writers
+lack these checks. Existing sessions can still read data but require proof
+for changes. Restart pending registrations, links and setups. Keep traffic
+stopped throughout rollback and restore.
+
+In a custom store, record full sign-in with session insertion. Lock the
+active account and original session before reading the clock. Recheck
+ownership, expiry, revocation, credential and factor policy. Spend proofs
+in the transaction that writes the change or authorizes a single ceremony.
+Bind it to the operation, credential and session. Recheck and consume it
+at completion. Invalidate pending proofs when credentials disappear and
+all sign-in markers when factor policy changes. Commit failed attempts
+even on refusal. Store only digests of challenges. Keep proofs out of
+URLs and logs.
+
 ## Authenticator setup
 
 1. Run Migrate before starting the new binary. Upgrade every replica and
@@ -59,8 +119,7 @@ services. Use distinct `__Host-` names for the session and CSRF cookies.
    CompleteLogin with the challenge and exactly one fresh code. Only 200
    sets cookies. Follow the [HTTP contract](../api/openapi.yaml). Never log
    bodies, challenges, codes or provisioning URIs.
-5. Call DisableTOTP with the session, CSRF proof, current password and either
-   code type. This retires the set and all outstanding challenges.
+5. Call DisableTOTP with the session, CSRF proof and CredentialProof. This retires the set and all outstanding challenges.
 
 Five failed proofs lock both methods for 15 minutes across sessions and
 replicas. Success or lock expiry resets the count. Replacing pending setup
@@ -89,12 +148,14 @@ Stop traffic before rollback. Each rollback moves one group of tables.
 
 | Step | Tables | Schema |
 | --- | --- | --- |
-| 1 | api_keys | accounts_go_api_keys_rollback |
-| 2 | account_mail_tokens | accounts_go_mail_rollback |
-| 3 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
-| 4 | Passkey tables | accounts_go_passkey_rollback |
-| 5 | TOTP tables | accounts_go_totp_rollback |
-| 6 | Foundation tables | accounts_go_rollback |
+| 1 | credential_authorizations | accounts_go_credential_authorizations_rollback |
+| 2 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
+| 3 | api_keys | accounts_go_api_keys_rollback |
+| 4 | account_mail_tokens | accounts_go_mail_rollback |
+| 5 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
+| 6 | Passkey tables | accounts_go_passkey_rollback |
+| 7 | TOTP tables | accounts_go_totp_rollback |
+| 8 | Foundation tables | accounts_go_rollback |
 
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
@@ -112,7 +173,7 @@ serve enrolled accounts.
    name such as `__Host-passkey`. Mount a handler for each trusted origin.
    Limit the `passkey` attempts by client at login begin and finish.
 3. Sign in. Send the session cookie and CSRF proof on both registration
-   requests. Call BeginRegistration with an empty body. Convert the
+   requests. Call BeginRegistration with proof if required. Convert the
    returned publicKey with PublicKeyCredential.parseCreationOptionsFromJSON.
    Pass the result as publicKey to navigator.credentials.create. The browser
    must create a resident credential and verify the user. The request asks
