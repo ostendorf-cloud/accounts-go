@@ -20,7 +20,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, down bool) error {
 		return err
 	}
 	db := stdlib.OpenDBFromPool(pool)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	p, err := goose.NewProvider(goose.DialectPostgres, db, files, goose.WithTableName("accounts_go_version"), goose.WithAllowOutofOrder(true), goose.WithDisableGlobalRegistry(true))
 	if err != nil {
 		return err
