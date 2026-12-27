@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Give a Go app a password and browser session flow that it can mount alongside
+Give a Go app a password, authenticator and browser session flow that it can mount alongside
 its own routes. The app keeps its database and decides who may enter.
 
 ## Users
@@ -13,7 +13,10 @@ sign in, inspect their current account, sign out and change passwords.
 ## What it does
 
 A password signup creates an account and a session together. Login checks the
-stored password and issues a fresh session. Logout ends one session. Changing
+stored password. People who confirm an authenticator also need a fresh
+authenticator code or an unused recovery code to start a session. Confirmation
+ends other sessions. Turning off the authenticator requires the current
+password and a second factor. Logout ends one session. Changing
 the password ends all sessions. PostgreSQL stores credentials and session
 digests. The app runs migrations explicitly.
 
@@ -22,7 +25,8 @@ digests. The app runs migrations explicitly.
 The app controls invitations, tenant membership and authorization because a
 valid account alone grants no business permissions. It owns presentation,
 language, retention and deployment. Signup proves no mailbox ownership.
-Second factors, passkeys, providers, mail, API keys and account deletion
+The app supplies encryption keys and displays recovery codes.
+Passkeys, providers, mail, API keys and account deletion
 are [planned](docs/design.md).
 
 ## Basics

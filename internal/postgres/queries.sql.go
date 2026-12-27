@@ -10,7 +10,24 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const acceptFactor = `-- name: AcceptFactor :exec
+UPDATE public.totp_enrollments SET last_used_step=$2,failed_attempts=0,locked_until=NULL,
+confirmed_at=coalesce(confirmed_at,$3::timestamptz),updated_at=$3 WHERE id=$1
+`
+
+type AcceptFactorParams struct {
+	ID           uuid.UUID
+	LastUsedStep int64
+	UpdatedAt    time.Time
+}
+
+func (q *Queries) AcceptFactor(ctx context.Context, arg AcceptFactorParams) error {
+	_, err := q.db.Exec(ctx, acceptFactor, arg.ID, arg.LastUsedStep, arg.UpdatedAt)
+	return err
+}
 
 const active = `-- name: Active :one
 SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash FROM public.sessions s
@@ -42,6 +59,77 @@ func (q *Queries) Active(ctx context.Context, arg ActiveParams) (ActiveRow, erro
 		&i.CsrfHash,
 	)
 	return i, err
+}
+
+const beginFactor = `-- name: BeginFactor :exec
+INSERT INTO public.totp_enrollments(id,account_id,session_id,key_version,secret_ciphertext,pending_expires_at,failed_attempts,locked_until,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
+`
+
+type BeginFactorParams struct {
+	ID               uuid.UUID
+	AccountID        uuid.UUID
+	SessionID        pgtype.UUID
+	KeyVersion       string
+	SecretCiphertext []byte
+	PendingExpiresAt time.Time
+	FailedAttempts   int32
+	LockedUntil      pgtype.Timestamptz
+	CreatedAt        time.Time
+}
+
+func (q *Queries) BeginFactor(ctx context.Context, arg BeginFactorParams) error {
+	_, err := q.db.Exec(ctx, beginFactor,
+		arg.ID,
+		arg.AccountID,
+		arg.SessionID,
+		arg.KeyVersion,
+		arg.SecretCiphertext,
+		arg.PendingExpiresAt,
+		arg.FailedAttempts,
+		arg.LockedUntil,
+		arg.CreatedAt,
+	)
+	return err
+}
+
+const challengeAccount = `-- name: ChallengeAccount :one
+SELECT a.id,a.email,a.email_key,a.password_hash FROM public.totp_challenges c
+JOIN public.totp_enrollments e ON c.enrollment_id=e.id JOIN public.accounts a ON a.id=e.account_id
+WHERE c.challenge_hash=$1 AND c.consumed_at IS NULL AND e.retired_at IS NULL AND a.deleted_at IS NULL
+`
+
+type ChallengeAccountRow struct {
+	ID           uuid.UUID
+	Email        string
+	EmailKey     string
+	PasswordHash *string
+}
+
+func (q *Queries) ChallengeAccount(ctx context.Context, challengeHash []byte) (ChallengeAccountRow, error) {
+	row := q.db.QueryRow(ctx, challengeAccount, challengeHash)
+	var i ChallengeAccountRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailKey,
+		&i.PasswordHash,
+	)
+	return i, err
+}
+
+const consumeChallenge = `-- name: ConsumeChallenge :exec
+UPDATE public.totp_challenges SET consumed_at=$2::timestamptz,updated_at=$2 WHERE id=$1
+`
+
+type ConsumeChallengeParams struct {
+	ID     uuid.UUID
+	AtTime time.Time
+}
+
+func (q *Queries) ConsumeChallenge(ctx context.Context, arg ConsumeChallengeParams) error {
+	_, err := q.db.Exec(ctx, consumeChallenge, arg.ID, arg.AtTime)
+	return err
 }
 
 const createAccount = `-- name: CreateAccount :execrows
@@ -99,6 +187,27 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 	return err
 }
 
+const failFactor = `-- name: FailFactor :exec
+UPDATE public.totp_enrollments SET failed_attempts=$2,locked_until=$3,updated_at=$4 WHERE id=$1
+`
+
+type FailFactorParams struct {
+	ID             uuid.UUID
+	FailedAttempts int32
+	LockedUntil    pgtype.Timestamptz
+	UpdatedAt      time.Time
+}
+
+func (q *Queries) FailFactor(ctx context.Context, arg FailFactorParams) error {
+	_, err := q.db.Exec(ctx, failFactor,
+		arg.ID,
+		arg.FailedAttempts,
+		arg.LockedUntil,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
 const find = `-- name: Find :one
 SELECT id,email,email_key,password_hash FROM public.accounts
 WHERE email_key=$1 AND deleted_at IS NULL
@@ -123,6 +232,17 @@ func (q *Queries) Find(ctx context.Context, emailKey string) (FindRow, error) {
 	return i, err
 }
 
+const hasFactor = `-- name: HasFactor :one
+SELECT EXISTS(SELECT 1 FROM public.totp_enrollments WHERE account_id=$1 AND retired_at IS NULL AND confirmed_at IS NOT NULL)
+`
+
+func (q *Queries) HasFactor(ctx context.Context, accountID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasFactor, accountID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const lockAccount = `-- name: LockAccount :one
 SELECT id FROM public.accounts WHERE id=$1 AND password_hash=$2 AND deleted_at IS NULL FOR UPDATE
 `
@@ -137,6 +257,84 @@ func (q *Queries) LockAccount(ctx context.Context, arg LockAccountParams) (uuid.
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockAuthorizer = `-- name: LockAuthorizer :one
+SELECT id,expires_at FROM public.sessions WHERE account_id=$1 AND token_hash=$2 AND revoked_at IS NULL FOR UPDATE
+`
+
+type LockAuthorizerParams struct {
+	AccountID uuid.UUID
+	TokenHash []byte
+}
+
+type LockAuthorizerRow struct {
+	ID        uuid.UUID
+	ExpiresAt time.Time
+}
+
+func (q *Queries) LockAuthorizer(ctx context.Context, arg LockAuthorizerParams) (LockAuthorizerRow, error) {
+	row := q.db.QueryRow(ctx, lockAuthorizer, arg.AccountID, arg.TokenHash)
+	var i LockAuthorizerRow
+	err := row.Scan(&i.ID, &i.ExpiresAt)
+	return i, err
+}
+
+const lockChallenge = `-- name: LockChallenge :one
+SELECT id,password_digest,expires_at FROM public.totp_challenges
+WHERE enrollment_id=$1 AND challenge_hash=$2 AND consumed_at IS NULL FOR UPDATE
+`
+
+type LockChallengeParams struct {
+	EnrollmentID  uuid.UUID
+	ChallengeHash []byte
+}
+
+type LockChallengeRow struct {
+	ID             uuid.UUID
+	PasswordDigest []byte
+	ExpiresAt      time.Time
+}
+
+func (q *Queries) LockChallenge(ctx context.Context, arg LockChallengeParams) (LockChallengeRow, error) {
+	row := q.db.QueryRow(ctx, lockChallenge, arg.EnrollmentID, arg.ChallengeHash)
+	var i LockChallengeRow
+	err := row.Scan(&i.ID, &i.PasswordDigest, &i.ExpiresAt)
+	return i, err
+}
+
+const lockFactor = `-- name: LockFactor :one
+SELECT id,session_id,key_version,secret_ciphertext,pending_expires_at,confirmed_at,last_used_step,failed_attempts,locked_until
+FROM public.totp_enrollments WHERE account_id=$1 AND retired_at IS NULL FOR UPDATE
+`
+
+type LockFactorRow struct {
+	ID               uuid.UUID
+	SessionID        pgtype.UUID
+	KeyVersion       string
+	SecretCiphertext []byte
+	PendingExpiresAt time.Time
+	ConfirmedAt      pgtype.Timestamptz
+	LastUsedStep     int64
+	FailedAttempts   int32
+	LockedUntil      pgtype.Timestamptz
+}
+
+func (q *Queries) LockFactor(ctx context.Context, accountID uuid.UUID) (LockFactorRow, error) {
+	row := q.db.QueryRow(ctx, lockFactor, accountID)
+	var i LockFactorRow
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.KeyVersion,
+		&i.SecretCiphertext,
+		&i.PendingExpiresAt,
+		&i.ConfirmedAt,
+		&i.LastUsedStep,
+		&i.FailedAttempts,
+		&i.LockedUntil,
+	)
+	return i, err
 }
 
 const lockSession = `-- name: LockSession :one
@@ -172,6 +370,20 @@ func (q *Queries) Replace(ctx context.Context, arg ReplaceParams) error {
 	return err
 }
 
+const retireFactor = `-- name: RetireFactor :exec
+UPDATE public.totp_enrollments SET retired_at=$2::timestamptz,updated_at=$2 WHERE id=$1
+`
+
+type RetireFactorParams struct {
+	ID     uuid.UUID
+	AtTime time.Time
+}
+
+func (q *Queries) RetireFactor(ctx context.Context, arg RetireFactorParams) error {
+	_, err := q.db.Exec(ctx, retireFactor, arg.ID, arg.AtTime)
+	return err
+}
+
 const revoke = `-- name: Revoke :exec
 UPDATE public.sessions SET revoked_at=$2::timestamptz,updated_at=$2
 WHERE token_hash=$1 AND revoked_at IS NULL
@@ -200,4 +412,111 @@ type RevokeAllParams struct {
 func (q *Queries) RevokeAll(ctx context.Context, arg RevokeAllParams) error {
 	_, err := q.db.Exec(ctx, revokeAll, arg.AccountID, arg.AtTime)
 	return err
+}
+
+const revokeOthers = `-- name: RevokeOthers :exec
+UPDATE public.sessions SET revoked_at=$3::timestamptz,updated_at=$3
+WHERE account_id=$1 AND id<>$2 AND revoked_at IS NULL
+`
+
+type RevokeOthersParams struct {
+	AccountID uuid.UUID
+	ID        uuid.UUID
+	AtTime    time.Time
+}
+
+func (q *Queries) RevokeOthers(ctx context.Context, arg RevokeOthersParams) error {
+	_, err := q.db.Exec(ctx, revokeOthers, arg.AccountID, arg.ID, arg.AtTime)
+	return err
+}
+
+const saveCodes = `-- name: SaveCodes :exec
+INSERT INTO public.totp_recovery_codes(id,enrollment_id,code_hash,created_at,updated_at)
+SELECT unnest($3::uuid[]),$1,unnest($4::bytea[]),$2,$2
+`
+
+type SaveCodesParams struct {
+	EnrollmentID uuid.UUID
+	CreatedAt    time.Time
+	Ids          []uuid.UUID
+	Hashes       [][]byte
+}
+
+func (q *Queries) SaveCodes(ctx context.Context, arg SaveCodesParams) error {
+	_, err := q.db.Exec(ctx, saveCodes,
+		arg.EnrollmentID,
+		arg.CreatedAt,
+		arg.Ids,
+		arg.Hashes,
+	)
+	return err
+}
+
+const spendCode = `-- name: SpendCode :exec
+UPDATE public.totp_recovery_codes SET used_at=$2::timestamptz,updated_at=$2 WHERE id=$1
+`
+
+type SpendCodeParams struct {
+	ID     uuid.UUID
+	AtTime time.Time
+}
+
+func (q *Queries) SpendCode(ctx context.Context, arg SpendCodeParams) error {
+	_, err := q.db.Exec(ctx, spendCode, arg.ID, arg.AtTime)
+	return err
+}
+
+const startChallenge = `-- name: StartChallenge :exec
+INSERT INTO public.totp_challenges(id,enrollment_id,challenge_hash,password_digest,expires_at,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6)
+`
+
+type StartChallengeParams struct {
+	ID             uuid.UUID
+	EnrollmentID   uuid.UUID
+	ChallengeHash  []byte
+	PasswordDigest []byte
+	ExpiresAt      time.Time
+	CreatedAt      time.Time
+}
+
+func (q *Queries) StartChallenge(ctx context.Context, arg StartChallengeParams) error {
+	_, err := q.db.Exec(ctx, startChallenge,
+		arg.ID,
+		arg.EnrollmentID,
+		arg.ChallengeHash,
+		arg.PasswordDigest,
+		arg.ExpiresAt,
+		arg.CreatedAt,
+	)
+	return err
+}
+
+const unusedCodes = `-- name: UnusedCodes :many
+SELECT id,code_hash FROM public.totp_recovery_codes WHERE enrollment_id=$1 AND used_at IS NULL ORDER BY id LIMIT 10 FOR UPDATE
+`
+
+type UnusedCodesRow struct {
+	ID       uuid.UUID
+	CodeHash []byte
+}
+
+func (q *Queries) UnusedCodes(ctx context.Context, enrollmentID uuid.UUID) ([]UnusedCodesRow, error) {
+	rows, err := q.db.Query(ctx, unusedCodes, enrollmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UnusedCodesRow
+	for rows.Next() {
+		var i UnusedCodesRow
+		if err := rows.Scan(&i.ID, &i.CodeHash); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

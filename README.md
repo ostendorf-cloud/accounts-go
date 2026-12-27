@@ -1,6 +1,6 @@
 # accounts-go
 
-Add password signup, login and browser sessions to a Go app with PostgreSQL.
+Add password signup, optional TOTP and browser sessions to a Go app with PostgreSQL.
 The app supplies its own admission policy and rate limiter. Compatibility
 starts at 1.0.0. See the [concept](CONCEPT.md), [design](docs/design.md)
 and [HTTP contract](api/openapi.yaml).
@@ -20,6 +20,8 @@ export ACCOUNTS_CERT="$demo/cert.pem" ACCOUNTS_KEY="$demo/key.pem"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
   -addext subjectAltName=DNS:localhost \
   -keyout "$ACCOUNTS_KEY" -out "$ACCOUNTS_CERT"
+openssl rand -base64 32 > "$demo/totp"
+export ACCOUNTS_TOTP_KEY_FILE="$demo/totp"
 go run ./examples/basic &
 ```
 
@@ -63,6 +65,18 @@ clears both cookies. Replay returns 401. Login returns 200. Password change
 returns 204 and ends all sessions. The old password returns 401 and the new
 one returns 200. Stop the example and remove the temporary directory.
 
+## 🔐 Add an authenticator
+
+The example reads a base64 string with 32 random bytes from
+`ACCOUNTS_TOTP_KEY_FILE` or `ACCOUNTS_TOTP_KEY`. Set only one. If both are
+absent, the example uses `New` and refuses login for enrolled accounts. Keep
+the key for as long as you keep the database.
+
+Use [NewWithTOTP and versioned keys](docs/design.md#authenticator-setup)
+in your app. A 202 login response requires another step. Only a 200 response
+starts a session. Follow the [HTTP contract](api/openapi.yaml) for request
+bodies and [German setup guide](docs/de/design.md) for German instructions.
+
 ## Integrate
 
 Import `github.com/ostendorf-cloud/accounts-go`. Follow the
@@ -70,7 +84,9 @@ Import `github.com/ostendorf-cloud/accounts-go`. Follow the
 `accounts.Migrate(ctx, pool)` once per deployment before serving requests.
 It supports out-of-order migrations and tracks them in accounts_go_version.
 Use a trusted public search path. To reverse one migration, stop traffic and
-call `accounts.Rollback(ctx, pool)`. The initial rollback moves both tables
+call `accounts.Rollback(ctx, pool)`. The first rollback moves TOTP tables to accounts_go_totp_rollback.
+Keep traffic stopped until you restore factor enforcement. Never run an old
+password-only binary against enrolled accounts. A second rollback moves the foundation tables
 to accounts_go_rollback. Reapply with Migrate to recover them.
 
 Mount the handler directly or use `http.StripPrefix("/auth", handler)`

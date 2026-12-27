@@ -4,6 +4,9 @@ package accounts
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"testing"
@@ -11,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 )
 
 func must(t *testing.T, err error) {
@@ -20,7 +25,7 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func database(t *testing.T) *pgxpool.Pool {
+func emptyDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := t.Context()
 	cfg, err := pgxpool.ParseConfig(os.Getenv("ACCOUNTS_TEST_DATABASE"))
@@ -42,13 +47,46 @@ func database(t *testing.T) *pgxpool.Pool {
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	must(t, err)
 	t.Cleanup(pool.Close)
-	must(t, Migrate(ctx, pool))
 	return pool
+}
+
+func database(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool := emptyDatabase(t)
+	must(t, Migrate(t.Context(), pool))
+	return pool
+}
+
+func TestPopulatedFoundationUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := emptyDatabase(t)
+	db := stdlib.OpenDBFromPool(pool)
+	t.Cleanup(func() { must(t, db.Close()) })
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("internal/postgres/migrations"),
+		goose.WithTableName("accounts_go_version"), goose.WithDisableGlobalRegistry(true))
+	must(t, err)
+	_, err = provider.UpTo(ctx, 20261227083824)
+	must(t, err)
+
+	service, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	grant, err := service.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	must(t, Migrate(ctx, pool))
+	current, err := service.Current(ctx, grant.Token)
+	must(t, err)
+	fresh, err := service.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	if current != grant.Account || fresh.Account != grant.Account {
+		t.Fatal("upgrade changed the account behind the session or password")
+	}
 }
 
 func TestStorage(t *testing.T) {
 	pool := database(t)
 	ctx := t.Context()
+	must(t, Rollback(ctx, pool))
 	store := NewPostgres(pool)
 	now := time.Unix(1800000000, 0)
 	c := Credential{Account: Account{uuid.New(), "Test@example.org"}, EmailKey: "test@example.org"}
@@ -72,21 +110,44 @@ func TestStorage(t *testing.T) {
 	if !errors.Is(b, ErrConflict) {
 		t.Fatal(b)
 	}
+	must(t, Migrate(ctx, pool))
+	_, err := pool.Exec(ctx, `INSERT INTO totp_enrollments(id,account_id,session_id,key_version,secret_ciphertext,pending_expires_at,created_at,updated_at)
+ VALUES ($1,$2,$3,'old',$4,$5,$6,$6)`, uuid.New(), c.ID, s.ID, make([]byte, 48), s.ExpiresAt, now)
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO totp_recovery_codes(id,enrollment_id,code_hash,used_at,created_at,updated_at)
+ SELECT gen_random_uuid(),id,$1,created_at,created_at,created_at FROM totp_enrollments`, make([]byte, 32))
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO totp_challenges(id,enrollment_id,challenge_hash,password_digest,expires_at,created_at,updated_at)
+ SELECT gen_random_uuid(),id,$1,$1,pending_expires_at,created_at,created_at FROM totp_enrollments`, make([]byte, 32))
+	must(t, err)
 	snapshot := func() string {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
- (SELECT jsonb_agg(to_jsonb(a)) FROM accounts a),
- (SELECT jsonb_agg(to_jsonb(s)) FROM sessions s),
+ (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM totp_enrollments e),
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM totp_recovery_codes r),
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM totp_challenges t),
+ (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
+ (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	before := snapshot()
 	must(t, Rollback(ctx, pool))
 	var hidden bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
+	if !hidden {
+		t.Fatal("partial rollback")
+	}
+	must(t, Migrate(ctx, pool))
+	if before != snapshot() {
+		t.Fatal("partial restore")
+	}
+	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("tables still visible")
@@ -96,12 +157,125 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("round trip changed schema or data")
 	}
-	for _, stmt := range []string{"UPDATE accounts SET email=''", "UPDATE accounts SET email_key=''", "UPDATE sessions SET csrf_hash='x'", "UPDATE sessions SET token_hash='x'", "UPDATE sessions SET account_id=gen_random_uuid()"} {
+	for _, stmt := range []string{"UPDATE totp_challenges SET challenge_hash='x'", "UPDATE totp_challenges SET password_digest='x'", "UPDATE totp_recovery_codes SET code_hash='x'", "UPDATE totp_enrollments SET session_id=NULL", "UPDATE totp_enrollments SET last_used_step=-1", "UPDATE totp_enrollments SET secret_ciphertext='x'", "UPDATE totp_enrollments SET key_version=''", "UPDATE accounts SET email=''", "UPDATE accounts SET email_key=''", "UPDATE sessions SET csrf_hash='x'", "UPDATE sessions SET token_hash='x'", "UPDATE sessions SET account_id=gen_random_uuid()"} {
 		if _, err := pool.Exec(ctx, stmt); err == nil {
 			t.Error("missing constraint", stmt)
 		}
 	}
 	if _, _, err := store.Active(ctx, s.TokenHash, s.ExpiresAt); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("expired", err)
+	}
+}
+
+// Use the RFC 4226 secret and counters with an independently sealed fixture.
+func TestImportedFactor(t *testing.T) {
+	pool := database(t)
+	ctx := t.Context()
+	cfg := config(NewPostgres(pool))
+	cfg.Clock.(*clock).now = time.Unix(60, 0)
+	keys := testKeys()
+	old := make([]byte, 32)
+	old[0] = 1
+	available := true
+	keys.Key = func(v string) []byte {
+		if v == "previous" && available {
+			return old
+		}
+		return testKeys().Key(v)
+	}
+	s, err := NewWithTOTP(cfg, keys)
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	block, err := aes.NewCipher(old)
+	must(t, err)
+	box, err := cipher.NewGCM(block)
+	must(t, err)
+	nonce := make([]byte, 12)
+	sealed := box.Seal(nil, nonce, []byte("12345678901234567890"), g.Account.ID[:])
+	blob := append(nonce, sealed...)
+	eid := uuid.New()
+	_, err = pool.Exec(ctx, `INSERT INTO totp_enrollments(id,account_id,key_version,secret_ciphertext,pending_expires_at,confirmed_at,last_used_step,created_at,updated_at)
+ VALUES($1,$2,'previous',$3,to_timestamp(600),to_timestamp(30),1,to_timestamp(1),to_timestamp(30))`, eid, g.Account.ID, blob)
+	must(t, err)
+	unused := sha256.Sum256([]byte("01123abcde"))
+	spent := sha256.Sum256([]byte("12345abcde"))
+	_, err = pool.Exec(ctx, `INSERT INTO totp_recovery_codes(id,enrollment_id,code_hash,used_at,created_at,updated_at)
+ VALUES(gen_random_uuid(),$1,$2,NULL,now(),now()),(gen_random_uuid(),$1,$3,now(),now(),now())`, eid, unused[:], spent[:])
+	must(t, err)
+	h := challengeFor(t, s)
+	for _, p := range []Proof{{TOTPCode: "287082"}, {RecoveryCode: "12345-ABCDE"}} {
+		_, err = s.CompleteLogin(ctx, h, p)
+		expectError(t, err, ErrUnauthorized)
+	}
+	available = false
+	for range 5 {
+		_, err = s.CompleteLogin(ctx, h, Proof{TOTPCode: "359152"})
+		expectError(t, err, ErrUnauthorized)
+	}
+	available = true
+	_, err = s.CompleteLogin(ctx, h, Proof{TOTPCode: "359152"})
+	must(t, err)
+	_, err = s.CompleteLogin(ctx, challengeFor(t, s), Proof{RecoveryCode: "OiL23 - ABCDE"})
+	must(t, err)
+	h = challengeFor(t, s)
+	for _, invalid := range [][]byte{append(nonce, box.Seal(nil, nonce, []byte("12345678901234567890"), make([]byte, 16))...), make([]byte, 48)} {
+		_, err = pool.Exec(ctx, "UPDATE totp_enrollments SET secret_ciphertext=$1", invalid)
+		must(t, err)
+		_, err = s.CompleteLogin(ctx, h, Proof{TOTPCode: "969429"})
+		expectError(t, err, ErrUnauthorized)
+	}
+}
+
+func TestAtomicFactors(t *testing.T) {
+	ctx := t.Context()
+	pool := database(t)
+	cfg := config(NewPostgres(pool))
+	s, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	must(t, err)
+	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, pending.URI, cfg.Clock.Now()))
+	must(t, err)
+	h := challengeFor(t, s)
+	proof := Proof{RecoveryCode: codes.Codes[0]}
+	_, err = pool.Exec(ctx, "ALTER TABLE sessions ADD CONSTRAINT refuse_insert CHECK(false) NOT VALID")
+	must(t, err)
+	if _, err = s.CompleteLogin(ctx, h, proof); err == nil || errors.Is(err, ErrUnauthorized) {
+		t.Fatal("expected insertion failure")
+	}
+	_, err = pool.Exec(ctx, "ALTER TABLE sessions DROP CONSTRAINT refuse_insert")
+	must(t, err)
+	_, err = s.CompleteLogin(ctx, h, proof)
+	must(t, err)
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(time.Minute)
+	for _, kind := range []string{"challenge", "step", "recovery"} {
+		t.Run(kind, func(t *testing.T) {
+			first, second := challengeFor(t, s), challengeFor(t, s)
+			p := Proof{RecoveryCode: codes.Codes[1]}
+			if kind == "step" {
+				p = Proof{TOTPCode: authenticator(t, pending.URI, cfg.Clock.Now())}
+			}
+			q := p
+			if kind == "challenge" {
+				second = first
+				p = Proof{RecoveryCode: codes.Codes[2]}
+				q = Proof{RecoveryCode: codes.Codes[3]}
+			}
+			start := make(chan struct{})
+			results := make(chan error, 2)
+			run := func(ch string, proof Proof) { <-start; _, err := s.CompleteLogin(ctx, ch, proof); results <- err }
+			go run(first, p)
+			go run(second, q)
+			close(start)
+			a, b := <-results, <-results
+			if a != nil {
+				a, b = b, a
+			}
+			must(t, a)
+			expectError(t, b, ErrUnauthorized)
+		})
 	}
 }

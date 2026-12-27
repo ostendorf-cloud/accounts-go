@@ -32,3 +32,39 @@ type Session struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
+
+type TotpChallenge struct {
+	ID             uuid.UUID
+	EnrollmentID   uuid.UUID
+	ChallengeHash  []byte
+	PasswordDigest []byte
+	ExpiresAt      time.Time
+	ConsumedAt     pgtype.Timestamptz
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+type TotpEnrollment struct {
+	ID               uuid.UUID
+	AccountID        uuid.UUID
+	SessionID        pgtype.UUID
+	KeyVersion       string
+	SecretCiphertext []byte
+	PendingExpiresAt time.Time
+	ConfirmedAt      pgtype.Timestamptz
+	RetiredAt        pgtype.Timestamptz
+	LastUsedStep     int64
+	FailedAttempts   int32
+	LockedUntil      pgtype.Timestamptz
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type TotpRecoveryCode struct {
+	ID           uuid.UUID
+	EnrollmentID uuid.UUID
+	CodeHash     []byte
+	UsedAt       pgtype.Timestamptz
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}

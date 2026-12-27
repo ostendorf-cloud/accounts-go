@@ -6,9 +6,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/pquerna/otp/hotp"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/argon2"
@@ -129,4 +135,204 @@ func TestRevokedSnapshot(t *testing.T) {
 	if err = store.ReplacePassword(ctx, c, h, "unused", now); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("revoked change", err)
 	}
+}
+
+const (
+	factorEmail    = "reader@example.org"
+	factorPassword = "synthetic example"
+)
+
+func testKeys() TOTPConfig {
+	return TOTPConfig{Issuer: "Example", CurrentVersion: "current", Key: func(v string) []byte {
+		if v == "current" {
+			return make([]byte, 32)
+		}
+		return nil
+	}}
+}
+
+func authenticator(t *testing.T, uri string, now time.Time) string {
+	t.Helper()
+	u, err := url.Parse(uri)
+	must(t, err)
+	if u.Scheme != "otpauth" || u.Host != "totp" || u.Query().Get("issuer") != "Example" || len(u.Query().Get("secret")) != 32 {
+		t.Fatal("provisioning")
+	}
+	code, err := hotp.GenerateCode(u.Query().Get("secret"), uint64(now.Unix()/30))
+	must(t, err)
+	return code
+}
+
+func challengeFor(t *testing.T, s *Service) string {
+	t.Helper()
+	g, err := s.Login(t.Context(), factorEmail, factorPassword)
+	var required *ChallengeRequired
+	if g != (Grant{}) || !errors.As(err, &required) || !required.ExpiresAt.Equal(s.cfg.Clock.Now().Add(5*time.Minute)) {
+		t.Fatal("challenge expected", err)
+	}
+	return required.Challenge
+}
+
+func expectError(t *testing.T, got, want error) {
+	t.Helper()
+	if !errors.Is(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+func TestFactorConfig(t *testing.T) {
+	t.Parallel()
+	plain := struct{ Store }{NewPostgres(nil)}
+	_, err := NewWithTOTP(config(plain), testKeys())
+	expectError(t, err, ErrInvalid)
+	for _, tc := range []TOTPConfig{{}, {Issuer: "bad:name", CurrentVersion: "current", Key: testKeys().Key}, {Issuer: "Example", CurrentVersion: "missing", Key: testKeys().Key}} {
+		_, err = NewWithTOTP(config(plain.Store), tc)
+		expectError(t, err, ErrInvalid)
+	}
+	const hidden = "private-value"
+	for _, v := range []any{&ChallengeRequired{Challenge: hidden}, Provisioning{URI: hidden}, RecoveryCodes{[]string{hidden}}, Proof{TOTPCode: hidden}, Grant{Token: hidden}} {
+		b, err := json.Marshal(v)
+		must(t, err)
+		if strings.Contains(fmt.Sprintf("%+v %#v %s", v, v, b), hidden) {
+			t.Fatal("secret printed")
+		}
+	}
+}
+
+func TestFactorLifecycle(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	clock := cfg.Clock.(*clock)
+	admitted, allowed := true, true
+	cfg.Admit = func(context.Context, Account) bool { return admitted }
+	cfg.Allow = func(context.Context, string) bool { return allowed }
+	s, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	other, err := s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	must(t, err)
+	code := authenticator(t, pending.URI, clock.now)
+	_, err = s.ConfirmTOTP(ctx, other.Token, other.CSRF, code)
+	expectError(t, err, ErrUnauthorized)
+	clock.now = pending.ExpiresAt
+	_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, pending.URI, clock.now))
+	expectError(t, err, ErrUnauthorized)
+	pending, err = s.BeginTOTP(ctx, g.Token, g.CSRF)
+	must(t, err)
+	code = authenticator(t, pending.URI, clock.now)
+	delayed := delayedStore{cfg.Store, make(chan struct{}), make(chan struct{})}
+	plain, err := New(config(delayed))
+	must(t, err)
+	result := make(chan error, 1)
+	go func() { _, err := plain.Login(ctx, factorEmail, factorPassword); result <- err }()
+	<-delayed.ready
+	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, code)
+	close(delayed.resume)
+	must(t, err)
+	expectError(t, <-result, ErrUnauthorized)
+	_, err = s.Current(ctx, other.Token)
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.BeginTOTP(ctx, g.Token, g.CSRF)
+	expectError(t, err, ErrConflict)
+	if err.Error() != "email or authenticator already registered" {
+		t.Fatal("unexpected enrollment conflict message", err)
+	}
+	h := challengeFor(t, s)
+	_, err = s.Current(ctx, h)
+	expectError(t, err, ErrUnauthorized)
+	proof := Proof{RecoveryCode: codes.Codes[0]}
+	admitted = false
+	_, err = s.CompleteLogin(ctx, h, proof)
+	expectError(t, err, ErrForbidden)
+	admitted = true
+	replica, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	for i := range 5 {
+		_, err = replica.CompleteLogin(ctx, h, Proof{TOTPCode: code})
+		if i == 4 {
+			expectError(t, err, ErrLimited)
+		} else {
+			expectError(t, err, ErrUnauthorized)
+		}
+	}
+	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, factorPassword, proof), ErrLimited)
+	_, err = s.CompleteLogin(ctx, challengeFor(t, s), proof)
+	expectError(t, err, ErrLimited)
+	clock.now = clock.now.Add(15 * time.Minute)
+	_, err = s.CompleteLogin(ctx, h, proof)
+	expectError(t, err, ErrUnauthorized)
+	h = challengeFor(t, s)
+	allowed = false
+	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, factorPassword, proof), ErrLimited)
+	allowed = true
+	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, "wrong", proof), ErrUnauthorized)
+	expectError(t, s.DisableTOTP(ctx, g.Token, g.CSRF, factorPassword, Proof{}), ErrInvalid)
+	must(t, s.DisableTOTP(ctx, g.Token, g.CSRF, factorPassword, proof))
+	_, err = s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	next, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	must(t, err)
+	fresh, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, next.URI, clock.now))
+	must(t, err)
+	proof = Proof{RecoveryCode: fresh.Codes[0]}
+	_, err = s.CompleteLogin(ctx, h, proof)
+	expectError(t, err, ErrUnauthorized)
+	h = challengeFor(t, s)
+	_, err = s.CompleteLogin(ctx, h, Proof{RecoveryCode: codes.Codes[1]})
+	expectError(t, err, ErrUnauthorized)
+	must(t, s.ChangePassword(ctx, g.Token, g.CSRF, factorPassword, "replacement phrase"))
+	_, err = s.CompleteLogin(ctx, h, proof)
+	expectError(t, err, ErrUnauthorized)
+}
+
+type revokingStore struct {
+	TOTPStore
+	revoke func() error
+}
+
+func (r revokingStore) ConfirmEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, hashes [][32]byte) error {
+	if err := r.revoke(); err != nil {
+		return err
+	}
+	return r.TOTPStore.ConfirmEnrollment(ctx, c, h, clock, v, hashes)
+}
+
+func TestPendingAttempts(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	s, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	for i := range 5 {
+		pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+		must(t, err)
+		validCodes := map[string]bool{}
+		for _, offset := range []time.Duration{-30 * time.Second, 0, 30 * time.Second} {
+			validCodes[authenticator(t, pending.URI, cfg.Clock.Now().Add(offset))] = true
+		}
+		wrong := "000000"
+		for n := 1; validCodes[wrong]; n++ {
+			wrong = fmt.Sprintf("%06d", n)
+		}
+		_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, wrong)
+		if i == 4 {
+			expectError(t, err, ErrLimited)
+		} else {
+			expectError(t, err, ErrUnauthorized)
+		}
+	}
+	_, err = s.BeginTOTP(ctx, g.Token, g.CSRF)
+	expectError(t, err, ErrLimited)
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(15 * time.Minute)
+	pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	must(t, err)
+	cfg.Store = revokingStore{cfg.Store.(TOTPStore), func() error { return s.Logout(ctx, g.Token, g.CSRF) }}
+	replica, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	_, err = replica.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, pending.URI, cfg.Clock.Now()))
+	expectError(t, err, ErrUnauthorized)
 }

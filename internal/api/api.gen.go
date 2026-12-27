@@ -8,6 +8,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -64,6 +65,53 @@ type Account struct {
 	Id openapi_types.UUID `json:"id"`
 }
 
+// AuthenticatorCode Six decimal digits from an authenticator.
+//
+// Example: 123456
+type AuthenticatorCode = string
+
+// Challenge Password accepted. A second factor is required.
+type Challenge struct {
+	// Challenge Opaque login proof bound to the password and enrollment.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge ChallengeValue `json:"challenge"`
+
+	// ExpiresAt Example: 2027-01-01T10:05:00Z
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// ChallengeValue Opaque login proof bound to the password and enrollment.
+//
+// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+type ChallengeValue = string
+
+// Completion Supply exactly one authenticator or recovery code.
+type Completion struct {
+	// Challenge Opaque login proof bound to the password and enrollment.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge ChallengeValue `json:"challenge"`
+
+	// RecoveryCode Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+	//
+	// Example: abcde-23456
+	RecoveryCode *string `json:"recovery_code,omitempty"`
+
+	// TotpCode Six decimal digits from an authenticator.
+	//
+	// Example: 123456
+	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
+}
+
+// Confirmation First proof for the pending secret.
+type Confirmation struct {
+	// TotpCode Six decimal digits from an authenticator.
+	//
+	// Example: 123456
+	TotpCode AuthenticatorCode `json:"totp_code"`
+}
+
 // Credentials Password login input.
 type Credentials struct {
 	// Email At most 254 UTF-8 bytes before trimming whitespace.
@@ -73,6 +121,22 @@ type Credentials struct {
 
 	// Password Example: synthetic example
 	Password string `json:"password"`
+}
+
+// Disablement Supply a password and exactly one code.
+type Disablement struct {
+	// CurrentPassword Example: synthetic example
+	CurrentPassword string `json:"current_password"`
+
+	// RecoveryCode Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+	//
+	// Example: abcde-23456
+	RecoveryCode *string `json:"recovery_code,omitempty"`
+
+	// TotpCode Six decimal digits from an authenticator.
+	//
+	// Example: 123456
+	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
 }
 
 // Email At most 254 UTF-8 bytes before trimming whitespace.
@@ -94,6 +158,21 @@ type Problem struct {
 
 // ProblemCode Example: unauthorized
 type ProblemCode string
+
+// Provisioning Private setup material for the authenticator.
+type Provisioning struct {
+	// ExpiresAt Example: 2027-01-01T10:05:00Z
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// ProvisioningUri Example: otpauth://totp/Example:reader?secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	ProvisioningUri string `json:"provisioning_uri"`
+}
+
+// RecoveryCodes Single-use codes shown once on confirmation.
+type RecoveryCodes struct {
+	// RecoveryCodes Example: ["abcde-23456-789ab-cdef0","abcde-23456-789ab-cdef1","abcde-23456-789ab-cdef2","abcde-23456-789ab-cdef3","abcde-23456-789ab-cdef4","abcde-23456-789ab-cdef5","abcde-23456-789ab-cdef6","abcde-23456-789ab-cdef7","abcde-23456-789ab-cdef8","abcde-23456-789ab-cdef9"]
+	RecoveryCodes []string `json:"recovery_codes"`
+}
 
 // Registration Password signup input.
 type Registration struct {
@@ -133,8 +212,32 @@ type ChangePasswordParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// BeginTOTPParams defines parameters for BeginTOTP.
+type BeginTOTPParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// ConfirmTOTPParams defines parameters for ConfirmTOTP.
+type ConfirmTOTPParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// DisableTOTPParams defines parameters for DisableTOTP.
+type DisableTOTPParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // LoginParams defines parameters for Login.
 type LoginParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// CompleteLoginParams defines parameters for CompleteLogin.
+type CompleteLoginParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -151,8 +254,17 @@ type SignupJSONRequestBody = Registration
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = Replacement
 
+// ConfirmTOTPJSONRequestBody defines body for ConfirmTOTP for application/json ContentType.
+type ConfirmTOTPJSONRequestBody = Confirmation
+
+// DisableTOTPJSONRequestBody defines body for DisableTOTP for application/json ContentType.
+type DisableTOTPJSONRequestBody = Disablement
+
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = Credentials
+
+// CompleteLoginJSONRequestBody defines body for CompleteLogin for application/json ContentType.
+type CompleteLoginJSONRequestBody = Completion
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
@@ -162,9 +274,21 @@ type ServerInterface interface {
 	// ChangePassword Replace the password
 	// (POST /v1/accounts/current/password)
 	ChangePassword(w http.ResponseWriter, r *http.Request, params ChangePasswordParams)
+	// BeginTOTP Start TOTP setup
+	// (POST /v1/accounts/current/totp-enrollments)
+	BeginTOTP(w http.ResponseWriter, r *http.Request, params BeginTOTPParams)
+	// ConfirmTOTP Confirm TOTP setup
+	// (POST /v1/accounts/current/totp-enrollments/confirm)
+	ConfirmTOTP(w http.ResponseWriter, r *http.Request, params ConfirmTOTPParams)
+	// DisableTOTP Turn off TOTP
+	// (POST /v1/accounts/current/totp/disable)
+	DisableTOTP(w http.ResponseWriter, r *http.Request, params DisableTOTPParams)
 	// Login Sign in
 	// (POST /v1/sessions)
 	Login(w http.ResponseWriter, r *http.Request, params LoginParams)
+	// CompleteLogin Complete sign-in
+	// (POST /v1/sessions/complete)
+	CompleteLogin(w http.ResponseWriter, r *http.Request, params CompleteLoginParams)
 	// Logout Sign out
 	// (DELETE /v1/sessions/current)
 	Logout(w http.ResponseWriter, r *http.Request, params LogoutParams)
@@ -272,6 +396,141 @@ func (siw *ServerInterfaceWrapper) ChangePassword(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// BeginTOTP operation middleware
+func (siw *ServerInterfaceWrapper) BeginTOTP(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params BeginTOTPParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.BeginTOTP(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ConfirmTOTP operation middleware
+func (siw *ServerInterfaceWrapper) ConfirmTOTP(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ConfirmTOTPParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConfirmTOTP(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DisableTOTP operation middleware
+func (siw *ServerInterfaceWrapper) DisableTOTP(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DisableTOTPParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DisableTOTP(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // Login operation middleware
 func (siw *ServerInterfaceWrapper) Login(w http.ResponseWriter, r *http.Request) {
 
@@ -308,6 +567,51 @@ func (siw *ServerInterfaceWrapper) Login(w http.ResponseWriter, r *http.Request)
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.Login(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CompleteLogin operation middleware
+func (siw *ServerInterfaceWrapper) CompleteLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CompleteLoginParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CompleteLogin(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -501,6 +805,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/sessions/current", wrapper.Logout)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/sessions/current", wrapper.Current)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/password", wrapper.ChangePassword)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/complete", wrapper.CompleteLogin)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/totp-enrollments", wrapper.BeginTOTP)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/totp-enrollments/confirm", wrapper.ConfirmTOTP)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/totp/disable", wrapper.DisableTOTP)
 
 	return m
 }

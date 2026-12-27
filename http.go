@@ -102,7 +102,7 @@ func failure(w http.ResponseWriter, err error) {
 	}
 }
 
-func readBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+func readBody(w http.ResponseWriter, r *http.Request, dst any, fields ...string) bool {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
 		problem(w, 415, "media")
@@ -112,6 +112,10 @@ func readBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	var large *http.MaxBytesError
 	if errors.As(err, &large) {
 		problem(w, 413, "large")
+		return false
+	}
+	if len(fields) > 0 && !validFields(b, fields) {
+		failure(w, ErrInvalid)
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -166,6 +170,11 @@ func (a *adapter) start(w http.ResponseWriter, r *http.Request, signup bool) {
 		fn, status = a.service.Signup, 201
 	}
 	g, err := fn(r.Context(), v.Email, v.Password)
+	var challenge *ChallengeRequired
+	if !signup && errors.As(err, &challenge) {
+		respond(w, 202, api.Challenge{Challenge: challenge.Challenge, ExpiresAt: challenge.ExpiresAt})
+		return
+	}
 	if err != nil {
 		failure(w, err)
 		return
@@ -210,4 +219,107 @@ func (a *adapter) ChangePassword(w http.ResponseWriter, r *http.Request, _ api.C
 		return
 	}
 	a.finish(w, a.service.ChangePassword(r.Context(), cookie(r, a.token), a.proof(r), v.CurrentPassword, v.NewPassword))
+}
+
+// Reject null, duplicate and case-folded proof fields before decoding pointers.
+func validFields(body []byte, fields []string) bool {
+	d := json.NewDecoder(bytes.NewReader(body))
+	start, err := d.Token()
+	if err != nil || start != json.Delim('{') {
+		return false
+	}
+	allowed := map[string]bool{}
+	for _, name := range fields {
+		allowed[name] = true
+	}
+	for d.More() {
+		key, err := d.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || !allowed[name] {
+			return false
+		}
+		delete(allowed, name)
+		value, err := d.Token()
+		v, ok := value.(string)
+		if err != nil || !ok || v == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func respond(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func proofInput(code, recovery *string) Proof {
+	var p Proof
+	if code != nil {
+		p.TOTPCode = *code
+	}
+	if recovery != nil {
+		p.RecoveryCode = *recovery
+	}
+	return p
+}
+
+func (a *adapter) CompleteLogin(w http.ResponseWriter, r *http.Request, _ api.CompleteLoginParams) {
+	var v api.Completion
+	if !readBody(w, r, &v, "challenge", "totp_code", "recovery_code") {
+		return
+	}
+	g, err := a.service.CompleteLogin(r.Context(), v.Challenge, proofInput(v.TotpCode, v.RecoveryCode))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	a.cookies(w, g)
+	accountJSON(w, 200, g.Account)
+}
+
+func (a *adapter) BeginTOTP(w http.ResponseWriter, r *http.Request, _ api.BeginTOTPParams) {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		problem(w, 413, "large")
+		return
+	}
+	if err != nil || len(b) != 0 {
+		failure(w, ErrInvalid)
+		return
+	}
+	v, err := a.service.BeginTOTP(r.Context(), cookie(r, a.token), a.proof(r))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 201, api.Provisioning{ProvisioningUri: v.URI, ExpiresAt: v.ExpiresAt})
+}
+
+func (a *adapter) ConfirmTOTP(w http.ResponseWriter, r *http.Request, _ api.ConfirmTOTPParams) {
+	var v api.Confirmation
+	if !readBody(w, r, &v, "totp_code") {
+		return
+	}
+	codes, err := a.service.ConfirmTOTP(r.Context(), cookie(r, a.token), a.proof(r), v.TotpCode)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 200, api.RecoveryCodes{RecoveryCodes: codes.Codes})
+}
+
+func (a *adapter) DisableTOTP(w http.ResponseWriter, r *http.Request, _ api.DisableTOTPParams) {
+	var v api.Disablement
+	if !readBody(w, r, &v, "current_password", "totp_code", "recovery_code") {
+		return
+	}
+	err := a.service.DisableTOTP(r.Context(), cookie(r, a.token), a.proof(r), v.CurrentPassword, proofInput(v.TotpCode, v.RecoveryCode))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	w.WriteHeader(204)
 }

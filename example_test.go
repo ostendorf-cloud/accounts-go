@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -43,4 +44,23 @@ func ExampleService_Handler() {
 	http.StripPrefix("/auth", handler).ServeHTTP(recorder, req)
 	fmt.Println(recorder.Code)
 	// Output: 403
+}
+
+// A caller supplies keys from private storage and prompts only on a challenge.
+func ExampleService_CompleteLogin() {
+	login := func(ctx context.Context, cfg Config, keys map[string][]byte, email, value string, prompt func() Proof) (Grant, error) {
+		s, err := NewWithTOTP(cfg, TOTPConfig{
+			Issuer: "Example", CurrentVersion: "v2", Key: func(version string) []byte { return keys[version] },
+		})
+		if err != nil {
+			return Grant{}, err
+		}
+		g, err := s.Login(ctx, email, value)
+		var challenge *ChallengeRequired
+		if errors.As(err, &challenge) {
+			return s.CompleteLogin(ctx, challenge.Challenge, prompt())
+		}
+		return g, err
+	}
+	_ = login
 }

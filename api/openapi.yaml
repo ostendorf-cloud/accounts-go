@@ -8,7 +8,9 @@ info:
     Supply the exact configured Origin on writes. Cookie names shown
     are examples. Both require the __Host- prefix and distinct nonempty
     suffixes. Unknown paths return 404 and wrong methods return 405
-    with Allow. All errors use Problem. Attempt limits are app-defined.
+    with Allow. All errors use Problem. The app limits password attempts.
+    Five failed factor attempts lock both proof types for 15 minutes.
+    A wrong, expired or spent proof returns 401. A lock returns 429.
   license:
     name: Apache-2.0
 servers:
@@ -64,7 +66,7 @@ paths:
       tags: [Accounts]
       operationId: Login
       summary: Sign in
-      description: Start a new session with a password.
+      description: Enrolled accounts must complete a challenge before receiving cookies.
       security: []
       parameters:
         - $ref: '#/components/parameters/Origin'
@@ -87,6 +89,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Account'
+        '202':
+          description: Complete within five minutes. No cookies are set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Challenge'
         '400':
           $ref: '#/components/responses/Error'
         '413':
@@ -188,6 +196,161 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /v1/sessions/complete:
+    post:
+      tags: [Accounts]
+      operationId: CompleteLogin
+      summary: Complete sign-in
+      description: Spend one proof and the challenge together.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Spend one proof and the challenge together.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Completion'
+      responses:
+        '200':
+          description: Signed in with fresh cookies.
+          headers:
+            Set-Cookie:
+              description: Set fresh Secure SameSite=Strict host cookies for session and CSRF.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/totp-enrollments:
+    post:
+      tags: [Accounts]
+      operationId: BeginTOTP
+      summary: Start TOTP setup
+      description: Replace pending setup. Send an empty body.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '201':
+          description: Confirm in this session within ten minutes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provisioning'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/totp-enrollments/confirm:
+    post:
+      tags: [Accounts]
+      operationId: ConfirmTOTP
+      summary: Confirm TOTP setup
+      description: Spend the first step and revoke other sessions.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Spend the first step and revoke other sessions.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirmation'
+      responses:
+        '200':
+          description: Save these codes now. They appear once.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCodes'
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/totp/disable:
+    post:
+      tags: [Accounts]
+      operationId: DisableTOTP
+      summary: Turn off TOTP
+      description: Verify the current password and one proof.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        description: Verify the current password and one proof.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Disablement'
+      responses:
+        '204':
+          description: Enrollment retired.
+        '400':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   parameters:
     Origin:
@@ -218,13 +381,120 @@ components:
     Error:
       description: |
         400 invalid input, 401 invalid credentials or session, 403 forbidden,
-        404 unknown route, 405 wrong method, 409 email conflict, 413 too large,
+        404 unknown route, 405 wrong method, 409 email or enrollment conflict, 413 too large,
         415 wrong content type, 429 throttled, 500 internal failure.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    ChallengeValue:
+      description: Opaque login proof bound to the password and enrollment.
+      type: string
+      pattern: '^[A-Za-z0-9_-]{43}$'
+      example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AuthenticatorCode:
+      description: Six decimal digits from an authenticator.
+      type: string
+      pattern: '^[0-9]{6}$'
+      example: '123456'
+    Confirmation:
+      description: First proof for the pending secret.
+      type: object
+      additionalProperties: false
+      required: [totp_code]
+      properties:
+        totp_code:
+          $ref: '#/components/schemas/AuthenticatorCode'
+    RecoveryCodes:
+      description: Single-use codes shown once on confirmation.
+      type: object
+      required: [recovery_codes]
+      properties:
+        recovery_codes:
+          type: array
+          example:
+            - abcde-23456-789ab-cdef0
+            - abcde-23456-789ab-cdef1
+            - abcde-23456-789ab-cdef2
+            - abcde-23456-789ab-cdef3
+            - abcde-23456-789ab-cdef4
+            - abcde-23456-789ab-cdef5
+            - abcde-23456-789ab-cdef6
+            - abcde-23456-789ab-cdef7
+            - abcde-23456-789ab-cdef8
+            - abcde-23456-789ab-cdef9
+          minItems: 10
+          maxItems: 10
+          uniqueItems: true
+          items:
+            type: string
+            example: abcde-23456-789ab-cdefg
+    Challenge:
+      description: Password accepted. A second factor is required.
+      type: object
+      additionalProperties: false
+      required: [challenge, expires_at]
+      properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        expires_at:
+          type: string
+          format: date-time
+          example: '2027-01-01T10:05:00Z'
+    Provisioning:
+      description: Private setup material for the authenticator.
+      type: object
+      additionalProperties: false
+      required: [provisioning_uri, expires_at]
+      properties:
+        provisioning_uri:
+          type: string
+          format: uri
+          example: otpauth://totp/Example:reader?secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        expires_at:
+          type: string
+          format: date-time
+          example: '2027-01-01T10:05:00Z'
+    Completion:
+      description: Supply exactly one authenticator or recovery code.
+      type: object
+      additionalProperties: false
+      required: [challenge]
+      minProperties: 2
+      maxProperties: 2
+      properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        totp_code:
+          $ref: '#/components/schemas/AuthenticatorCode'
+        recovery_code:
+          type: string
+          description: Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+          minLength: 10
+          maxLength: 64
+          example: abcde-23456
+    Disablement:
+      description: Supply a password and exactly one code.
+      type: object
+      additionalProperties: false
+      required: [current_password]
+      minProperties: 2
+      maxProperties: 2
+      properties:
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: synthetic example
+        totp_code:
+          $ref: '#/components/schemas/AuthenticatorCode'
+        recovery_code:
+          type: string
+          description: Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
+          minLength: 10
+          maxLength: 64
+          example: abcde-23456
     Account:
       description: Public account fields. The email may be unverified.
       type: object

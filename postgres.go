@@ -4,8 +4,12 @@ package accounts
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -65,7 +69,16 @@ func (p postgresStore) locked(ctx context.Context, c Credential, fn func(*db.Que
 }
 
 func (p postgresStore) Issue(ctx context.Context, c Credential, s Session) error {
-	return p.locked(ctx, c, func(q *db.Queries) error { return insert(ctx, q, c.ID, s) })
+	return p.locked(ctx, c, func(q *db.Queries) error {
+		active, err := q.HasFactor(ctx, c.ID)
+		if err != nil {
+			return err
+		}
+		if active {
+			return ErrUnauthorized
+		}
+		return insert(ctx, q, c.ID, s)
+	})
 }
 
 func (p postgresStore) Active(ctx context.Context, h [32]byte, now time.Time) (Credential, [32]byte, error) {
@@ -90,4 +103,211 @@ func (p postgresStore) ReplacePassword(ctx context.Context, c Credential, h [32]
 		}
 		return q.RevokeAll(ctx, db.RevokeAllParams{AccountID: c.ID, AtTime: now})
 	})
+}
+
+func (p postgresStore) StartChallenge(ctx context.Context, c Credential, h [32]byte, clock Clock, expiry time.Time) (bool, error) {
+	active := false
+	err := p.locked(ctx, c, func(q *db.Queries) error {
+		e, err := q.LockFactor(ctx, c.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil || !e.ConfirmedAt.Valid {
+			return err
+		}
+		now := clock.Now().UTC()
+		if c.PasswordHash == nil || !now.Before(expiry) {
+			return ErrUnauthorized
+		}
+		digest := sha256.Sum256([]byte(*c.PasswordHash))
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		active = true
+		return q.StartChallenge(ctx, db.StartChallengeParams{ID: id, EnrollmentID: e.ID, ChallengeHash: h[:], PasswordDigest: digest[:], ExpiresAt: expiry, CreatedAt: now})
+	})
+	return active, err
+}
+
+func (p postgresStore) ChallengeCredential(ctx context.Context, h [32]byte) (Credential, error) {
+	a, err := db.New(p.pool).ChallengeAccount(ctx, h[:])
+	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
+}
+
+func (p postgresStore) BeginEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, f SealedFactor, expiry time.Time) error {
+	return p.locked(ctx, c, func(q *db.Queries) error {
+		s, err := q.LockAuthorizer(ctx, db.LockAuthorizerParams{AccountID: c.ID, TokenHash: h[:]})
+		if err != nil {
+			return lookupError(err)
+		}
+		old, err := q.LockFactor(ctx, c.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		now := clock.Now().UTC()
+		if !now.Before(s.ExpiresAt) || !now.Before(expiry) {
+			return ErrUnauthorized
+		}
+		if err == nil {
+			if old.ConfirmedAt.Valid {
+				return ErrConflict
+			}
+			if old.LockedUntil.Valid && now.Before(old.LockedUntil.Time) {
+				return ErrLimited
+			}
+			if err = q.RetireFactor(ctx, db.RetireFactorParams{ID: old.ID, AtTime: now}); err != nil {
+				return err
+			}
+		}
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		return q.BeginFactor(ctx, db.BeginFactorParams{ID: id, AccountID: c.ID, SessionID: pgtype.UUID{Bytes: s.ID, Valid: true}, KeyVersion: f.Version, SecretCiphertext: f.Ciphertext, PendingExpiresAt: expiry, FailedAttempts: old.FailedAttempts, LockedUntil: old.LockedUntil, CreatedAt: now})
+	})
+}
+
+type factorAttempt struct {
+	session *Session
+	hashes  [][32]byte
+	verify  FactorVerifier
+}
+
+func (p postgresStore) ConfirmEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, hashes [][32]byte) error {
+	if len(hashes) != 10 {
+		return ErrInvalid
+	}
+	return p.attempt(ctx, c, h, clock, factorAttempt{hashes: hashes, verify: v})
+}
+
+func (p postgresStore) DisableEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier) error {
+	return p.attempt(ctx, c, h, clock, factorAttempt{verify: v})
+}
+
+func (p postgresStore) FinishChallenge(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, s Session) error {
+	return p.attempt(ctx, c, h, clock, factorAttempt{session: &s, verify: v})
+}
+
+func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, clock Clock, a factorAttempt) error {
+	// Return proof refusals only after the counter update commits.
+	var refusal error
+	err := p.locked(ctx, c, func(q *db.Queries) error {
+		var s db.LockAuthorizerRow
+		var ch db.LockChallengeRow
+		var err error
+		if a.session == nil {
+			s, err = q.LockAuthorizer(ctx, db.LockAuthorizerParams{AccountID: c.ID, TokenHash: h[:]})
+			if err != nil {
+				return lookupError(err)
+			}
+		}
+		e, err := q.LockFactor(ctx, c.ID)
+		if err != nil {
+			return lookupError(err)
+		}
+		if a.session != nil {
+			ch, err = q.LockChallenge(ctx, db.LockChallengeParams{EnrollmentID: e.ID, ChallengeHash: h[:]})
+			if err != nil {
+				return lookupError(err)
+			}
+			if c.PasswordHash == nil {
+				return ErrUnauthorized
+			}
+			digest := sha256.Sum256([]byte(*c.PasswordHash))
+			if subtle.ConstantTimeCompare(digest[:], ch.PasswordDigest) != 1 {
+				return ErrUnauthorized
+			}
+		}
+		now := clock.Now().UTC()
+		if a.session == nil && !now.Before(s.ExpiresAt) || a.session != nil && (!now.Before(ch.ExpiresAt) || !now.Before(a.session.ExpiresAt)) {
+			return ErrUnauthorized
+		}
+		if a.hashes != nil {
+			if e.ConfirmedAt.Valid {
+				return ErrConflict
+			}
+			if !e.SessionID.Valid || e.SessionID.Bytes != s.ID || !now.Before(e.PendingExpiresAt) {
+				return ErrUnauthorized
+			}
+		} else if !e.ConfirmedAt.Valid {
+			return ErrUnauthorized
+		}
+		if e.LockedUntil.Valid {
+			if now.Before(e.LockedUntil.Time) {
+				return ErrLimited
+			}
+			e.FailedAttempts = 0
+		}
+		step, recovery, err := a.verify(SealedFactor{e.KeyVersion, e.SecretCiphertext}, e.LastUsedStep, now)
+		if err == nil {
+			switch {
+			case recovery == nil && step <= e.LastUsedStep, recovery != nil && a.hashes != nil:
+				err = ErrUnauthorized
+			case recovery != nil:
+				step = e.LastUsedStep
+				err = spendCode(ctx, q, e.ID, *recovery, now)
+			}
+		}
+		if errors.Is(err, ErrUnauthorized) {
+			refusal = ErrUnauthorized
+			failures := e.FailedAttempts + 1
+			var until pgtype.Timestamptz
+			if failures >= 5 {
+				until = pgtype.Timestamptz{Time: now.Add(15 * time.Minute), Valid: true}
+				refusal = ErrLimited
+			}
+			return q.FailFactor(ctx, db.FailFactorParams{ID: e.ID, FailedAttempts: failures, LockedUntil: until, UpdatedAt: now})
+		}
+		if err != nil {
+			return err
+		}
+		if err = q.AcceptFactor(ctx, db.AcceptFactorParams{ID: e.ID, LastUsedStep: step, UpdatedAt: now}); err != nil {
+			return err
+		}
+		switch {
+		case a.session != nil:
+			if err = q.ConsumeChallenge(ctx, db.ConsumeChallengeParams{ID: ch.ID, AtTime: now}); err != nil {
+				return err
+			}
+			return insert(ctx, q, c.ID, *a.session)
+		case a.hashes != nil:
+			codes := db.SaveCodesParams{EnrollmentID: e.ID, CreatedAt: now}
+			for _, hash := range a.hashes {
+				id, err := uuid.NewV7()
+				if err != nil {
+					return err
+				}
+				codes.Ids = append(codes.Ids, id)
+				codes.Hashes = append(codes.Hashes, hash[:])
+			}
+			if err = q.SaveCodes(ctx, codes); err != nil {
+				return err
+			}
+			return q.RevokeOthers(ctx, db.RevokeOthersParams{AccountID: c.ID, ID: s.ID, AtTime: now})
+		default:
+			return q.RetireFactor(ctx, db.RetireFactorParams{ID: e.ID, AtTime: now})
+		}
+	})
+	if err != nil {
+		return err
+	}
+	return refusal
+}
+
+func spendCode(ctx context.Context, q *db.Queries, id uuid.UUID, h [32]byte, now time.Time) error {
+	rows, err := q.UnusedCodes(ctx, id)
+	if err != nil {
+		return err
+	}
+	var match uuid.UUID
+	for _, row := range rows {
+		if subtle.ConstantTimeCompare(row.CodeHash, h[:]) == 1 {
+			match = row.ID
+		}
+	}
+	if match == uuid.Nil {
+		return ErrUnauthorized
+	}
+	return q.SpendCode(ctx, db.SpendCodeParams{ID: match, AtTime: now})
 }

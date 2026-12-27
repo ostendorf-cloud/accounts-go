@@ -31,7 +31,11 @@ type Config struct {
 }
 
 // Service manages password accounts. Use New to construct one.
-type Service struct{ cfg Config }
+type Service struct {
+	cfg     Config
+	factors TOTPStore
+	otp     TOTPConfig
+}
 
 // Grant contains bearer material. Do not log it or expose it in JSON.
 type Grant struct {
@@ -58,7 +62,7 @@ func New(c Config) (*Service, error) {
 	if c.Store == nil || c.Clock == nil || c.Admit == nil || c.Allow == nil || c.Lifetime < time.Second {
 		return nil, ErrInvalid
 	}
-	return &Service{c}, nil
+	return &Service{cfg: c}, nil
 }
 
 func valid(value string, min int) bool {
@@ -106,7 +110,7 @@ func (s *Service) Signup(ctx context.Context, email, value string) (Grant, error
 	return s.issue(ctx, Credential{a, key, &hash}, s.cfg.Store.Create)
 }
 
-// Login checks a password and issues a new session.
+// Login returns a session or a zero Grant and *ChallengeRequired for enrolled accounts.
 func (s *Service) Login(ctx context.Context, email, value string) (Grant, error) {
 	key, err := s.attempt(ctx, email, value, 1)
 	if err != nil {
@@ -121,6 +125,11 @@ func (s *Service) Login(ctx context.Context, email, value string) (Grant, error)
 	}
 	if !s.cfg.Admit(ctx, c.Account) {
 		return Grant{}, ErrForbidden
+	}
+	if s.factors != nil {
+		if err := s.challenge(ctx, c); err != nil {
+			return Grant{}, err
+		}
 	}
 	return s.issue(ctx, c, s.cfg.Store.Issue)
 }
