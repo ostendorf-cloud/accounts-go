@@ -47,8 +47,8 @@ type Store interface {
 var (
 	// ErrUnauthorized hides which credential failed.
 	ErrUnauthorized = errors.New("authentication required")
-	// ErrConflict indicates an existing email key.
-	ErrConflict = errors.New("email unavailable")
+	// ErrConflict indicates a duplicate email key or an already confirmed TOTP enrollment.
+	ErrConflict = errors.New("email or authenticator already registered")
 )
 
 // TOTPStore extends Store. Issue must refuse confirmed factors even when the

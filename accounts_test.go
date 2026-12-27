@@ -237,6 +237,9 @@ func TestFactorLifecycle(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 	_, err = s.BeginTOTP(ctx, g.Token, g.CSRF)
 	expectError(t, err, ErrConflict)
+	if err.Error() != "email or authenticator already registered" {
+		t.Fatal("unexpected enrollment conflict message", err)
+	}
 	h := challengeFor(t, s)
 	_, err = s.Current(ctx, h)
 	expectError(t, err, ErrUnauthorized)
