@@ -5,9 +5,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +43,36 @@ func (b *budget) allow(context.Context, string) bool {
 	return true
 }
 
+// This demo reads one version. A production lookup also needs older keys.
+func service(cfg accounts.Config) (*accounts.Service, error) {
+	value, configured := os.LookupEnv("ACCOUNTS_TOTP_KEY")
+	if path, ok := os.LookupEnv("ACCOUNTS_TOTP_KEY_FILE"); ok {
+		if configured {
+			return nil, accounts.ErrInvalid
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		value = strings.TrimSpace(string(data))
+	} else if !configured {
+		return accounts.New(cfg)
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil {
+		return nil, accounts.ErrInvalid
+	}
+	return accounts.NewWithTOTP(cfg, accounts.TOTPConfig{
+		Issuer: "Example", CurrentVersion: "v1",
+		Key: func(version string) []byte {
+			if version == "v1" {
+				return key
+			}
+			return nil
+		},
+	})
+}
+
 func run(ctx context.Context) error {
 	pool, err := pgxpool.New(ctx, "")
 	if err != nil {
@@ -50,7 +82,7 @@ func run(ctx context.Context) error {
 	if err := accounts.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	s, err := accounts.New(accounts.Config{
+	s, err := service(accounts.Config{
 		Store: accounts.NewPostgres(pool), Clock: clock{}, Lifetime: time.Hour,
 		Admit: func(context.Context, accounts.Account) bool { return true },
 		Allow: new(budget).allow,
@@ -68,7 +100,7 @@ func run(ctx context.Context) error {
 
 func main() {
 	if run(context.Background()) != nil {
-		fmt.Fprintln(os.Stderr, "Account server failed. Check PostgreSQL settings, migrations, certificate and port.")
+		fmt.Fprintln(os.Stderr, "Account server failed. Check PostgreSQL settings, migrations, certificate, TOTP key and port.")
 		os.Exit(1)
 	}
 }
