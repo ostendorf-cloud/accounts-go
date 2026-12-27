@@ -75,7 +75,9 @@ to accounts_go_rollback. Reapply with Migrate to recover them.
 
 Mount the handler directly or use `http.StripPrefix("/auth", handler)`
 under `/auth/`. Configure an exact HTTPS origin without a trailing slash.
-Use distinct host-only cookie names. Copy the readable CSRF cookie to
+Choose distinct cookie names with the `__Host-` prefix and nonempty suffixes.
+Reserve the hostname for trusted services on every HTTPS port.
+Copy the readable CSRF cookie to
 `X-CSRF-Token` for logout and password changes. Keep application permissions
 separate and treat signup email as unverified. Read the
 [security guidance](SECURITY.md) before reporting a vulnerability.

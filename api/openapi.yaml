@@ -6,7 +6,8 @@ info:
   description: |
     Mount below any prefix. JSON bodies are limited to 4096 bytes.
     Supply the exact configured Origin on writes. Cookie names shown
-    are examples. Unknown paths return 404 and wrong methods return 405
+    are examples. Both require the __Host- prefix and distinct nonempty
+    suffixes. Unknown paths return 404 and wrong methods return 405
     with Allow. All errors use Problem. Attempt limits are app-defined.
   license:
     name: Apache-2.0

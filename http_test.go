@@ -22,7 +22,7 @@ func TestHTTP(t *testing.T) {
 	s, err := New(cfg)
 	must(t, err)
 	const origin = "https://example.org"
-	h, err := s.Handler(origin, "sid", "csrf")
+	h, err := s.Handler(origin, "__Host-sid", "__Host-proof")
 	must(t, err)
 	const signup = "/v1/accounts"
 	const login = "/v1/sessions"
@@ -83,10 +83,10 @@ func TestHTTP(t *testing.T) {
 		}
 		var token string
 		for _, c := range cookies {
-			if c.HttpOnly != (c.Name == "sid") || c.Domain != "" || c.Path != "/" || !c.Secure || c.SameSite != http.SameSiteStrictMode {
+			if c.HttpOnly != (c.Name == "__Host-sid") || c.Domain != "" || c.Path != "/" || !c.Secure || c.SameSite != http.SameSiteStrictMode {
 				t.Fatal("cookie flags")
 			}
-			if c.Name == "csrf" {
+			if c.Name == "__Host-proof" {
 				proof = c.Value
 			} else {
 				token = c.Value
@@ -149,7 +149,7 @@ func TestHTTP(t *testing.T) {
 	cookies = old
 	request("DELETE", current, "", 403, "forbidden")
 	for _, c := range old {
-		if c.Name == "csrf" {
+		if c.Name == "__Host-proof" {
 			c.Value = proof
 		}
 	}
@@ -164,4 +164,20 @@ func TestHTTP(t *testing.T) {
 	request("POST", login, strings.Replace(body, "example password", "changed password", 1), 200, "")
 	pool.Close()
 	request("POST", login, body, 500, "internal")
+}
+
+func TestHandlerCookieNames(t *testing.T) {
+	s := new(Service)
+	for _, names := range [][2]string{
+		{"sid", "__Host-proof"},
+		{"__Host-sid", "csrf"},
+		{"__host-sid", "__Host-proof"},
+		{"__Host-sid", "__Host-sid"},
+		{"__Host-", "__Host-proof"},
+		{"__Host-sid", "__Host-bad name"},
+	} {
+		if _, err := s.Handler("https://example.org", names[0], names[1]); err != ErrInvalid {
+			t.Errorf("Handler with %q returned %v, want ErrInvalid", names, err)
+		}
+	}
 }

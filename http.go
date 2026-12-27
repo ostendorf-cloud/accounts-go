@@ -25,13 +25,18 @@ type adapter struct {
 }
 
 // Handler binds the generated routes to an exact HTTPS origin and two
-// distinct cookie names. Mount with http.StripPrefix if needed.
+// distinct cookie names starting with __Host- and a nonempty suffix each.
+// Reserve the hostname for trusted services on every HTTPS port.
+// Mount with http.StripPrefix if needed.
 func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host || sessionName == csrfName {
 		return nil, ErrInvalid
 	}
 	for _, name := range []string{sessionName, csrfName} {
+		if suffix, ok := strings.CutPrefix(name, "__Host-"); !ok || suffix == "" {
+			return nil, ErrInvalid
+		}
 		if (&http.Cookie{Name: name, Secure: true, Path: "/"}).Valid() != nil {
 			return nil, ErrInvalid
 		}

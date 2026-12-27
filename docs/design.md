@@ -35,7 +35,9 @@ Enforce TLS, restrict accepted hosts and avoid logging bodies and cookies.
 A database digest alone cannot act as a cookie. A stolen bearer cookie can
 be replayed until expiry or revocation. Origin checks and a session-bound
 CSRF header protect browser writes. Script injection can still act as the
-user. Isolate untrusted content on another origin.
+user. Serve untrusted content on a separate hostname. Cookies span
+ports, so reserve every HTTPS port on the cookie hostname for trusted
+services. Use distinct `__Host-` names for the session and CSRF cookies.
 
 ## Planned extensions
 
