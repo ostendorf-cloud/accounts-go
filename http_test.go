@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -615,4 +616,107 @@ func TestOIDCHTTP(t *testing.T) {
 			finish(state+"&code=approved", 401)
 		})
 	}
+}
+
+func TestMailHTTP(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	b := new(mailbox)
+	mc := b.config(ctx)
+	var job func(context.Context)
+	refuse, limited, denied := false, false, false
+	mc.Submit = func(f func(context.Context)) bool {
+		if refuse {
+			return false
+		}
+		job = f
+		return true
+	}
+	cfg.Allow = func(context.Context, string) bool { return !limited }
+	cfg.Admit = func(context.Context, Account) bool { return !denied }
+	s, err := NewWithMail(cfg, mc)
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	const origin = "https://example.org"
+	h, err := s.Handler(origin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	const request = "/v1/accounts/current/email-confirmation"
+	const confirm = "/v1/email-confirmations/confirm"
+	const reset = "/v1/password-resets"
+	const redeem = reset + "/confirm"
+	const address = `{"email":"reader@example.org"}`
+	from, proof := origin, ""
+	authenticated := false
+	call := func(method, path, body string, status int) http.Header {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", from)
+		if authenticated {
+			r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: g.Token})
+			r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: g.CSRF})
+			r.Header.Set("X-CSRF-Token", proof)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status || len(w.Header().Values("Set-Cookie")) != 0 || status < 300 && w.Body.Len() != 0 {
+			t.Fatalf("%s got %d want %d", path, w.Code, status)
+		}
+		return w.Header()
+	}
+	for _, path := range []string{request, confirm, reset, redeem} {
+		call("GET", path, "", 405)
+		from = "https://other.example.org"
+		call("POST", path, "", 403)
+		from = origin
+		call("POST", path, strings.Repeat("x", 4097), 413)
+		call("POST", path, "{}", 400)
+	}
+	call("POST", request, "", 401)
+	authenticated = true
+	call("POST", request, "", 403)
+	proof = g.CSRF
+	call("POST", request, address, 400)
+	call("POST", reset, `{"email":"invalid"}`, 400)
+	headers := call("POST", reset, address, 202)
+	job(ctx)
+	call("POST", request, "", 202)
+	job(ctx)
+	authenticated = false
+	link := b.take(t, Confirmation, factorEmail)
+	data := `{"token":"` + link.Token + `"}`
+	call("POST", confirm, data, 204)
+	call("POST", confirm, data, 400)
+	generic := func(body string, queued bool) {
+		t.Helper()
+		job = nil
+		if !reflect.DeepEqual(headers, call("POST", reset, body, 202)) || queued != (job != nil) {
+			t.Fatal("reset response or dispatch")
+		}
+		if job != nil {
+			job(ctx)
+		}
+	}
+	generic(`{"email":"missing@example.org"}`, true)
+	limited = true
+	generic(address, false)
+	limited = false
+	refuse = true
+	generic(address, false)
+	refuse = false
+	denied = true
+	generic(address, true)
+	denied = false
+	// The worker cannot start until ServeHTTP returns and releases the job.
+	generic(address, true)
+	link = b.take(t, PasswordReset, factorEmail)
+	data = `{"token":"` + link.Token + `","newPassword":"updated phrase"}`
+	call("POST", redeem, data, 204)
+	call("POST", redeem, data, 400)
+	off, err := New(cfg)
+	must(t, err)
+	h, err = off.Handler(origin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	generic(address, false)
 }
