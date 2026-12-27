@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Give a Go app a password, authenticator and browser session flow that it can mount alongside
+Give a Go app passwords, passkeys, authenticators and browser sessions that it can mount alongside
 its own routes. The app keeps its database and decides who may enter.
 
 ## Users
@@ -13,8 +13,11 @@ sign in, inspect their current account, sign out and change passwords.
 ## What it does
 
 A password signup creates an account and a session together. Login checks the
-stored password. People who confirm an authenticator also need a fresh
-authenticator code or an unused recovery code to start a session. Confirmation
+stored password. Signed-in users can add and list passkeys and remove one
+if another sign-in method remains. A passkey identifies an existing account
+without a username. People who confirm an authenticator need a fresh code
+or an unused recovery code unless the passkey verified the user both at
+registration and at this sign-in. Confirmation
 ends other sessions. Turning off the authenticator requires the current
 password and a second factor. Logout ends one session. Changing
 the password ends all sessions. PostgreSQL stores credentials and session
@@ -26,7 +29,7 @@ The app controls invitations, tenant membership and authorization because a
 valid account alone grants no business permissions. It owns presentation,
 language, retention and deployment. Signup proves no mailbox ownership.
 The app supplies encryption keys and displays recovery codes.
-Passkeys, providers, mail, API keys and account deletion
+Providers, mail, API keys and account deletion
 are [planned](docs/design.md).
 
 ## Basics

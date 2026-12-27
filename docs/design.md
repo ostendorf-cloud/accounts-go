@@ -85,15 +85,58 @@ Preserve used_at and SHA-256 digests of normalized recovery codes. Lowercase
 ASCII, strip ASCII spaces and hyphens, map o to 0 and i or l to 1. New codes
 have four groups of five Crockford characters. Two groups also work on import.
 
-Stop traffic before rollback. One rollback moves only factor tables into
-accounts_go_totp_rollback. A second moves the foundation tables. Run Migrate
+Stop traffic before rollback. The first rollback moves passkey tables
+into accounts_go_passkey_rollback. The second moves factor tables into
+accounts_go_totp_rollback. The third moves the foundation tables. Run Migrate
 and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
 
+## Passkeys
+
+1. Run Migrate. Reserve public.passkey_credentials, public.passkey_ceremonies
+   and accounts_go_passkey_rollback. Use one RP ID per store. Keep that ID
+   stable so authenticators can find existing credentials.
+2. Call WithPasskeys on the service from New or NewWithTOTP. Use the returned
+   service. Without this call the handler has no passkey routes. Set all
+   PasskeyConfig fields as in the [example](../examples/basic/main.go).
+   Use an RP ID such as `example.org`, a display name such as `Example`,
+   exact origins such as `https://app.example.org` and a distinct cookie
+   name such as `__Host-passkey`. Mount a handler for each trusted origin.
+   Limit the `passkey` attempts by client at login begin and finish.
+3. Sign in. Send the session cookie and CSRF proof on both registration
+   requests. Call BeginRegistration with an empty body. Convert the
+   returned publicKey with PublicKeyCredential.parseCreationOptionsFromJSON.
+   Pass the result as publicKey to navigator.credentials.create. The browser
+   must create a resident credential and verify the user. The request asks
+   for no attestation. Send the credential's toJSON() result to FinishRegistration.
+4. Call ListPasskeys to see IDs and creation times. To sign in after logout,
+   call BeginPasskeyLogin. Convert publicKey with parseRequestOptionsFromJSON
+   and call navigator.credentials.get without a username. Post the credential
+   JSON to FinishPasskeyLogin. Only 200 starts a session. If TOTP is active,
+   verification at enrollment and in this assertion satisfies both factors.
+   Otherwise an enrolled account receives 202. Use CompleteLogin as above.
+5. Call RemovePasskey with the ID and CSRF proof. A password or another
+   passkey must remain. Authenticator and recovery codes do not count.
+   A 409 leaves the credential in place. Removal invalidates pending
+   challenges for that key.
+
+Complete each ceremony within five minutes in the same browser and origin.
+Registration also requires the same session. A new begin replaces the
+HttpOnly ceremony cookie. A finish spends it even on failure. Retry from
+begin. Finish accepts up to 64 KiB. See the [HTTP contract](../api/openapi.yaml).
+
+Custom stores implement PasskeyStore. Save only the browser cookie digest.
+Use the 16 raw account UUID bytes as the handle. Decode unpadded base64url
+IDs to bytes. Preserve COSE public keys, transports, 16-byte AAGUIDs,
+attestation type, timestamps and backup flags. Set uv_initialized only for
+known verified enrollment. Accept two zero counts or a strict increase.
+Under the account lock, verify the current key and save the count and
+backup state with the session or challenge. For passkey challenges,
+password_digest holds a binding to the credential ID, key and creation
+time. Recheck that binding before spending a second factor.
+
 ## Planned extensions
 
-- Use go-webauthn with UUID user handles, unique credential IDs, public keys,
-  counters and expiring single-use challenges bound to origin and RP ID.
 - Use go-oidc with state, nonce, PKCE and browser binding. Validate issuer,
   audience, signature and expiry. Store unique issuer and subject pairs.
   Require explicit authenticated linking for Google, Microsoft, Apple and

@@ -60,7 +60,54 @@ ersetze o durch 0 sowie i und l durch 1. Neue Codes haben vier Gruppen
 mit je fünf Crockford-Zeichen. Für den Import reichen auch zwei Gruppen.
 
 Stoppe vor dem Rollback den Datenverkehr. Der erste Schritt verschiebt
-nur die TOTP-Tabellen nach accounts_go_totp_rollback, der zweite die
+die Passkey-Tabellen nach accounts_go_passkey_rollback, der zweite die
+TOTP-Tabellen nach accounts_go_totp_rollback und der dritte die
 Basistabellen. Führe Migrate aus und stelle die Schlüssel wieder her,
 bevor du Anfragen zulässt. Ältere Versionen mit reiner Passwortprüfung
 dürfen keine Konten mit aktivem TOTP bedienen.
+
+## Passkeys
+
+1. Führe Migrate aus. Reserviere public.passkey_credentials,
+   public.passkey_ceremonies und accounts_go_passkey_rollback. Verwende
+   pro Speicher eine feste RP-ID, damit die Geräte ihre Passkeys finden.
+2. Rufe nach New oder NewWithTOTP die Methode WithPasskeys auf. Nur der
+   zurückgegebene Dienst stellt die Passkey-Routen bereit. Setze wie im
+   [Beispiel](../../examples/basic/main.go) alle Felder von PasskeyConfig.
+   Für die RP-ID `example.org` eignen sich der Anzeigename `Example`, die
+   Origin `https://app.example.org` und ein eigenes Cookie `__Host-passkey`.
+   Binde für jede erlaubte HTTPS-Origin einen Handler ein. Begrenze die
+   Versuche mit dem Schlüssel `passkey` pro Client bei beiden Anmeldeschritten.
+3. Melde dich an. Sende bei beiden Registrierungsschritten das Sitzungscookie
+   und den CSRF-Nachweis. Rufe BeginRegistration ohne Inhalt auf. Wandle
+   publicKey mit PublicKeyCredential.parseCreationOptionsFromJSON um und
+   übergib das Ergebnis als publicKey an navigator.credentials.create.
+   Das Gerät muss den Passkey auffindbar speichern und dich verifizieren.
+   Die Anfrage verlangt keine Attestierung. Sende das Ergebnis von toJSON()
+   an FinishRegistration.
+4. Prüfe ID und Erstellungszeit mit ListPasskeys. Melde dich ab und rufe
+   BeginPasskeyLogin auf. Wandle publicKey mit parseRequestOptionsFromJSON
+   um und rufe navigator.credentials.get ohne Benutzernamen auf. Sende das
+   Ergebnis von toJSON() an FinishPasskeyLogin. Nur 200 startet eine Sitzung.
+   Bei aktivem TOTP genügt der Passkey, wenn das Gerät dich bei der Einrichtung
+   und jetzt verifiziert hat. Bei 202 schließt du die Anmeldung wie oben mit
+   CompleteLogin ab.
+5. Entferne einen Passkey mit RemovePasskey, ID und CSRF-Nachweis. Ohne
+   Passwort oder weiteren Passkey bleibt er erhalten und du erhältst 409.
+   TOTP und Wiederherstellungscodes zählen nicht. Nach dem Entfernen kannst
+   du offene Anmeldungen mit diesem Passkey nicht mehr abschließen.
+
+Schließe jeden Vorgang innerhalb von fünf Minuten im selben Browser und
+unter derselben Origin ab. Bleibe bei der Registrierung in derselben Sitzung.
+Ein neuer Start ersetzt das HttpOnly-Cookie. Der Abschluss verbraucht es
+auch bei Fehlern und nimmt bis zu 64 KiB an. Beginne danach von vorn.
+
+Implementiere für eigene Speicher PasskeyStore. Speichere nur den Hash
+des Cookies. Verwende die 16 Bytes der Konto-UUID als Benutzerkennung.
+Dekodiere IDs aus Base64url ohne Füllzeichen. Übernimm COSE-Schlüssel,
+Transportwege, AAGUID (16 Bytes), Attestierungstyp, Zeitstempel und
+Backup-Flags. Setze uv_initialized nur bei belegter Verifizierung während
+der Einrichtung. Der Zähler muss steigen oder bei null bleiben. Sperre das
+Konto, prüfe den aktuellen Schlüssel und speichere Zähler und Backup-Status
+mit der Sitzung oder Challenge. Prüfe vor dem zweiten Faktor, ob die Bindung
+in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
