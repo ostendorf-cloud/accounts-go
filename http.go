@@ -40,6 +40,16 @@ func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, e
 	if p := s.passkeys; p != nil && (!s.supports(origin) || p.cookie == sessionName || p.cookie == csrfName) {
 		return nil, ErrInvalid
 	}
+	if o := s.oidc; o != nil {
+		if o.cookie == sessionName || o.cookie == csrfName {
+			return nil, ErrInvalid
+		}
+		for _, p := range o.providers {
+			if !strings.HasPrefix(p.RedirectURI, origin+"/") {
+				return nil, ErrInvalid
+			}
+		}
+	}
 	a := &adapter{s, origin, sessionName, csrfName, make(map[string]map[string]http.HandlerFunc)}
 	return api.HandlerWithOptions(a, api.StdHTTPServerOptions{BaseRouter: a, ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) { failure(w, ErrInvalid) }}), nil
 }
@@ -47,6 +57,9 @@ func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, e
 // Keep generated registrations so route errors have the same JSON shape.
 func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
 	method, path, _ := strings.Cut(pattern, " ")
+	if a.service.oidc == nil && strings.Contains(path, "/oidc/") {
+		return
+	}
 	if a.service.passkeys == nil && strings.Contains(path, "/passkeys") {
 		return
 	}
@@ -59,6 +72,29 @@ func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.R
 func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	routes := a.routes[r.URL.Path]
+	expectedOrigin := a.origin
+	if id, ok := strings.CutPrefix(r.URL.Path, "/v1/oidc/"); ok {
+		routes = nil
+		if id, ok = strings.CutSuffix(id, "/callback"); ok && a.service.oidc != nil {
+			if p := a.service.oidc.providers[id]; p != nil {
+				r.SetPathValue("provider", id)
+				w.Header().Set("Referrer-Policy", "no-referrer")
+				method := http.MethodGet
+				if p.Issuer == appleIssuer {
+					method = http.MethodPost
+					expectedOrigin = appleIssuer
+				}
+				routes = map[string]http.HandlerFunc{method: a.routes["/v1/oidc/{provider}/callback"][method]}
+				if r.Method == method {
+					a.oidcCookie(w, p, "")
+					if len(r.URL.RawQuery) > 8192 {
+						problem(w, 413, "large")
+						return
+					}
+				}
+			}
+		}
+	}
 	const prefix = "/v1/accounts/current/passkeys/"
 	if id, ok := strings.CutPrefix(r.URL.Path, prefix); ok && id != "" && !strings.Contains(id, "/") {
 		routes = a.routes[prefix+"{credentialId}"]
@@ -79,7 +115,7 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, 405, "method")
 		return
 	}
-	if r.Method != "GET" && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != a.origin) {
+	if r.Method != "GET" && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != expectedOrigin) {
 		switch r.URL.Path {
 		case "/v1/accounts/current/passkeys/registration/finish", "/v1/sessions/passkeys/finish":
 			a.ceremonyCookie(w, "")
@@ -474,4 +510,89 @@ func (a *adapter) RemovePasskey(w http.ResponseWriter, r *http.Request, id api.C
 		return
 	}
 	w.WriteHeader(204)
+}
+
+func (a *adapter) oidcCookie(w http.ResponseWriter, p *provider, value string) {
+	c := &http.Cookie{Name: a.service.oidc.cookie, Value: value, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteLaxMode, MaxAge: 300}
+	if p.Issuer == appleIssuer {
+		c.SameSite = http.SameSiteNoneMode
+	}
+	if value == "" {
+		c.MaxAge = -1
+	}
+	http.SetCookie(w, c)
+}
+
+func (a *adapter) StartOIDC(w http.ResponseWriter, r *http.Request, _ api.StartOIDCParams) {
+	a.providerStart(w, r, false)
+}
+
+func (a *adapter) StartOIDCLink(w http.ResponseWriter, r *http.Request, _ api.StartOIDCLinkParams) {
+	a.providerStart(w, r, true)
+}
+
+func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, link bool) {
+	var choice api.ProviderChoice
+	if !readBody(w, r, &choice, "provider") {
+		return
+	}
+	var start OIDCStart
+	var err error
+	if link {
+		start, err = a.service.StartOIDCLink(r.Context(), choice.Provider, cookie(r, a.token), a.proof(r))
+	} else {
+		start, err = a.service.StartOIDC(r.Context(), choice.Provider)
+	}
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	a.oidcCookie(w, a.service.oidc.providers[choice.Provider], start.Browser)
+	respond(w, 200, api.Authorization{AuthorizationUrl: start.URL})
+}
+
+func (a *adapter) OIDCCallback(w http.ResponseWriter, r *http.Request, id string, _ api.OIDCCallbackParams) {
+	if r.ContentLength != 0 {
+		failure(w, ErrInvalid)
+		return
+	}
+	a.callback(w, r, id, r.URL.RawQuery)
+}
+
+func (a *adapter) AppleCallback(w http.ResponseWriter, r *http.Request, id string, _ api.AppleCallbackParams) {
+	if r.URL.RawQuery != "" {
+		failure(w, ErrInvalid)
+		return
+	}
+	typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || typ != "application/x-www-form-urlencoded" || len(r.Header.Values("Content-Type")) != 1 {
+		problem(w, 415, "media")
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
+	if err != nil {
+		problem(w, 413, "large")
+		return
+	}
+	a.callback(w, r, id, string(data))
+}
+
+func (a *adapter) callback(w http.ResponseWriter, r *http.Request, id, raw string) {
+	v, err := url.ParseQuery(raw)
+	invalid := err != nil || v.Get("state") == "" || v.Has("code") == v.Has("error") || v.Get("code") == "" && v.Get("error") == "" || v.Has("iss") && v.Get("iss") != a.service.oidc.providers[id].Issuer
+	for _, values := range v {
+		if len(values) != 1 {
+			invalid = true
+		}
+	}
+	if invalid {
+		failure(w, ErrInvalid)
+		return
+	}
+	g, err := a.service.CompleteOIDC(r.Context(), id, cookie(r, a.service.oidc.cookie), v.Get("state"), v.Get("code"))
+	if err == nil && g.Token == "" {
+		w.WriteHeader(204)
+		return
+	}
+	a.loginResult(w, g, err, 200)
 }

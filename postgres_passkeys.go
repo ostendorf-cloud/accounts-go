@@ -108,13 +108,23 @@ func (p postgresStore) RegisterPasskey(ctx context.Context, c Credential, h [32]
 }
 
 func (p postgresStore) RemovePasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte) error {
-	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, _ time.Time) error {
+	return p.RemoveWithIdentities(ctx, c, h, clock, id, nil)
+}
+
+func (p postgresStore) RemoveWithIdentities(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, usableIssuers func(time.Time) []string) error {
+	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
 		n, err := q.DeleteKey(ctx, db.DeleteKeyParams{AccountID: c.ID, CredentialID: id})
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			return ErrUnauthorized
+		}
+		if usableIssuers != nil {
+			usable, err := q.HasIdentity(ctx, db.HasIdentityParams{AccountID: c.ID, Issuers: usableIssuers(now)})
+			if err != nil || usable {
+				return err
+			}
 		}
 		if password.Usable(c.PasswordHash) {
 			return nil
@@ -153,6 +163,21 @@ func checkBinding(ctx context.Context, q *db.Queries, c Credential, digest []byt
 		hash := sha256.Sum256([]byte(*c.PasswordHash))
 		if bytes.Equal(hash[:], digest) {
 			return nil
+		}
+	}
+	for offset := int32(0); ; offset += keyBatchSize {
+		rows, err := q.IdentityBindings(ctx, db.IdentityBindingsParams{AccountID: c.ID, Limit: keyBatchSize, Offset: offset})
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			d := identityDigest(Identity{r.Issuer, r.Subject}, r.CreatedAt)
+			if bytes.Equal(d[:], digest) {
+				return nil
+			}
+		}
+		if len(rows) < keyBatchSize {
+			break
 		}
 	}
 	page := db.KeyBindingsParams{AccountID: c.ID, CredentialID: []byte{}, Limit: keyBatchSize}

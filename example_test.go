@@ -64,3 +64,15 @@ func ExampleService_CompleteLogin() {
 	}
 	_ = login
 }
+
+// Register the exact callback with the realm before starting the app.
+func ExampleService_WithOIDC() {
+	configure := func(ctx context.Context, s *Service, secret string) (*Service, error) {
+		return s.WithOIDC(ctx, "__Host-oidc", OIDCProvider{
+			ID: "work", Issuer: "https://id.example.org/realms/work",
+			ClientID: "example", ClientSecret: secret, AuthMethod: "client_secret_basic",
+			RedirectURI: "https://app.example.org/auth/v1/oidc/work/callback",
+		})
+	}
+	_ = configure
+}

@@ -22,6 +22,31 @@ type Account struct {
 	UpdatedAt       time.Time
 }
 
+type OidcAttempt struct {
+	StateHash   []byte
+	BrowserHash []byte
+	NonceHash   []byte
+	ProviderID  string
+	Issuer      string
+	ClientID    string
+	RedirectUri string
+	ConfigHash  []byte
+	Kind        string
+	Method      string
+	Verifier    *string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+type OidcIdentity struct {
+	Issuer    string
+	Subject   string
+	AccountID uuid.UUID
+	CreatedAt time.Time
+}
+
 type PasskeyCeremony struct {
 	BrowserHash []byte
 	Kind        string

@@ -487,3 +487,132 @@ func TestPasskeyHTTP(t *testing.T) {
 	request("DELETE", keys+"/"+key.Id, nil, 204)
 	prove(ch, codes.Codes[2], 401)
 }
+
+func TestOIDCHTTP(t *testing.T) {
+	for _, issuer := range []string{"https://accounts.google.com", appleIssuer} {
+		t.Run(issuer, func(t *testing.T) {
+			ctx := t.Context()
+			base, err := NewWithTOTP(config(NewPostgres(database(t))), testKeys())
+			must(t, err)
+			s, f := testProvider(t, base, issuer)
+			_, err = s.Handler(appOrigin, "__Host-oidc", "__Host-proof")
+			expectError(t, err, ErrInvalid)
+			h, err := s.Handler(appOrigin, "__Host-session", "__Host-proof")
+			must(t, err)
+			const login = "/v1/sessions/oidc/start"
+			const link = "/v1/accounts/current/oidc/start"
+			const path = "/v1/oidc/demo/callback"
+			const choice = `{"provider":"demo"}`
+			var current Grant
+			var browser *http.Cookie
+			call := func(method, target, origin, body string, want int) *http.Response {
+				t.Helper()
+				r := httptest.NewRequest(method, target, strings.NewReader(body))
+				r.Header.Set("Content-Type", "application/json")
+				if method == "POST" && strings.HasPrefix(target, path) {
+					r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				}
+				if origin != "" {
+					r.Header.Set("Origin", origin)
+				}
+				if browser != nil {
+					r.AddCookie(browser)
+				}
+				if target == link && current.Token != "" {
+					r.AddCookie(&http.Cookie{Name: "__Host-session", Value: current.Token})
+					r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: current.CSRF})
+					r.Header.Set("X-CSRF-Token", current.CSRF)
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != want {
+					t.Fatalf("%s expected %d got %d", method, want, w.Code)
+				}
+				res := w.Result()
+				t.Cleanup(func() { must(t, res.Body.Close()) })
+				return res
+			}
+			call("POST", login, "https://other.example.org", choice, 403)
+			call("POST", login, appOrigin, `{"provider":"other"}`, 400)
+			call("POST", link, appOrigin, choice, 401)
+			start := func(target string) string {
+				t.Helper()
+				res := call("POST", target, appOrigin, choice, 200)
+				var data api.Authorization
+				must(t, json.NewDecoder(res.Body).Decode(&data))
+				f.prepare(t, data.AuthorizationUrl)
+				if len(res.Cookies()) != 1 {
+					t.Fatal("start cookie")
+				}
+				browser = res.Cookies()[0]
+				mode := http.SameSiteLaxMode
+				if issuer == appleIssuer {
+					mode = http.SameSiteNoneMode
+				}
+				if browser.Name != "__Host-oidc" || !browser.HttpOnly || !browser.Secure || browser.Path != "/" || browser.MaxAge != 300 || browser.SameSite != mode {
+					t.Fatal("proof attributes")
+				}
+				return "state=" + f.params.Get("state")
+			}
+			finish := func(data string, want int) *http.Response {
+				t.Helper()
+				var res *http.Response
+				if issuer == appleIssuer {
+					res = call("POST", path, issuer, data, want)
+				} else {
+					res = call("GET", path+"?"+data, "", "", want)
+				}
+				cookies := res.Cookies()
+				if len(cookies) == 0 || cookies[0].Name != "__Host-oidc" || cookies[0].MaxAge != -1 || want != 200 && len(cookies) != 1 {
+					t.Fatal("callback cookies")
+				}
+				return res
+			}
+			state := start(login)
+			if issuer == appleIssuer {
+				call("GET", path, "", "", 405)
+				call("POST", path, appOrigin, state, 403)
+				call("POST", path, issuer, strings.Repeat("x", 8193), 413)
+			} else {
+				call("POST", path, appleIssuer, state, 405)
+			}
+			finish(state+"&code=approved&error=refused", 400)
+			finish(state+"&code=approved&code=other", 400)
+			finish(state+"&error=refused", 401)
+			finish(state+"&code=approved", 401)
+			state = start(login)
+			proof := browser
+			browser = nil
+			finish(state+"&code=approved", 401)
+			browser = proof
+			result := finish(state+"&code=approved", 200)
+			for _, c := range result.Cookies()[1:] {
+				if c.SameSite != http.SameSiteStrictMode {
+					t.Fatal("session cookie")
+				}
+				if c.Name == "__Host-session" {
+					current.Token = c.Value
+				} else {
+					current.CSRF = c.Value
+				}
+			}
+			finish(state+"&code=approved", 401)
+			f.claims["sub"] = "second"
+			state = start(link)
+			finish(state+"&code=approved", 204)
+			setup, err := s.BeginTOTP(ctx, current.Token, current.CSRF)
+			must(t, err)
+			_, err = s.ConfirmTOTP(ctx, current.Token, current.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+			must(t, err)
+			finish(start(login)+"&code=approved", 202)
+			state = start(link)
+			must(t, s.Logout(ctx, current.Token, current.CSRF))
+			f.claims["sub"] = "third"
+			finish(state+"&code=approved", 401)
+			state = start(login)
+			c := s.cfg.Clock.(*clock)
+			c.now = c.now.Add(5 * time.Minute)
+			finish(state+"&code=approved", 401)
+		})
+	}
+}

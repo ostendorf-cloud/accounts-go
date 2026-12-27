@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package accounts
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
+	"golang.org/x/oauth2"
+)
+
+const (
+	appOrigin = "https://example.org"
+	tenantID  = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+)
+
+type testIssuer struct {
+	key          *rsa.PrivateKey
+	clock        Clock
+	config       OIDCProvider
+	params       url.Values
+	claims       jwt.MapClaims
+	keyIssuer    string
+	badSignature bool
+}
+
+func (f *testIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
+	issuer := f.config.Issuer
+	var body any
+	switch r.URL.String() {
+	case issuer + "/.well-known/openid-configuration":
+		body = map[string]any{"issuer": issuer, "authorization_endpoint": issuer + "/auth", "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}}
+	case issuer + "/keys":
+		key := jose.JSONWebKey{Key: &f.key.PublicKey, KeyID: "demo", Use: "sig"}
+		data, err := json.Marshal(key)
+		if err != nil {
+			return nil, err
+		}
+		var obj map[string]any
+		if err = json.Unmarshal(data, &obj); err != nil {
+			return nil, err
+		}
+		obj["issuer"] = f.keyIssuer
+		body = map[string]any{"keys": []any{obj}}
+	case issuer + "/token":
+		if r.Method != "POST" || r.ParseForm() != nil || r.Form.Get("code") != "approved" || r.Form.Get("redirect_uri") != f.config.RedirectURI || r.Form.Get("grant_type") != "authorization_code" {
+			return nil, ErrInvalid
+		}
+		client, secret, _ := r.BasicAuth()
+		if f.config.AuthMethod == "client_secret_post" {
+			client, secret = r.Form.Get("client_id"), r.Form.Get("client_secret")
+		}
+		if client != f.config.ClientID || secret != f.config.ClientSecret {
+			return nil, ErrInvalid
+		}
+		verifier := r.Form.Get("code_verifier")
+		if issuer == appleIssuer {
+			if verifier != "" || f.params.Has("code_challenge") || f.params.Get("response_mode") != "form_post" {
+				return nil, ErrInvalid
+			}
+		} else if verifier == "" || f.params.Get("code_challenge_method") != "S256" || oauth2.S256ChallengeFromVerifier(verifier) != f.params.Get("code_challenge") {
+			return nil, ErrInvalid
+		}
+		claims := jwt.MapClaims{"sub": "person", "aud": client, "iss": issuer, "nonce": f.params.Get("nonce"), "exp": f.clock.Now().Add(time.Minute).Unix(), "tid": tenantID}
+		for k, v := range f.claims {
+			claims[k] = v
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = "demo"
+		raw, err := token.SignedString(f.key)
+		if err != nil {
+			return nil, err
+		}
+		if f.badSignature {
+			raw += "bad"
+		}
+		body = map[string]string{"access_token": "unused", "id_token": raw}
+	default:
+		return nil, ErrInvalid
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+}
+
+func testProvider(t *testing.T, s *Service, issuer string) (*Service, *testIssuer) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	must(t, err)
+	c := OIDCProvider{ID: "demo", Issuer: issuer, ClientID: "app", ClientSecret: "example", AuthMethod: "client_secret_basic", RedirectURI: appOrigin + "/v1/oidc/demo/callback"}
+	if issuer == appleIssuer {
+		signing, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		must(t, err)
+		c.AppleKey = &signing.PublicKey
+		c.AuthMethod = "client_secret_post"
+		now := s.cfg.Clock.Now()
+		for _, life := range []time.Duration{180*24*time.Hour + time.Second, 180 * 24 * time.Hour} {
+			token := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{"sub": c.ClientID, "iss": "team", "aud": appleIssuer, "iat": now.Unix(), "exp": now.Add(life).Unix()})
+			c.ClientSecret, err = token.SignedString(signing)
+			must(t, err)
+			if c.usable(now) != (life == 180*24*time.Hour) || c.usable(now.Add(life)) {
+				t.Fatal("Apple validity")
+			}
+		}
+	}
+	f := &testIssuer{key: key, clock: s.cfg.Clock, config: c, keyIssuer: issuer, claims: jwt.MapClaims{"email": "New@example.org", "email_verified": true}}
+	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{Transport: f})
+	service, err := s.WithOIDC(ctx, "__Host-oidc", c)
+	must(t, err)
+	return service, f
+}
+
+func (f *testIssuer) prepare(t *testing.T, raw string) {
+	t.Helper()
+	u, err := url.Parse(raw)
+	must(t, err)
+	f.params = u.Query()
+	if f.params.Get("scope") != "openid email" || f.params.Get("nonce") == "" || f.params.Get("nonce") == f.params.Get("state") || f.params.Get("response_type") != "code" {
+		t.Fatal("authorization parameters")
+	}
+}
+
+func (f *testIssuer) login(t *testing.T, s *Service) (Grant, error) {
+	t.Helper()
+	start, err := s.StartOIDC(t.Context(), "demo")
+	must(t, err)
+	f.prepare(t, start.URL)
+	return s.CompleteOIDC(t.Context(), "demo", start.Browser, f.params.Get("state"), "approved")
+}
+
+func TestProviders(t *testing.T) {
+	pool := database(t)
+	ctx := t.Context()
+	cfg := config(NewPostgres(pool))
+	base, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	_, err = base.StartOIDC(ctx, "demo")
+	expectError(t, err, ErrInvalid)
+	owners := make(map[uuid.UUID]string)
+	for _, issuer := range []string{"https://accounts.google.com", "https://id.example.org/realms/demo", appleIssuer, microsoftBase + tenantID + "/v2.0", microsoftBase + "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/v2.0"} {
+		t.Run(issuer, func(t *testing.T) {
+			s, f := testProvider(t, base, issuer)
+			tenant := s.oidc.providers["demo"].tenant
+			if tenant != "" {
+				f.claims["tid"] = "wrong"
+				_, err := f.login(t, s)
+				expectError(t, err, ErrUnauthorized)
+				f.claims["tid"] = tenant
+				f.keyIssuer = "wrong"
+				_, err = f.login(t, s)
+				expectError(t, err, ErrUnauthorized)
+				f.keyIssuer = microsoftBase + "{tenantid}/v2.0"
+			}
+			address := strings.ReplaceAll(strings.TrimPrefix(issuer, "https://"), "/", "-") + "@example.org"
+			f.claims["email"] = address
+			g, err := f.login(t, s)
+			must(t, err)
+			if other, ok := owners[g.Account.ID]; ok {
+				t.Fatalf("same account for issuers %s and %s", other, issuer)
+			}
+			owners[g.Account.ID] = issuer
+			if g.Account.Email != address {
+				t.Fatalf("got address %q, want %q", g.Account.Email, address)
+			}
+			var count int
+			must(t, pool.QueryRow(ctx, "SELECT count(*) FROM accounts WHERE id=$1 AND password_hash IS NULL AND email_verified_at IS NULL", g.Account.ID).Scan(&count))
+			if count != 1 {
+				t.Fatal("unexpected confirmation or password")
+			}
+			for _, email := range []any{nil, "changed@example.org"} {
+				f.claims["email"] = email
+				repeat, err := f.login(t, s)
+				must(t, err)
+				if repeat.Account != g.Account {
+					t.Fatal("changed owner")
+				}
+			}
+		})
+	}
+}
+
+func TestOIDCClaims(t *testing.T) {
+	base, err := New(config(NewPostgres(database(t))))
+	must(t, err)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	for _, name := range []string{"iss", "aud", "nonce", "azp", "sub", "exp", "email", "signature", "party"} {
+		t.Run(name, func(t *testing.T) {
+			f.claims = jwt.MapClaims{"email": "new@example.org", name: "wrong"}
+			f.badSignature = name == "signature"
+			switch name {
+			case "sub":
+				f.claims[name] = ""
+			case "exp":
+				f.claims[name] = f.clock.Now().Unix()
+			case "party":
+				f.claims["aud"] = []string{"app", "other"}
+			}
+			_, err := f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+		})
+	}
+}
+
+func TestIdentityLifecycle(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	allowed, admit := true, true
+	cfg.Allow = func(context.Context, string) bool { return allowed }
+	cfg.Admit = func(context.Context, Account) bool { return admit }
+	base, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	g, err := s.Signup(ctx, "new@example.org", factorPassword)
+	must(t, err)
+	_, err = f.login(t, s)
+	expectError(t, err, ErrUnauthorized)
+	allowed = false
+	_, err = s.StartOIDC(ctx, "demo")
+	expectError(t, err, ErrLimited)
+	allowed = true
+	admit = false
+	_, err = f.login(t, s)
+	expectError(t, err, ErrForbidden)
+	admit = true
+	link, err := s.StartOIDCLink(ctx, "demo", g.Token, g.CSRF)
+	must(t, err)
+	f.prepare(t, link.URL)
+	linked, err := s.CompleteOIDC(ctx, "demo", link.Browser, f.params.Get("state"), "approved")
+	must(t, err)
+	if linked.Token != "" {
+		t.Fatal("link granted session")
+	}
+	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF)
+	must(t, err)
+	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, cfg.Clock.Now()))
+	must(t, err)
+	admit = false
+	_, err = f.login(t, s)
+	expectError(t, err, ErrForbidden)
+	admit = true
+	pending, err := f.login(t, s)
+	var ch *ChallengeRequired
+	if !errors.As(err, &ch) || pending.Token != "" {
+		t.Fatal("missing challenge", err)
+	}
+	done, err := s.CompleteLogin(ctx, ch.Challenge, Proof{RecoveryCode: codes.Codes[0]})
+	must(t, err)
+	if done.Account != g.Account {
+		t.Fatal("wrong owner")
+	}
+}

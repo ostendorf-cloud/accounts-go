@@ -36,6 +36,9 @@ type passkeyService struct {
 // WithPasskeys returns a copy with registration and discoverable login enabled.
 func (s *Service) WithPasskeys(c PasskeyConfig) (*Service, error) {
 	store, ok := s.cfg.Store.(PasskeyStore)
+	if s.oidc != nil && s.oidc.cookie == c.CookieName {
+		return nil, ErrInvalid
+	}
 	suffix, _ := publicsuffix.PublicSuffix(c.RPID)
 	if !ok || !validDomain(c.RPID) || suffix == c.RPID && c.RPID != "localhost" || strings.TrimSpace(c.DisplayName) == "" || !valid(c.DisplayName, 1) || !hostCookie(c.CookieName) || len(c.Origins) == 0 {
 		return nil, ErrInvalid
@@ -265,6 +268,9 @@ func (s *Service) RemovePasskey(ctx context.Context, token, csrf, id string) err
 	raw, err := decodeCredentialID(id)
 	if err != nil {
 		return err
+	}
+	if s.oidc != nil {
+		return s.oidc.RemoveWithIdentities(ctx, c, h, s.cfg.Clock, raw, s.oidc.usableIssuers)
 	}
 	return s.passkeys.RemovePasskey(ctx, c, h, s.cfg.Clock, raw)
 }

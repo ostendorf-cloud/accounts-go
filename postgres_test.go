@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,8 +58,8 @@ func database(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func TestPopulatedFoundationUpgrade(t *testing.T) {
-	t.Parallel()
+func databaseAt(t *testing.T, version int64) *pgxpool.Pool {
+	t.Helper()
 	ctx := t.Context()
 	pool := emptyDatabase(t)
 	db := stdlib.OpenDBFromPool(pool)
@@ -66,8 +67,15 @@ func TestPopulatedFoundationUpgrade(t *testing.T) {
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("internal/postgres/migrations"),
 		goose.WithTableName("accounts_go_version"), goose.WithDisableGlobalRegistry(true))
 	must(t, err)
-	_, err = provider.UpTo(ctx, 20261227083824)
+	_, err = provider.UpTo(ctx, version)
 	must(t, err)
+	return pool
+}
+
+func TestPopulatedFoundationUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261227083824)
 
 	service, err := New(config(NewPostgres(pool)))
 	must(t, err)
@@ -83,9 +91,41 @@ func TestPopulatedFoundationUpgrade(t *testing.T) {
 	}
 }
 
+func TestPopulatedPasskeyUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261227104136)
+	s, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	s, err = s.WithPasskeys(rpConfig())
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+	var fresh bool
+	must(t, pool.QueryRow(ctx, `SELECT to_regnamespace('accounts_go_oidc_rollback') IS NULL
+ AND to_regclass('public.oidc_identities') IS NULL AND to_regclass('public.oidc_attempts') IS NULL`).Scan(&fresh))
+	if !fresh {
+		t.Fatal("expected a schema without OIDC")
+	}
+	must(t, Migrate(ctx, pool))
+	current, err := s.Current(ctx, g.Token)
+	must(t, err)
+	login, err := assertion(t, s, key, 13, 1)()
+	must(t, err)
+	if current != g.Account || login.Account != g.Account {
+		t.Fatal("upgrade changed the account or its passkey")
+	}
+	provider, issuer := testProvider(t, s, "https://accounts.google.com")
+	_, err = issuer.login(t, provider)
+	must(t, err)
+}
+
 func TestStorage(t *testing.T) {
 	pool := database(t)
 	ctx := t.Context()
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	store := NewPostgres(pool)
@@ -125,10 +165,16 @@ func TestStorage(t *testing.T) {
 	must(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO passkey_ceremonies VALUES ($1,'register','example.org','https://example.org',$2,$3,'{}',$4,$5)`, make([]byte, 32), c.ID, s.ID, now, now.Add(5*time.Minute))
 	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO oidc_identities VALUES ('issuer','subject',$1,$2)`, c.ID, now)
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO oidc_attempts VALUES ($1,$1,$1,'demo','issuer','client','redirect',$1,'link','S256','proof',$2,$3,$4,$5)`, make([]byte, 32), c.ID, s.ID, now, now.Add(5*time.Minute))
+	must(t, err)
 	snapshot := func() string {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(i)) FROM oidc_identities i),
+ (SELECT jsonb_agg(to_jsonb(o)) FROM oidc_attempts o),
  (SELECT jsonb_agg(to_jsonb(k) ORDER BY credential_id) FROM passkey_credentials k),
  (SELECT jsonb_agg(to_jsonb(p) ORDER BY browser_hash) FROM passkey_ceremonies p),
  (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM totp_enrollments e),
@@ -137,14 +183,25 @@ func TestStorage(t *testing.T) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	before := snapshot()
 	must(t, Rollback(ctx, pool))
 	var hidden bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.oidc_identities') IS NULL AND to_regclass('public.oidc_attempts') IS NULL AND to_regclass('public.passkey_credentials') IS NOT NULL").Scan(&hidden))
+	if !hidden {
+		t.Fatal("OIDC rollback")
+	}
+	must(t, Migrate(ctx, pool))
+	must(t, Migrate(ctx, pool))
+	if before != snapshot() {
+		t.Fatal("OIDC restore")
+	}
+	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("passkey rollback")
@@ -153,6 +210,7 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
@@ -166,6 +224,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("tables still visible")
@@ -176,6 +235,8 @@ func TestStorage(t *testing.T) {
 		t.Fatal("round trip changed schema or data")
 	}
 	for _, stmt := range []string{
+		"UPDATE oidc_identities SET issuer=''", "UPDATE oidc_identities SET subject=''", "INSERT INTO oidc_identities SELECT * FROM oidc_identities", "UPDATE oidc_identities SET account_id=gen_random_uuid()",
+		"UPDATE oidc_attempts SET state_hash='x'", "UPDATE oidc_attempts SET browser_hash='x'", "UPDATE oidc_attempts SET nonce_hash='x'", "UPDATE oidc_attempts SET kind='login'", "UPDATE oidc_attempts SET account_id=NULL", "UPDATE oidc_attempts SET session_id=gen_random_uuid()", "UPDATE oidc_attempts SET verifier=NULL", "UPDATE oidc_attempts SET method='apple', verifier=NULL", "UPDATE oidc_attempts SET expires_at=created_at+interval '301 seconds'",
 		"UPDATE passkey_credentials SET credential_id=''", "UPDATE passkey_credentials SET public_key=''", "UPDATE passkey_credentials SET account_id=gen_random_uuid()", "UPDATE passkey_credentials SET sign_count=-1", "UPDATE passkey_credentials SET sign_count=4294967296", "UPDATE passkey_credentials SET aaguid='x'", "INSERT INTO passkey_credentials SELECT * FROM passkey_credentials",
 		"UPDATE passkey_ceremonies SET kind='login'", "UPDATE passkey_ceremonies SET kind='other'", "UPDATE passkey_ceremonies SET origin=''", "UPDATE passkey_ceremonies SET rp_id=''", "UPDATE passkey_ceremonies SET browser_hash='x'", "UPDATE passkey_ceremonies SET account_id=NULL", "UPDATE passkey_ceremonies SET session_id=NULL", "UPDATE passkey_ceremonies SET session_id=gen_random_uuid()", "UPDATE passkey_ceremonies SET expires_at=created_at", "UPDATE passkey_ceremonies SET expires_at=created_at+interval '301 seconds'",
 		"UPDATE totp_challenges SET challenge_hash='x'", "UPDATE totp_challenges SET password_digest='x'", "UPDATE totp_recovery_codes SET code_hash='x'", "UPDATE totp_enrollments SET session_id=NULL", "UPDATE totp_enrollments SET last_used_step=-1", "UPDATE totp_enrollments SET secret_ciphertext='x'", "UPDATE totp_enrollments SET key_version=''", "UPDATE accounts SET email=''", "UPDATE accounts SET email_key=''", "UPDATE sessions SET csrf_hash='x'", "UPDATE sessions SET token_hash='x'", "UPDATE sessions SET account_id=gen_random_uuid()",
@@ -299,5 +360,149 @@ func TestAtomicFactors(t *testing.T) {
 			must(t, a)
 			expectError(t, b, ErrUnauthorized)
 		})
+	}
+}
+
+func TestOIDCRaces(t *testing.T) {
+	ctx := t.Context()
+	pool := database(t)
+	store := NewPostgres(pool).(OIDCStore)
+	base, err := New(config(store))
+	must(t, err)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	race := func(a, b func() error) {
+		t.Helper()
+		results := make(chan error, 2)
+		go func() { results <- a() }()
+		go func() { results <- b() }()
+		first, second := <-results, <-results
+		if first != nil {
+			first, second = second, first
+		}
+		must(t, first)
+		expectError(t, second, ErrUnauthorized)
+	}
+	start, err := s.StartOIDC(ctx, "demo")
+	must(t, err)
+	f.prepare(t, start.URL)
+	finish := func() error {
+		_, err := s.CompleteOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved")
+		return err
+	}
+	race(finish, finish)
+	identity := Identity{f.config.Issuer, "another"}
+	create := func(email string) func() error {
+		return func() error {
+			_, err := s.issue(ctx, Credential{Account: Account{uuid.New(), email}, EmailKey: email}, func(ctx context.Context, c Credential, g Session) error {
+				return store.CreateIdentity(ctx, c, identity, g)
+			})
+			return err
+		}
+	}
+	race(create("one@example.org"), create("two@example.org"))
+	var accounts, sessions int
+	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM accounts),(SELECT count(*) FROM sessions)").Scan(&accounts, &sessions))
+	if accounts != 2 || sessions != 2 {
+		t.Fatal("partial signup")
+	}
+	left, err := store.Owner(ctx, identity)
+	must(t, err)
+	right, err := store.Owner(ctx, Identity{f.config.Issuer, "person"})
+	must(t, err)
+	link := func(c Credential, subject string) func() error {
+		t.Helper()
+		var sid uuid.UUID
+		must(t, pool.QueryRow(ctx, "SELECT id FROM sessions WHERE account_id=$1", c.ID).Scan(&sid))
+		return func() error { return store.LinkIdentity(ctx, c, sid, Identity{f.config.Issuer, subject}, s.cfg.Clock) }
+	}
+	race(link(left, "shared"), link(right, "shared"))
+	for _, tc := range []struct {
+		subject, sql string
+		c            Credential
+	}{
+		{"revoked", "UPDATE sessions SET revoked_at=now() WHERE account_id=$1", left},
+		{"deleted", "UPDATE accounts SET deleted_at=now() WHERE id=$1", right},
+	} {
+		attempt := link(tc.c, tc.subject)
+		tx, err := pool.Begin(ctx)
+		must(t, err)
+		_, err = tx.Exec(ctx, tc.sql, tc.c.ID)
+		must(t, err)
+		result := make(chan error, 1)
+		go func() { result <- attempt() }()
+		must(t, tx.Commit(ctx))
+		expectError(t, <-result, ErrUnauthorized)
+	}
+}
+
+func TestOIDCLastPasskey(t *testing.T) {
+	ctx := t.Context()
+	base, _, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	g, err := f.login(t, s)
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+	remove := func(s *Service) error { return s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id)) }
+	expectError(t, remove(base), ErrConflict)
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- remove(s) }()
+	}
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	must(t, a)
+	expectError(t, b, ErrUnauthorized)
+	_, err = f.login(t, s)
+	must(t, err)
+}
+
+type removalClock struct {
+	before  time.Time
+	expired atomic.Bool
+}
+
+func (c *removalClock) Now() time.Time {
+	if c.expired.Load() {
+		return c.before.Add(time.Second)
+	}
+	return c.before
+}
+
+func TestAppleExpiryDuringPasskeyRemoval(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	base, pool, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, appleIssuer)
+	clock := &removalClock{before: s.cfg.Clock.Now().Add(180*24*time.Hour - time.Second)}
+	s.cfg.Clock = clock
+	f.clock = clock
+	g, err := f.login(t, s)
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SELECT id FROM accounts WHERE id=$1 FOR UPDATE", g.Account.ID)
+	must(t, err)
+	result := make(chan error, 1)
+	go func() { result <- s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id)) }()
+	for waiting := false; !waiting; {
+		must(t, pool.QueryRow(ctx, `SELECT EXISTS (
+ SELECT FROM pg_stat_activity WHERE datname=current_database()
+ AND $1 = ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting))
+	}
+	clock.expired.Store(true)
+	must(t, tx.Commit(ctx))
+	expectError(t, <-result, ErrConflict)
+	keys, _, err := s.ListPasskeys(ctx, g.Token, 1, "")
+	must(t, err)
+	if len(keys) != 1 || keys[0].ID != encodeID(key.id) {
+		t.Fatal("lost the last passkey")
 	}
 }

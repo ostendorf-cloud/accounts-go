@@ -61,6 +61,31 @@ func (q *Queries) Active(ctx context.Context, arg ActiveParams) (ActiveRow, erro
 	return i, err
 }
 
+const attachIdentity = `-- name: AttachIdentity :execrows
+INSERT INTO public.oidc_identities(issuer,subject,account_id,created_at)
+VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING
+`
+
+type AttachIdentityParams struct {
+	Issuer    string
+	Subject   string
+	AccountID uuid.UUID
+	CreatedAt time.Time
+}
+
+func (q *Queries) AttachIdentity(ctx context.Context, arg AttachIdentityParams) (int64, error) {
+	result, err := q.db.Exec(ctx, attachIdentity,
+		arg.Issuer,
+		arg.Subject,
+		arg.AccountID,
+		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const beginFactor = `-- name: BeginFactor :exec
 INSERT INTO public.totp_enrollments(id,account_id,session_id,key_version,secret_ciphertext,pending_expires_at,failed_attempts,locked_until,created_at,updated_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
@@ -130,6 +155,54 @@ type ConsumeChallengeParams struct {
 func (q *Queries) ConsumeChallenge(ctx context.Context, arg ConsumeChallengeParams) error {
 	_, err := q.db.Exec(ctx, consumeChallenge, arg.ID, arg.AtTime)
 	return err
+}
+
+const consumeOIDC = `-- name: ConsumeOIDC :one
+DELETE FROM public.oidc_attempts WHERE state_hash=$1 AND browser_hash=$2 AND provider_id=$3 AND expires_at>$4
+RETURNING nonce_hash,issuer,client_id,redirect_uri,config_hash,kind,method,verifier,account_id,session_id
+`
+
+type ConsumeOIDCParams struct {
+	StateHash   []byte
+	BrowserHash []byte
+	ProviderID  string
+	ExpiresAt   time.Time
+}
+
+type ConsumeOIDCRow struct {
+	NonceHash   []byte
+	Issuer      string
+	ClientID    string
+	RedirectUri string
+	ConfigHash  []byte
+	Kind        string
+	Method      string
+	Verifier    *string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+}
+
+func (q *Queries) ConsumeOIDC(ctx context.Context, arg ConsumeOIDCParams) (ConsumeOIDCRow, error) {
+	row := q.db.QueryRow(ctx, consumeOIDC,
+		arg.StateHash,
+		arg.BrowserHash,
+		arg.ProviderID,
+		arg.ExpiresAt,
+	)
+	var i ConsumeOIDCRow
+	err := row.Scan(
+		&i.NonceHash,
+		&i.Issuer,
+		&i.ClientID,
+		&i.RedirectUri,
+		&i.ConfigHash,
+		&i.Kind,
+		&i.Method,
+		&i.Verifier,
+		&i.AccountID,
+		&i.SessionID,
+	)
+	return i, err
 }
 
 const createAccount = `-- name: CreateAccount :execrows
@@ -260,6 +333,90 @@ func (q *Queries) HasFactor(ctx context.Context, accountID uuid.UUID) (bool, err
 	return exists, err
 }
 
+const hasIdentity = `-- name: HasIdentity :one
+SELECT EXISTS(SELECT 1 FROM public.oidc_identities WHERE account_id=$1 AND issuer=ANY($2::text[]))
+`
+
+type HasIdentityParams struct {
+	AccountID uuid.UUID
+	Issuers   []string
+}
+
+func (q *Queries) HasIdentity(ctx context.Context, arg HasIdentityParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasIdentity, arg.AccountID, arg.Issuers)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const identityBindings = `-- name: IdentityBindings :many
+SELECT issuer,subject,created_at FROM public.oidc_identities WHERE account_id=$1
+ORDER BY issuer,subject LIMIT $2 OFFSET $3
+`
+
+type IdentityBindingsParams struct {
+	AccountID uuid.UUID
+	Limit     int32
+	Offset    int32
+}
+
+type IdentityBindingsRow struct {
+	Issuer    string
+	Subject   string
+	CreatedAt time.Time
+}
+
+func (q *Queries) IdentityBindings(ctx context.Context, arg IdentityBindingsParams) ([]IdentityBindingsRow, error) {
+	rows, err := q.db.Query(ctx, identityBindings, arg.AccountID, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IdentityBindingsRow
+	for rows.Next() {
+		var i IdentityBindingsRow
+		if err := rows.Scan(&i.Issuer, &i.Subject, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const identityOwner = `-- name: IdentityOwner :one
+SELECT a.id,a.email,a.email_key,a.password_hash,i.created_at FROM public.accounts a
+JOIN public.oidc_identities i ON i.account_id=a.id WHERE i.issuer=$1 AND i.subject=$2 AND a.deleted_at IS NULL
+`
+
+type IdentityOwnerParams struct {
+	Issuer  string
+	Subject string
+}
+
+type IdentityOwnerRow struct {
+	ID           uuid.UUID
+	Email        string
+	EmailKey     string
+	PasswordHash *string
+	CreatedAt    time.Time
+}
+
+func (q *Queries) IdentityOwner(ctx context.Context, arg IdentityOwnerParams) (IdentityOwnerRow, error) {
+	row := q.db.QueryRow(ctx, identityOwner, arg.Issuer, arg.Subject)
+	var i IdentityOwnerRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailKey,
+		&i.PasswordHash,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const keyBindings = `-- name: KeyBindings :many
 SELECT credential_id,public_key,created_at FROM public.passkey_credentials
 WHERE account_id=$1 AND credential_id > $2 ORDER BY credential_id LIMIT $3
@@ -367,6 +524,29 @@ func (q *Queries) KeyMetadata(ctx context.Context, arg KeyMetadataParams) ([]Key
 		return nil, err
 	}
 	return items, nil
+}
+
+const linkTarget = `-- name: LinkTarget :one
+SELECT id,email,email_key,password_hash FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
+`
+
+type LinkTargetRow struct {
+	ID           uuid.UUID
+	Email        string
+	EmailKey     string
+	PasswordHash *string
+}
+
+func (q *Queries) LinkTarget(ctx context.Context, id uuid.UUID) (LinkTargetRow, error) {
+	row := q.db.QueryRow(ctx, linkTarget, id)
+	var i LinkTargetRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailKey,
+		&i.PasswordHash,
+	)
+	return i, err
 }
 
 const lockAccount = `-- name: LockAccount :one
@@ -501,6 +681,22 @@ func (q *Queries) LockKey(ctx context.Context, arg LockKeyParams) (PasskeyCreden
 	return i, err
 }
 
+const lockLinkSession = `-- name: LockLinkSession :one
+SELECT expires_at FROM public.sessions WHERE account_id=$1 AND id=$2 AND revoked_at IS NULL FOR UPDATE
+`
+
+type LockLinkSessionParams struct {
+	AccountID uuid.UUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) LockLinkSession(ctx context.Context, arg LockLinkSessionParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, lockLinkSession, arg.AccountID, arg.ID)
+	var expires_at time.Time
+	err := row.Scan(&expires_at)
+	return expires_at, err
+}
+
 const lockSession = `-- name: LockSession :one
 SELECT id FROM public.sessions WHERE account_id=$1 AND token_hash=$2
 AND revoked_at IS NULL AND expires_at>$3 FOR UPDATE
@@ -549,6 +745,15 @@ DELETE FROM public.passkey_ceremonies WHERE expires_at<=$1
 
 func (q *Queries) PruneCeremonies(ctx context.Context, expiresAt time.Time) error {
 	_, err := q.db.Exec(ctx, pruneCeremonies, expiresAt)
+	return err
+}
+
+const pruneOIDC = `-- name: PruneOIDC :exec
+DELETE FROM public.oidc_attempts WHERE expires_at<=$1
+`
+
+func (q *Queries) PruneOIDC(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneOIDC, expiresAt)
 	return err
 }
 
@@ -718,6 +923,50 @@ func (q *Queries) SaveKey(ctx context.Context, arg SaveKeyParams) (int64, error)
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const saveOIDC = `-- name: SaveOIDC :exec
+INSERT INTO public.oidc_attempts(state_hash,browser_hash,nonce_hash,provider_id,issuer,client_id,redirect_uri,config_hash,kind,method,verifier,account_id,session_id,created_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+`
+
+type SaveOIDCParams struct {
+	StateHash   []byte
+	BrowserHash []byte
+	NonceHash   []byte
+	ProviderID  string
+	Issuer      string
+	ClientID    string
+	RedirectUri string
+	ConfigHash  []byte
+	Kind        string
+	Method      string
+	Verifier    *string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+func (q *Queries) SaveOIDC(ctx context.Context, arg SaveOIDCParams) error {
+	_, err := q.db.Exec(ctx, saveOIDC,
+		arg.StateHash,
+		arg.BrowserHash,
+		arg.NonceHash,
+		arg.ProviderID,
+		arg.Issuer,
+		arg.ClientID,
+		arg.RedirectUri,
+		arg.ConfigHash,
+		arg.Kind,
+		arg.Method,
+		arg.Verifier,
+		arg.AccountID,
+		arg.SessionID,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+	)
+	return err
 }
 
 const spendCode = `-- name: SpendCode :exec

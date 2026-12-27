@@ -22,7 +22,8 @@ type Clock interface{ Now() time.Time }
 // Config requires both policies. Admit receives a proposed account at signup
 // and the stored identity thereafter. Allow charges a password attempt against
 // the normalized email key before expensive work. Passkey login charges
-// "passkey" at begin and finish. Include client identity in the limit.
+// "passkey" at begin and finish. OIDC charges "oidc" at start and callback.
+// Include client identity in the limit.
 type Config struct {
 	Store    Store
 	Clock    Clock
@@ -33,6 +34,7 @@ type Config struct {
 
 // Service manages accounts and sessions. Use New to construct one.
 type Service struct {
+	oidc     *oidcService
 	passkeys *passkeyService
 	cfg      Config
 	factors  TOTPStore
@@ -96,8 +98,7 @@ func (s *Service) Signup(ctx context.Context, email, value string) (Grant, error
 		return Grant{}, err
 	}
 	email = strings.TrimSpace(email)
-	addr, err := mail.ParseAddress(email)
-	if err != nil || addr.Address != email || !strings.Contains(email[strings.LastIndex(email, "@"):], ".") {
+	if !validAddress(email) {
 		return Grant{}, ErrInvalid
 	}
 	id, err := uuid.NewV7()
@@ -204,4 +205,10 @@ func (s *Service) ChangePassword(ctx context.Context, token, csrf, old, next str
 	}
 	hash := password.Hash(next)
 	return s.cfg.Store.ReplacePassword(ctx, c, h, hash, s.cfg.Clock.Now())
+}
+
+func validAddress(email string) bool {
+	addr, err := mail.ParseAddress(email)
+	at := strings.LastIndex(email, "@")
+	return len(email) <= 254 && !strings.ContainsRune(email, 0) && err == nil && addr.Address == email && at > 0 && strings.Contains(email[at:], ".")
 }

@@ -7,5 +7,8 @@
 // *ChallengeRequired with CompleteLogin before treating a login as successful.
 // Call Service.WithPasskeys before Handler to enable registration and
 // discoverable login. Keep the ceremony cookie separate from the session.
+// Service.WithOIDC enables trusted issuers. Register each fixed callback
+// and use StartOIDCLink only after sign-in. Treat provider login as a first
+// factor and check admission independently of provider email.
 // Keep grants, provisioning URIs, challenges and codes private. Email is unverified.
 package accounts
