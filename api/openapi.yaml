@@ -1953,7 +1953,6 @@ components:
         subject:
           type: string
           minLength: 1
-          maxLength: 255
           example: member
         challenge:
           $ref: '#/components/schemas/ChallengeValue'

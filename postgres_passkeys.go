@@ -133,11 +133,11 @@ func (p postgresStore) RemoveWithIdentities(ctx context.Context, c Credential, h
 		if err != nil {
 			return lookupError(err)
 		}
-		return remaining(ctx, q, c, r.CreatedAt, usableIssuers, keyDigest(id, key.PublicKey, key.CreatedAt))
+		return remaining(ctx, q, c, r.CreatedAt, usableIssuers, true, keyDigest(id, key.PublicKey, key.CreatedAt))
 	})
 }
 
-func remaining(ctx context.Context, q *db.Queries, c Credential, now time.Time, usableIssuers func(time.Time) []string, digest [32]byte) error {
+func remaining(ctx context.Context, q *db.Queries, c Credential, now time.Time, usableIssuers func(time.Time) []string, passkeysEnabled bool, digest [32]byte) error {
 	if err := q.ForgetCredentialLogin(ctx, db.ForgetCredentialLoginParams{AccountID: c.ID, PasswordDigest: digest[:]}); err != nil {
 		return err
 	}
@@ -155,6 +155,9 @@ func remaining(ctx context.Context, q *db.Queries, c Credential, now time.Time, 
 	}
 	if password.Usable(c.PasswordHash) {
 		return nil
+	}
+	if !passkeysEnabled {
+		return ErrConflict
 	}
 	page := db.KeyMaterialParams{AccountID: c.ID, CredentialID: []byte{}, Limit: keyBatchSize}
 	for {

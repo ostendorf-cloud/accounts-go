@@ -157,7 +157,8 @@ type OIDCStore interface {
 	Store
 	SaveAttempt(context.Context, OIDCAttempt, Credential, [32]byte, Clock, CredentialOperation, Authorization) error
 	VerifyCredentialIdentity(context.Context, Credential, Clock, OIDCAttempt, Identity, [32]byte) error
-	UnlinkIdentity(context.Context, Credential, [32]byte, Clock, Identity, func(time.Time) []string, Authorization) error
+	// UnlinkIdentity counts passkeys only when the service enables them (the bool argument).
+	UnlinkIdentity(context.Context, Credential, [32]byte, Clock, Identity, func(time.Time) []string, bool, Authorization) error
 	TakeAttempt(context.Context, string, [32]byte, [32]byte, time.Time) (OIDCAttempt, error)
 	Owner(context.Context, Identity) (Credential, error)
 	LinkTarget(context.Context, uuid.UUID) (Credential, error)

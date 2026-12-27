@@ -337,3 +337,35 @@ func TestUnlinkLastMethodRace(t *testing.T) {
 	}
 	must(t, err)
 }
+
+func TestUnlinkDisabledPasskeys(t *testing.T) {
+	t.Parallel()
+	base, _, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	g, err := f.login(t, s)
+	must(t, err)
+	must(t, enrollKey(t, s, g, fixture(g.Account.ID)))
+	replica, err := NewWithTOTP(s.cfg, testKeys())
+	must(t, err)
+	replica, issuer := testProvider(t, replica, f.config.Issuer)
+	expectError(t, replica.UnlinkOIDC(t.Context(), "demo", "person", g.Token, g.CSRF, CredentialProof{}), ErrConflict)
+	again, err := issuer.login(t, replica)
+	must(t, err)
+	if again.Account.ID != g.Account.ID {
+		t.Fatal("provider signed in to a different account")
+	}
+}
+
+func TestUnlinkStoredSubject(t *testing.T) {
+	t.Parallel()
+	base, _, _, _ := passkeySetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	subject := strings.Repeat("é", 130)
+	f.claims["sub"] = subject
+	g, err := f.login(t, s)
+	must(t, err)
+	must(t, enrollKey(t, s, g, fixture(g.Account.ID)))
+	must(t, s.UnlinkOIDC(t.Context(), "demo", subject, g.Token, g.CSRF, CredentialProof{}))
+	_, err = s.oidc.Owner(t.Context(), Identity{f.config.Issuer, subject})
+	expectError(t, err, ErrUnauthorized)
+}

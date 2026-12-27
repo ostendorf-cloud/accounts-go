@@ -128,12 +128,12 @@ func (p postgresStore) LoginIdentity(ctx context.Context, c Credential, i Identi
 	return pending, err
 }
 
-func (p postgresStore) UnlinkIdentity(ctx context.Context, c Credential, h [32]byte, clock Clock, i Identity, issuers func(time.Time) []string, a Authorization) error {
+func (p postgresStore) UnlinkIdentity(ctx context.Context, c Credential, h [32]byte, clock Clock, i Identity, issuers func(time.Time) []string, passkeysEnabled bool, a Authorization) error {
 	return p.change(ctx, c, h, clock, UnlinkOIDC, a, func(q *db.Queries, r db.SaveAuthorizationParams) error {
 		created, err := q.UnlinkIdentity(ctx, db.UnlinkIdentityParams{AccountID: c.ID, Issuer: i.Issuer, Subject: i.Subject})
 		if err != nil {
 			return lookupError(err)
 		}
-		return remaining(ctx, q, c, r.CreatedAt, issuers, identityDigest(i, created))
+		return remaining(ctx, q, c, r.CreatedAt, issuers, passkeysEnabled, identityDigest(i, created))
 	})
 }

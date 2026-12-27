@@ -435,7 +435,7 @@ func (s *Service) StartCredentialOIDC(ctx context.Context, id, token, csrf strin
 
 // UnlinkOIDC removes one exact identity if another sign-in method remains.
 func (s *Service) UnlinkOIDC(ctx context.Context, id, subject, token, csrf string, proof CredentialProof) error {
-	if s.oidc == nil || s.oidc.providers[id] == nil || subject == "" || len(subject) > 255 || strings.ContainsRune(subject, 0) {
+	if s.oidc == nil || s.oidc.providers[id] == nil || strings.TrimSpace(subject) == "" || strings.ContainsRune(subject, 0) {
 		return ErrInvalid
 	}
 	c, h, err := s.authorize(ctx, token, &csrf)
@@ -446,5 +446,5 @@ func (s *Service) UnlinkOIDC(ctx context.Context, id, subject, token, csrf strin
 	if err != nil {
 		return err
 	}
-	return factorError(s.oidc.UnlinkIdentity(ctx, c, h, s.cfg.Clock, Identity{s.oidc.providers[id].Issuer, subject}, s.oidc.usableIssuers, a))
+	return factorError(s.oidc.UnlinkIdentity(ctx, c, h, s.cfg.Clock, Identity{s.oidc.providers[id].Issuer, subject}, s.oidc.usableIssuers, s.passkeys != nil, a))
 }
