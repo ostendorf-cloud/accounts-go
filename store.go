@@ -60,6 +60,7 @@ var (
 // snapshot, then lock the authorizing session and current enrollment. Check time
 // under lock. Never retain a verifier. Commit failed attempts even on refusal.
 // The fifth failure locks both proofs for 15 minutes across all operations.
+// Preserve setup throttling when passkey removal or unlink cancels setup.
 // Reset on success or lock expiry. Roll back all changes on storage errors.
 type TOTPStore interface {
 	Store

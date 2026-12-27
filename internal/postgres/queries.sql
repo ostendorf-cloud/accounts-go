@@ -313,7 +313,7 @@ WHERE session_id=$1 AND account_id=$2 AND stage=$3 AND binding=$4 FOR UPDATE;
 
 -- name: Setup :one
 SELECT id,session_id,created_at,expires_at,key_version,secret_ciphertext,failed_attempts,locked_until,credential_digest
-FROM public.credential_authorizations WHERE account_id=$1 AND key_version IS NOT NULL FOR UPDATE;
+FROM public.credential_authorizations WHERE account_id=$1 AND (key_version IS NOT NULL OR stage='throttle') FOR UPDATE;
 
 -- name: FailSetup :exec
 UPDATE public.credential_authorizations SET failed_attempts=$2,locked_until=$3,updated_at=$4 WHERE id=$1;
@@ -322,7 +322,16 @@ UPDATE public.credential_authorizations SET failed_attempts=$2,locked_until=$3,u
 DELETE FROM public.credential_authorizations WHERE id=$1;
 
 -- name: ClearAuthorizations :exec
-DELETE FROM public.credential_authorizations WHERE account_id=$1 AND (stage<>'session' OR sqlc.arg(include_sessions)::boolean);
+DELETE FROM public.credential_authorizations WHERE account_id=$1;
+
+-- name: InvalidatePending :exec
+WITH retained AS (
+    UPDATE public.credential_authorizations
+    SET stage='throttle',key_version=NULL,secret_ciphertext=NULL,credential_digest=NULL,verified=NULL,updated_at=$2
+    WHERE account_id=$1 AND key_version IS NOT NULL AND failed_attempts>0
+)
+DELETE FROM public.credential_authorizations AS pending
+WHERE pending.account_id=$1 AND stage<>'session' AND failed_attempts=0;
 
 -- name: PruneAuthorizations :exec
 DELETE FROM public.credential_authorizations WHERE expires_at<=$1

@@ -217,16 +217,11 @@ func (q *Queries) ChallengeAccount(ctx context.Context, challengeHash []byte) (C
 }
 
 const clearAuthorizations = `-- name: ClearAuthorizations :exec
-DELETE FROM public.credential_authorizations WHERE account_id=$1 AND (stage<>'session' OR $2::boolean)
+DELETE FROM public.credential_authorizations WHERE account_id=$1
 `
 
-type ClearAuthorizationsParams struct {
-	AccountID       uuid.UUID
-	IncludeSessions bool
-}
-
-func (q *Queries) ClearAuthorizations(ctx context.Context, arg ClearAuthorizationsParams) error {
-	_, err := q.db.Exec(ctx, clearAuthorizations, arg.AccountID, arg.IncludeSessions)
+func (q *Queries) ClearAuthorizations(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearAuthorizations, accountID)
 	return err
 }
 
@@ -755,6 +750,26 @@ func (q *Queries) InsertAPIKey(ctx context.Context, arg InsertAPIKeyParams) erro
 		arg.CreatedAt,
 		arg.ExpiresAt,
 	)
+	return err
+}
+
+const invalidatePending = `-- name: InvalidatePending :exec
+WITH retained AS (
+    UPDATE public.credential_authorizations
+    SET stage='throttle',key_version=NULL,secret_ciphertext=NULL,credential_digest=NULL,verified=NULL,updated_at=$2
+    WHERE account_id=$1 AND key_version IS NOT NULL AND failed_attempts>0
+)
+DELETE FROM public.credential_authorizations AS pending
+WHERE pending.account_id=$1 AND stage<>'session' AND failed_attempts=0
+`
+
+type InvalidatePendingParams struct {
+	AccountID uuid.UUID
+	UpdatedAt time.Time
+}
+
+func (q *Queries) InvalidatePending(ctx context.Context, arg InvalidatePendingParams) error {
+	_, err := q.db.Exec(ctx, invalidatePending, arg.AccountID, arg.UpdatedAt)
 	return err
 }
 
@@ -1736,7 +1751,7 @@ func (q *Queries) SaveOIDC(ctx context.Context, arg SaveOIDCParams) error {
 
 const setup = `-- name: Setup :one
 SELECT id,session_id,created_at,expires_at,key_version,secret_ciphertext,failed_attempts,locked_until,credential_digest
-FROM public.credential_authorizations WHERE account_id=$1 AND key_version IS NOT NULL FOR UPDATE
+FROM public.credential_authorizations WHERE account_id=$1 AND (key_version IS NOT NULL OR stage='throttle') FOR UPDATE
 `
 
 type SetupRow struct {

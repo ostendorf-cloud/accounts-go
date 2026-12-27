@@ -773,3 +773,50 @@ func TestCredentialProofRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupThrottleAfterRemoval(t *testing.T) {
+	for _, op := range []CredentialOperation{RemovePasskey, UnlinkOIDC} {
+		t.Run(string(op), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s, _, g, key := passkeySetup(t)
+			if op == RemovePasskey {
+				must(t, enrollKey(t, s, g, key))
+			} else {
+				var f *testIssuer
+				s, f = testProvider(t, s, "https://accounts.google.com")
+				link, err := s.StartOIDCLink(ctx, "demo", g.Token, g.CSRF, CredentialProof{})
+				must(t, err)
+				f.prepare(t, link.URL)
+				_, err = s.CompleteOIDC(ctx, "demo", link.Browser, f.params.Get("state"), "approved")
+				must(t, err)
+			}
+			c := s.cfg.Clock.(*clock)
+			pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+			must(t, err)
+			wrong := wrongAuthenticatorCode(t, pending.URI, c.now)
+			for range 4 {
+				_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, wrong)
+				expectError(t, err, ErrUnauthorized)
+			}
+			_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, wrong)
+			expectError(t, err, ErrLimited)
+			if op == RemovePasskey {
+				must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}))
+			} else {
+				must(t, s.UnlinkOIDC(ctx, "demo", "person", g.Token, g.CSRF, CredentialProof{}))
+			}
+			_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, pending.URI, c.now))
+			expectError(t, err, ErrUnauthorized)
+			_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+			expectError(t, err, ErrLimited)
+			c.now = c.now.Add(15*time.Minute - time.Second)
+			proof := CredentialProof{Password: factorPassword}
+			_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, proof)
+			expectError(t, err, ErrLimited)
+			c.now = c.now.Add(time.Second)
+			_, err = s.BeginTOTP(ctx, g.Token, g.CSRF, proof)
+			must(t, err)
+		})
+	}
+}

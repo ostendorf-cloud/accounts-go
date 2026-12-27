@@ -136,7 +136,7 @@ func invalidate(ctx context.Context, q *db.Queries, id uuid.UUID) error {
 	if err := q.EraseTotpChallenges(ctx, id); err != nil {
 		return err
 	}
-	return q.ClearAuthorizations(ctx, db.ClearAuthorizationsParams{AccountID: id, IncludeSessions: true})
+	return q.ClearAuthorizations(ctx, id)
 }
 
 func (p postgresStore) BeginEnrollment(ctx context.Context, c Credential, h [32]byte, clock Clock, f SealedFactor, expiry time.Time, a Authorization) error {
@@ -188,7 +188,7 @@ func (p postgresStore) ConfirmEnrollment(ctx context.Context, c Credential, h [3
 		if err != nil {
 			return lookupError(err)
 		}
-		if r.SessionID != sid || !now.Before(r.ExpiresAt) {
+		if r.KeyVersion == nil || r.SessionID != sid || !now.Before(r.ExpiresAt) {
 			return ErrUnauthorized
 		}
 		if r.CredentialDigest != nil {

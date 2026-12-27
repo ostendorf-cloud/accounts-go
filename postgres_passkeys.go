@@ -144,7 +144,7 @@ func remaining(ctx context.Context, q *db.Queries, c Credential, now time.Time, 
 	if err := q.ForgetCredentialDeletion(ctx, db.ForgetCredentialDeletionParams{AccountID: c.ID, CredentialDigest: digest[:]}); err != nil {
 		return err
 	}
-	if err := q.ClearAuthorizations(ctx, db.ClearAuthorizationsParams{AccountID: c.ID}); err != nil {
+	if err := q.InvalidatePending(ctx, db.InvalidatePendingParams{AccountID: c.ID, UpdatedAt: now}); err != nil {
 		return err
 	}
 	if usableIssuers != nil {

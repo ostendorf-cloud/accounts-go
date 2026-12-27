@@ -458,7 +458,7 @@ func checkDeletionProof(ctx context.Context, q *db.Queries, c Credential, s db.L
 }
 
 func disableAccount(ctx context.Context, q *db.Queries, id uuid.UUID, now time.Time) error {
-	if err := q.ClearAuthorizations(ctx, db.ClearAuthorizationsParams{AccountID: id, IncludeSessions: true}); err != nil {
+	if err := q.ClearAuthorizations(ctx, id); err != nil {
 		return err
 	}
 	if err := q.DisableAccount(ctx, db.DisableAccountParams{ID: id, UpdatedAt: now}); err != nil {
