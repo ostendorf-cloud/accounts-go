@@ -87,6 +87,7 @@ func TestStorage(t *testing.T) {
 	pool := database(t)
 	ctx := t.Context()
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	store := NewPostgres(pool)
 	now := time.Unix(1800000000, 0)
 	c := Credential{Account: Account{uuid.New(), "Test@example.org"}, EmailKey: "test@example.org"}
@@ -120,24 +121,40 @@ func TestStorage(t *testing.T) {
 	_, err = pool.Exec(ctx, `INSERT INTO totp_challenges(id,enrollment_id,challenge_hash,password_digest,expires_at,created_at,updated_at)
  SELECT gen_random_uuid(),id,$1,$1,pending_expires_at,created_at,created_at FROM totp_enrollments`, make([]byte, 32))
 	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO passkey_credentials VALUES ('id',$1,'key',4294967295,'{usb}',$2,true,false,true,'none',$3,$3)`, c.ID, make([]byte, 16), now)
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO passkey_ceremonies VALUES ($1,'register','example.org','https://example.org',$2,$3,'{}',$4,$5)`, make([]byte, 32), c.ID, s.ID, now, now.Add(5*time.Minute))
+	must(t, err)
 	snapshot := func() string {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(k) ORDER BY credential_id) FROM passkey_credentials k),
+ (SELECT jsonb_agg(to_jsonb(p) ORDER BY browser_hash) FROM passkey_ceremonies p),
  (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM totp_enrollments e),
  (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM totp_recovery_codes r),
  (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM totp_challenges t),
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	before := snapshot()
 	must(t, Rollback(ctx, pool))
 	var hidden bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
+	if !hidden {
+		t.Fatal("passkey rollback")
+	}
+	must(t, Migrate(ctx, pool))
+	if before != snapshot() {
+		t.Fatal("passkey restore")
+	}
+	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("partial rollback")
@@ -146,6 +163,7 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
@@ -157,7 +175,10 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("round trip changed schema or data")
 	}
-	for _, stmt := range []string{"UPDATE totp_challenges SET challenge_hash='x'", "UPDATE totp_challenges SET password_digest='x'", "UPDATE totp_recovery_codes SET code_hash='x'", "UPDATE totp_enrollments SET session_id=NULL", "UPDATE totp_enrollments SET last_used_step=-1", "UPDATE totp_enrollments SET secret_ciphertext='x'", "UPDATE totp_enrollments SET key_version=''", "UPDATE accounts SET email=''", "UPDATE accounts SET email_key=''", "UPDATE sessions SET csrf_hash='x'", "UPDATE sessions SET token_hash='x'", "UPDATE sessions SET account_id=gen_random_uuid()"} {
+	for _, stmt := range []string{
+		"UPDATE passkey_credentials SET credential_id=''", "UPDATE passkey_credentials SET public_key=''", "UPDATE passkey_credentials SET account_id=gen_random_uuid()", "UPDATE passkey_credentials SET sign_count=-1", "UPDATE passkey_credentials SET sign_count=4294967296", "UPDATE passkey_credentials SET aaguid='x'", "INSERT INTO passkey_credentials SELECT * FROM passkey_credentials",
+		"UPDATE passkey_ceremonies SET kind='login'", "UPDATE passkey_ceremonies SET kind='other'", "UPDATE passkey_ceremonies SET origin=''", "UPDATE passkey_ceremonies SET rp_id=''", "UPDATE passkey_ceremonies SET browser_hash='x'", "UPDATE passkey_ceremonies SET account_id=NULL", "UPDATE passkey_ceremonies SET session_id=NULL", "UPDATE passkey_ceremonies SET session_id=gen_random_uuid()", "UPDATE passkey_ceremonies SET expires_at=created_at", "UPDATE passkey_ceremonies SET expires_at=created_at+interval '301 seconds'",
+		"UPDATE totp_challenges SET challenge_hash='x'", "UPDATE totp_challenges SET password_digest='x'", "UPDATE totp_recovery_codes SET code_hash='x'", "UPDATE totp_enrollments SET session_id=NULL", "UPDATE totp_enrollments SET last_used_step=-1", "UPDATE totp_enrollments SET secret_ciphertext='x'", "UPDATE totp_enrollments SET key_version=''", "UPDATE accounts SET email=''", "UPDATE accounts SET email_key=''", "UPDATE sessions SET csrf_hash='x'", "UPDATE sessions SET token_hash='x'", "UPDATE sessions SET account_id=gen_random_uuid()"} {
 		if _, err := pool.Exec(ctx, stmt); err == nil {
 			t.Error("missing constraint", stmt)
 		}

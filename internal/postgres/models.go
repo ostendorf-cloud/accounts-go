@@ -22,6 +22,33 @@ type Account struct {
 	UpdatedAt       time.Time
 }
 
+type PasskeyCeremony struct {
+	BrowserHash []byte
+	Kind        string
+	RpID        string
+	Origin      string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+	SessionData []byte
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+type PasskeyCredential struct {
+	CredentialID    []byte
+	AccountID       uuid.UUID
+	PublicKey       []byte
+	SignCount       int64
+	Transports      []string
+	Aaguid          []byte
+	BackupEligible  bool
+	BackupState     bool
+	UvInitialized   bool
+	AttestationType string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
 type Session struct {
 	ID        uuid.UUID
 	AccountID uuid.UUID
