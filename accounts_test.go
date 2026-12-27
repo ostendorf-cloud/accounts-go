@@ -555,6 +555,28 @@ func TestMail(t *testing.T) {
 	if [32]byte(digest) != sha256.Sum256([]byte(link.Token)) {
 		t.Fatal("stored digest")
 	}
+	enabled, err := s.WithAPIKeys(keyPolicy())
+	must(t, err)
+	issue := func(g Grant) (APIKeyGrant, error) {
+		return enabled.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil)
+	}
+	key, err := issue(g)
+	must(t, err)
+	unrelated, err := s.Signup(ctx, "unrelated@example.org", factorPassword)
+	must(t, err)
+	separate, err := issue(unrelated)
+	must(t, err)
+	_, err = pool.Exec(ctx, "ALTER TABLE api_keys ADD CONSTRAINT keep_keys CHECK (revoked_at IS NULL)")
+	must(t, err)
+	if s.ResetPassword(ctx, link.Token, next) == nil {
+		t.Fatal("reset without revocation")
+	}
+	_, err = pool.Exec(ctx, "ALTER TABLE api_keys DROP CONSTRAINT keep_keys")
+	must(t, err)
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	_, err = enabled.VerifyAPIKey(ctx, key.Secret(), "mcp", "read")
+	must(t, err)
 	_, err = pool.Exec(ctx, "ALTER TABLE sessions ADD CONSTRAINT keep_live CHECK (revoked_at IS NULL)")
 	must(t, err)
 	if s.ResetPassword(ctx, link.Token, next) == nil {
@@ -562,7 +584,23 @@ func TestMail(t *testing.T) {
 	}
 	_, err = pool.Exec(ctx, "ALTER TABLE sessions DROP CONSTRAINT keep_live")
 	must(t, err)
+	created := make(chan error, 1)
+	go func() { _, err := issue(other); created <- err }()
 	race(func() error { return s.ResetPassword(ctx, link.Token, next) })
+	if err := <-created; err != nil {
+		expectError(t, err, ErrUnauthorized)
+	}
+	var active int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM api_keys WHERE account_id=$1 AND revoked_at IS NULL", g.Account.ID).Scan(&active))
+	if active != 0 {
+		t.Fatal("key survived reset")
+	}
+	_, err = enabled.VerifyAPIKey(ctx, key.Secret(), "mcp", "read")
+	expectError(t, err, ErrUnauthorized)
+	_, err = enabled.VerifyAPIKey(ctx, separate.Secret(), "mcp", "read")
+	must(t, err)
+	_, err = s.Current(ctx, unrelated.Token)
+	must(t, err)
 	expectError(t, s.ResetPassword(ctx, link.Token, next), ErrInvalid)
 	expectError(t, cfg.Store.Issue(ctx, stale, Session{}), ErrUnauthorized)
 	for _, grant := range []Grant{g, other} {
@@ -575,7 +613,11 @@ func TestMail(t *testing.T) {
 	must(t, err)
 	b.take(t, NewSignIn, factorEmail)
 	link = reset()
+	preserved, err := issue(g)
+	must(t, err)
 	must(t, s.ChangePassword(ctx, g.Token, g.CSRF, next, factorPassword))
+	_, err = enabled.VerifyAPIKey(ctx, preserved.Secret(), "mcp", "read")
+	must(t, err)
 	expectError(t, s.ResetPassword(ctx, link.Token, next), ErrInvalid)
 }
 

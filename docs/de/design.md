@@ -66,11 +66,12 @@ Tabellen einer Migration in das zugehörige Schema.
 
 | Schritt | Tabellen | Schema |
 | --- | --- | --- |
-| 1 | account_mail_tokens | accounts_go_mail_rollback |
-| 2 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
-| 3 | Passkey-Tabellen | accounts_go_passkey_rollback |
-| 4 | TOTP-Tabellen | accounts_go_totp_rollback |
-| 5 | Basistabellen | accounts_go_rollback |
+| 1 | api_keys | accounts_go_api_keys_rollback |
+| 2 | account_mail_tokens | accounts_go_mail_rollback |
+| 3 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
+| 4 | Passkey-Tabellen | accounts_go_passkey_rollback |
+| 5 | TOTP-Tabellen | accounts_go_totp_rollback |
+| 6 | Basistabellen | accounts_go_rollback |
 
 Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
@@ -167,7 +168,9 @@ HTTP 202, auch wenn du die Funktion deaktiviert hast, ein Limit greift oder
 Submit den Auftrag ablehnt. Einen Link erhalten nur zugelassene Konten mit
 bestätigter Adresse und vorhandenem Passwort. Übergib ResetPassword innerhalb
 von 30 Minuten das Token und das neue Passwort (token und newPassword im
-JSON-Objekt). Sobald das Passwort zurückgesetzt ist, enden alle Sitzungen.
+JSON-Objekt). Beim Zurücksetzen beendet der Dienst alle Sitzungen und
+widerruft alle API-Schlüssel in derselben Transaktion. Das gilt auch
+ohne WithAPIKeys.
 Zweite Faktoren und verknüpfte Anmeldeverfahren bleiben erhalten. Melde dich
 erneut an.
 
@@ -196,3 +199,56 @@ Ablaufzeit erneut. Schon zum Ablaufzeitpunkt ist der Link ungültig.
 Verbrauche das Token und ändere das Konto in derselben Transaktion.
 Wenn du die Adresse außerhalb der Bibliothek änderst, lösche die Bestätigung
 und alle offenen Nachweise.
+
+## API-Schlüssel
+
+1. Reserviere public.api_keys und accounts_go_api_keys_rollback. Führe
+   Migrate aus, bevor du Anfragen zulässt. Aktualisiere alle Instanzen,
+   bevor du Schlüssel ausgibst. Ältere Versionen können beim Zurücksetzen
+   des Passworts keine Schlüssel widerrufen. Rollback verschiebt die Tabelle
+   samt Daten in das geschützte Schema. Lass Anfragen erst wieder zu, wenn
+   Migrate die Tabelle wiederhergestellt hat und alle Instanzen Schlüssel
+   widerrufen können.
+2. Verwende den Dienst, den WithAPIKeys zurückgibt. Wähle ein festes Präfix
+   aus mindestens einem ASCII-Buchstaben, einer Ziffer oder einem der Zeichen
+   `-._~`. Mit Limit legst du die Obergrenze pro Konto fest. Bei null entfällt
+   sie. Create erhält das zugelassene Konto, den gewünschten Scope und bei
+   Bedarf den Ablaufzeitpunkt in UTC. Prüfe, welche Berechtigungen das Konto
+   für welche Dauer vergeben darf.
+3. Verwalte Schlüssel mit dem Sitzungscookie über /v1/accounts/current/api-keys.
+   POST und DELETE verlangen zusätzlich Origin sowie das CSRF-Cookie und den
+   CSRF-Header. Speichere den geheimen Wert aus der Antwort mit HTTP 201
+   sicher ab. Du siehst ihn nur einmal. Halte ihn aus Protokollen, URLs und
+   Telemetriedaten heraus. Ersetze verlorene Schlüssel. ListAPIKeys liefert
+   bis zu 64 Einträge pro Seite. Abgelaufene Schlüssel bleiben sichtbar und
+   zählen bis zum Widerruf mit. Die Gültigkeit endet genau zum gespeicherten
+   Zeitpunkt mit einer Genauigkeit von einer Mikrosekunde.
+4. Übertrage das Bearer-Token über TLS. Übergib VerifyAPIKey den Kanal und
+   die Berechtigung, die deine Anwendung für die Route vorgibt. Nach der
+   Zulassungsprüfung erhält Use die Metadaten ohne Geheimnisse. Prüfe bei
+   jeder Anfrage Scope, Kanal und Berechtigung sowie den Zugriff auf die
+   einzelne Ressource. Begrenze die Anfragerate und protokolliere Ablehnungen
+   mit den UUIDs von Konto und Schlüssel. Ein API-Schlüssel berechtigt weder
+   zur Kontoverwaltung noch zur Schlüsselverwaltung.
+5. Übernimm beim Import die UUIDs von Konto und Schlüssel, Namen, Scopes
+   und Zeitstempel. Lass fehlende Ablaufzeiten leer. Kopiere nur den 32 Byte
+   langen SHA-256-Hash des gesamten Tokens. Dazu gehören das Präfix und die
+   32 Zufallsbytes in Base64url-Kodierung ohne Füllzeichen. Behalte das
+   Präfix und die Regeln für die Scopes bei. Importiere keinen Klartext.
+
+Wenn du als Betreiber ein Passwort zurücksetzt, sperre zuerst das Konto.
+Ändere das Passwort, beende die Sitzungen und rufe RevokeAccountAPIKeys
+in derselben pgx-Transaktion auf. Brich die Transaktion bei einem Fehler ab.
+Die Schlüsselausgabe aktualisiert die Kontozeile. Meldet PostgreSQL einen
+Serialisierungsfehler (SQLSTATE 40001), wiederhole die gesamte Transaktion
+mit einem neuen Snapshot. Wer sein Passwort in einer laufenden Sitzung
+ändert, behält seine Schlüssel.
+
+Implementiere für einen eigenen Speicher APIKeyStore. Sperre zuerst das
+aktive Konto, auch wenn es kein Passwort hat. Sperre dann die Sitzung und
+prüfe erneut, ob sie abgelaufen ist oder widerrufen wurde. Prüfe vor dem
+Einfügen die Obergrenze. Liefere die Metadaten aller noch gültigen und
+abgelaufenen Schlüssel ohne Widerruf nach dem Cursor in aufsteigender
+UUID-Reihenfolge. Beachte die angeforderte Seitengröße einschließlich der
+zusätzlichen Zeile für die nächste Seite. Prüfe Hash, Konto, Scope, Widerruf
+und Ablaufzeit erneut, bevor du die letzte Nutzung vermerkst.

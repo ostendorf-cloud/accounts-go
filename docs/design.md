@@ -85,12 +85,18 @@ Preserve used_at and SHA-256 digests of normalized recovery codes. Lowercase
 ASCII, strip ASCII spaces and hyphens, map o to 0 and i or l to 1. New codes
 have four groups of five Crockford characters. Two groups also work on import.
 
-Stop traffic before rollback. The first rollback moves account_mail_tokens to accounts_go_mail_rollback.
-The second moves identity and attempt tables into
-accounts_go_oidc_rollback. The third moves passkey tables
-into accounts_go_passkey_rollback. The fourth moves factor tables into
-accounts_go_totp_rollback. The fifth moves the foundation tables. Run Migrate
-and restore keys before resuming. Older password-only binaries must never
+Stop traffic before rollback. Each rollback moves one group of tables.
+
+| Step | Tables | Schema |
+| --- | --- | --- |
+| 1 | api_keys | accounts_go_api_keys_rollback |
+| 2 | account_mail_tokens | accounts_go_mail_rollback |
+| 3 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
+| 4 | Passkey tables | accounts_go_passkey_rollback |
+| 5 | TOTP tables | accounts_go_totp_rollback |
+| 6 | Foundation tables | accounts_go_rollback |
+
+Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
 
 ## Passkeys
@@ -215,7 +221,7 @@ Strict for every provider.
    202 even when disabled, limited or refused. Only admitted accounts with
    a confirmed address and an existing password qualify. Call ResetPassword
    within 30 minutes. Send token and newPassword. A successful reset ends
-   every session and keeps second factors and linked methods. Sign in again.
+   every session and revokes all API keys. It keeps second factors and linked methods. Sign in again.
    Both redemptions return 204 without cookies. Invalid links return 400.
 
 Only the newest link for each purpose works. A password change cancels
@@ -232,9 +238,51 @@ digest and exclusive expiry at redemption. Consume and apply the change
 in one transaction. Clear verification and outstanding proofs if you
 change an address outside the library.
 
+## API keys
+
+1. Reserve public.api_keys and accounts_go_api_keys_rollback. Run Migrate
+   before serving requests. Upgrade every replica before allowing issuance.
+   Older recovery code cannot revoke keys. Rollback moves the populated
+   table into the restricted schema. Keep traffic stopped until Migrate
+   restores it and all replicas enforce revocation.
+2. Keep the service returned by WithAPIKeys. Choose a stable, nonempty
+   prefix of letters, digits or `-._~` in ASCII. Set Limit to zero for no
+   cap. Create receives the admitted account, requested scope and optional
+   UTC expiry. Accept only scopes and lifetimes the account may grant.
+3. Manage keys through /v1/accounts/current/api-keys with the session
+   cookie. POST and DELETE also require Origin and the CSRF cookie and
+   header. Copy the secret from the 201 response into private storage
+   once. Keep it out of logs, URLs and telemetry. Replace lost keys.
+   ListAPIKeys returns up to 64 keys per page. Expired keys remain visible
+   and count toward the limit until revoked. Expiry is exclusive and uses
+   microsecond precision.
+4. Extract the bearer over TLS. Call VerifyAPIKey with the channel and
+   permission fixed by the protected route. Use receives safe metadata
+   after admission. Check the exact scope, channel and permission on each
+   request. Audit refusals by account and key UUID in the app. Rate limit
+   requests and check access to the requested resource separately. A key
+   principal cannot manage accounts or keys.
+5. For imports, preserve account and key UUIDs, names, scopes, timestamps
+   and null expiry. Copy the 32-byte SHA-256 digest of the complete bearer,
+   including the prefix and unpadded base64url encoding of 32 random bytes.
+   Use the same prefix and scope rules. Never import plaintext.
+
+For an operator reset, lock the account before changing the password or
+revoking sessions. Call RevokeAccountAPIKeys with the same pgx transaction
+and roll back on error. Issuing a key updates the account row. If PostgreSQL
+reports a serialization failure (SQLSTATE 40001), retry the entire transaction
+with a fresh snapshot. Email recovery always includes key revocation,
+even without WithAPIKeys. A signed-in password change preserves keys.
+
+Custom stores implement APIKeyStore. Serialize management on the active
+account, including accounts without passwords. Lock the session next and
+recheck expiry and revocation. Check the limit before inserting. Return
+unrevoked metadata in ascending UUID order after the cursor. Use the
+requested page size including the extra row for pagination. Recheck the
+digest, account, scope, revocation and expiry before updating last use.
+
 ## Planned extensions
 
-- Store scoped API key digests, expiry and revocation times. Show keys once.
 - Mark deletion and revoke sessions and keys in one transaction. Persist
   pending cleanup by stable UUID. Invoke an idempotent app hook outside the
   transaction, with retries and optional deferral under app retention rules.

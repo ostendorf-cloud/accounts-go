@@ -20,6 +20,132 @@ tags:
   - name: Accounts
     description: Password accounts and browser sessions.
 paths:
+  /v1/accounts/current/api-keys:
+    get:
+      tags: [Accounts]
+      operationId: ListAPIKeys
+      summary: List your API keys
+      description: Return unrevoked keys in UUID order, including expired keys. Omit cursor for the first page.
+      security:
+        - Session: []
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of keys to return.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 64
+            default: 64
+          example: 10
+        - name: cursor
+          in: query
+          description: The nonempty next_cursor from the previous page.
+          schema:
+            type: string
+          example: 54e54171-64ac-4739-a5b1-bb88ee9a78a3
+      responses:
+        '200':
+          description: One page of public metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIKeys'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Accounts]
+      operationId: CreateAPIKey
+      summary: Create an API key
+      description: |
+        Supply a nonblank name and scope without control characters and an optional future expiry.
+        Policy refusal returns 403. The account limit counts all unrevoked keys and returns 409 when full.
+        Supply the trusted Origin and session CSRF proof. Copy the secret once.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/APIKeyInput'
+      responses:
+        '201':
+          description: Public metadata and the one-time bearer.
+          headers:
+            Cache-Control:
+              description: Prevent storage of the secret.
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIKeyGrant'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/api-keys/{id}:
+    delete:
+      tags: [Accounts]
+      operationId: RevokeAPIKey
+      summary: Revoke an API key
+      description: Supply the trusted Origin and session CSRF proof. Ignore absent, revoked and foreign IDs.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - name: id
+          in: path
+          required: true
+          description: Key UUID.
+          schema:
+            type: string
+            format: uuid
+          example: 54e54171-64ac-4739-a5b1-bb88ee9a78a3
+      responses:
+        '204':
+          description: No matching active key remains for this account.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /v1/accounts/current/email-confirmation:
     post:
       tags: [Accounts]
@@ -110,7 +236,7 @@ paths:
       tags: [Accounts]
       operationId: ResetPassword
       summary: Reset an existing password
-      description: Consume a reset link and end all sessions. Invalid links return 400.
+      description: Consume a reset link, end all sessions and revoke all API keys. Invalid links return 400.
       security: []
       parameters:
         - $ref: '#/components/parameters/Origin'
@@ -968,6 +1094,77 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    APIKeyInput:
+      type: object
+      additionalProperties: false
+      required: [name, scope]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          example: Reports
+        scope:
+          type: string
+          minLength: 1
+          example: reports
+        expires_at:
+          type: string
+          format: date-time
+          example: '2031-01-01T00:00:00Z'
+    APIKey:
+      type: object
+      required: [id, name, scope, created_at, updated_at]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          example: Reports
+        scope:
+          type: string
+          minLength: 1
+          example: reports
+        expires_at:
+          type: string
+          format: date-time
+          example: '2031-01-01T00:00:00Z'
+        id:
+          type: string
+          format: uuid
+          example: 54e54171-64ac-4739-a5b1-bb88ee9a78a3
+        created_at:
+          type: string
+          format: date-time
+          example: '2030-01-01T00:00:00Z'
+        updated_at:
+          type: string
+          format: date-time
+          example: '2030-01-01T00:00:00Z'
+        last_used_at:
+          type: string
+          format: date-time
+          example: '2030-01-01T00:00:00Z'
+    APIKeys:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/APIKey'
+        next_cursor:
+          type: string
+          description: Empty on the final page.
+          example: ''
+    APIKeyGrant:
+      type: object
+      required: [key, secret]
+      properties:
+        key:
+          $ref: '#/components/schemas/APIKey'
+        secret:
+          type: string
+          description: Copy once. Never log this value.
+          example: redacted
     ConfirmEmailInput:
       type: object
       additionalProperties: false

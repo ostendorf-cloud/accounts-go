@@ -48,7 +48,7 @@ type Store interface {
 var (
 	// ErrUnauthorized hides which credential failed.
 	ErrUnauthorized = errors.New("authentication required")
-	// ErrConflict indicates a duplicate email key or passkey, an already confirmed
+	// ErrConflict indicates an API key limit, a duplicate email key or passkey, an already confirmed
 	// TOTP enrollment, or an attempt to remove the last sign-in method.
 	ErrConflict = errors.New("account or sign-in method conflict")
 )
@@ -178,7 +178,8 @@ type MailLink struct {
 // lock after checking eligibility and, for confirmation, the session digest.
 // RedeemMail rechecks the credential, address, proof state and expiry under
 // lock, consumes once and verifies the address or sets the supplied password
-// hash and ends all sessions atomically. Return ErrUnauthorized for stale data.
+// hash, ends all sessions and revokes every API key atomically, even when
+// issuance is disabled. Return ErrUnauthorized for stale data.
 // ReplacePassword must also remove outstanding reset links.
 type MailStore interface {
 	MailAddress(context.Context, uuid.UUID) (string, bool, error)
@@ -186,4 +187,18 @@ type MailStore interface {
 	MailCandidate(context.Context, [32]byte, MailPurpose, time.Time) (Credential, error)
 	ForgetMail(context.Context, [32]byte) error
 	RedeemMail(context.Context, Credential, [32]byte, MailPurpose, string, Clock) error
+}
+
+// APIKeyStore extends Store for WithAPIKeys. Serialize management on the
+// active account, then lock and recheck the session with the supplied clock.
+// Count all unrevoked keys under that lock. Return ErrConflict at capacity.
+// Candidate and use must reject inactive accounts and revoked keys.
+// Use must recheck ownership, scope, digest and expiry before recording use.
+// Mail stores must revoke all account keys atomically on password reset.
+type APIKeyStore interface {
+	SaveAPIKey(context.Context, Credential, [32]byte, Clock, APIKey, [32]byte, int) error
+	APIKeys(context.Context, Credential, [32]byte, Clock, uuid.UUID, int32) ([]APIKey, error)
+	RemoveAPIKey(context.Context, Credential, [32]byte, Clock, uuid.UUID) error
+	APIKeyCandidate(context.Context, [32]byte) (Account, APIKey, error)
+	UseAPIKey(context.Context, Account, APIKey, [32]byte, time.Time) error
 }

@@ -384,11 +384,93 @@ func (p postgresStore) RedeemMail(ctx context.Context, c Credential, h [32]byte,
 			if hash == "" {
 				return ErrUnauthorized
 			}
-			return replacePassword(ctx, q, c.ID, hash, now)
+			if err := replacePassword(ctx, q, c.ID, hash, now); err != nil {
+				return err
+			}
+			return revokeAccountKeys(ctx, q, c.ID, now)
 		}
 		if err := q.ForgetMail(ctx, h[:]); err != nil {
 			return err
 		}
 		return q.VerifyAddress(ctx, db.VerifyAddressParams{ID: c.ID, UpdatedAt: now})
 	})
+}
+
+// RevokeAccountAPIKeys locks the account and revokes its outstanding keys
+// inside the caller's PostgreSQL transaction. Lock accounts before sessions.
+// Retry the whole transaction on serialization failure (SQLSTATE 40001).
+func RevokeAccountAPIKeys(ctx context.Context, tx pgx.Tx, id uuid.UUID, now time.Time) error {
+	q := db.New(tx)
+	if _, err := q.LockKeyOwner(ctx, id); err != nil {
+		return lookupError(err)
+	}
+	return revokeAccountKeys(ctx, q, id, now)
+}
+
+func revokeAccountKeys(ctx context.Context, q *db.Queries, id uuid.UUID, now time.Time) error {
+	return q.RevokeAccountKeys(ctx, db.RevokeAccountKeysParams{AccountID: id, RevokedAt: pgtype.Timestamptz{Time: now, Valid: true}})
+}
+
+func (p postgresStore) SaveAPIKey(ctx context.Context, c Credential, h [32]byte, clock Clock, k APIKey, digest [32]byte, limit int) error {
+	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
+		var expiry pgtype.Timestamptz
+		if k.ExpiresAt != nil {
+			if !now.Before(*k.ExpiresAt) {
+				return ErrInvalid
+			}
+			expiry = pgtype.Timestamptz{Time: *k.ExpiresAt, Valid: true}
+		}
+		if limit > 0 {
+			n, err := q.CountAPIKeys(ctx, c.ID)
+			if err != nil {
+				return err
+			}
+			if n >= int64(limit) {
+				return ErrConflict
+			}
+		}
+		return q.InsertAPIKey(ctx, db.InsertAPIKeyParams{ID: k.ID, AccountID: c.ID, Name: k.Name, Scope: k.Scope, CreatedAt: k.CreatedAt, TokenHash: digest[:], ExpiresAt: expiry})
+	})
+}
+
+func optionalTime(t pgtype.Timestamptz) *time.Time {
+	if !t.Valid {
+		return nil
+	}
+	v := t.Time.UTC()
+	return &v
+}
+
+func (p postgresStore) APIKeys(ctx context.Context, c Credential, h [32]byte, clock Clock, after uuid.UUID, limit int32) ([]APIKey, error) {
+	var keys []APIKey
+	err := p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, _ time.Time) error {
+		rows, err := q.ListAPIKeys(ctx, db.ListAPIKeysParams{AccountID: c.ID, FirstPage: after == uuid.Nil, CursorID: after, PageSize: limit})
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			keys = append(keys, APIKey{r.ID, r.Name, r.Scope, r.CreatedAt.UTC(), r.UpdatedAt.UTC(), optionalTime(r.LastUsedAt), optionalTime(r.ExpiresAt)})
+		}
+		return nil
+	})
+	return keys, err
+}
+
+func (p postgresStore) RemoveAPIKey(ctx context.Context, c Credential, h [32]byte, clock Clock, id uuid.UUID) error {
+	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
+		return q.RevokeAPIKey(ctx, db.RevokeAPIKeyParams{AccountID: c.ID, ID: id, RevokedAt: pgtype.Timestamptz{Time: now, Valid: true}})
+	})
+}
+
+func (p postgresStore) APIKeyCandidate(ctx context.Context, digest [32]byte) (Account, APIKey, error) {
+	r, err := db.New(p.pool).APIKeyCandidate(ctx, digest[:])
+	return Account{r.AccountID, r.Email}, APIKey{r.ID, r.Name, r.Scope, r.CreatedAt.UTC(), r.UpdatedAt.UTC(), optionalTime(r.LastUsedAt), optionalTime(r.ExpiresAt)}, lookupError(err)
+}
+
+func (p postgresStore) UseAPIKey(ctx context.Context, a Account, k APIKey, digest [32]byte, now time.Time) error {
+	n, err := db.New(p.pool).TouchAPIKey(ctx, db.TouchAPIKeyParams{Email: a.Email, ID: k.ID, AccountID: a.ID, TokenHash: digest[:], Scope: k.Scope, Used: now})
+	if err == nil && n == 0 {
+		return ErrUnauthorized
+	}
+	return err
 }

@@ -31,6 +31,19 @@ type AccountMailToken struct {
 	ExpiresAt time.Time
 }
 
+type ApiKey struct {
+	ID         uuid.UUID
+	AccountID  uuid.UUID
+	Name       string
+	Scope      string
+	TokenHash  []byte
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	LastUsedAt pgtype.Timestamptz
+	RevokedAt  pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+}
+
 type OidcAttempt struct {
 	StateHash   []byte
 	BrowserHash []byte
