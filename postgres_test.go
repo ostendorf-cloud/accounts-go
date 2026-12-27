@@ -58,8 +58,8 @@ func database(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func TestPopulatedFoundationUpgrade(t *testing.T) {
-	t.Parallel()
+func databaseAt(t *testing.T, version int64) *pgxpool.Pool {
+	t.Helper()
 	ctx := t.Context()
 	pool := emptyDatabase(t)
 	db := stdlib.OpenDBFromPool(pool)
@@ -67,8 +67,15 @@ func TestPopulatedFoundationUpgrade(t *testing.T) {
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("internal/postgres/migrations"),
 		goose.WithTableName("accounts_go_version"), goose.WithDisableGlobalRegistry(true))
 	must(t, err)
-	_, err = provider.UpTo(ctx, 20261227083824)
+	_, err = provider.UpTo(ctx, version)
 	must(t, err)
+	return pool
+}
+
+func TestPopulatedFoundationUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261227083824)
 
 	service, err := New(config(NewPostgres(pool)))
 	must(t, err)
@@ -82,6 +89,37 @@ func TestPopulatedFoundationUpgrade(t *testing.T) {
 	if current != grant.Account || fresh.Account != grant.Account {
 		t.Fatal("upgrade changed the account behind the session or password")
 	}
+}
+
+func TestPopulatedPasskeyUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261227104136)
+	s, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	s, err = s.WithPasskeys(rpConfig())
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+	var fresh bool
+	must(t, pool.QueryRow(ctx, `SELECT to_regnamespace('accounts_go_oidc_rollback') IS NULL
+ AND to_regclass('public.oidc_identities') IS NULL AND to_regclass('public.oidc_attempts') IS NULL`).Scan(&fresh))
+	if !fresh {
+		t.Fatal("expected a schema without OIDC")
+	}
+	must(t, Migrate(ctx, pool))
+	current, err := s.Current(ctx, g.Token)
+	must(t, err)
+	login, err := assertion(t, s, key, 13, 1)()
+	must(t, err)
+	if current != g.Account || login.Account != g.Account {
+		t.Fatal("upgrade changed the account or its passkey")
+	}
+	provider, issuer := testProvider(t, s, "https://accounts.google.com")
+	_, err = issuer.login(t, provider)
+	must(t, err)
 }
 
 func TestStorage(t *testing.T) {

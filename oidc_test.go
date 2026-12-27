@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 )
 
@@ -151,6 +152,7 @@ func TestProviders(t *testing.T) {
 	must(t, err)
 	_, err = base.StartOIDC(ctx, "demo")
 	expectError(t, err, ErrInvalid)
+	owners := make(map[uuid.UUID]string)
 	for _, issuer := range []string{"https://accounts.google.com", "https://id.example.org/realms/demo", appleIssuer, microsoftBase + tenantID + "/v2.0", microsoftBase + "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/v2.0"} {
 		t.Run(issuer, func(t *testing.T) {
 			s, f := testProvider(t, base, issuer)
@@ -165,9 +167,17 @@ func TestProviders(t *testing.T) {
 				expectError(t, err, ErrUnauthorized)
 				f.keyIssuer = microsoftBase + "{tenantid}/v2.0"
 			}
-			f.claims["email"] = strings.ReplaceAll(strings.TrimPrefix(issuer, "https://"), "/", "-") + "@example.org"
+			address := strings.ReplaceAll(strings.TrimPrefix(issuer, "https://"), "/", "-") + "@example.org"
+			f.claims["email"] = address
 			g, err := f.login(t, s)
 			must(t, err)
+			if other, ok := owners[g.Account.ID]; ok {
+				t.Fatalf("same account for issuers %s and %s", other, issuer)
+			}
+			owners[g.Account.ID] = issuer
+			if g.Account.Email != address {
+				t.Fatalf("got address %q, want %q", g.Account.Email, address)
+			}
 			var count int
 			must(t, pool.QueryRow(ctx, "SELECT count(*) FROM accounts WHERE id=$1 AND password_hash IS NULL AND email_verified_at IS NULL", g.Account.ID).Scan(&count))
 			if count != 1 {
