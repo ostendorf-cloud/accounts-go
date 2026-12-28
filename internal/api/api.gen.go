@@ -826,7 +826,7 @@ type OIDCCallbackParams struct {
 	// State Authorization response state.
 	State string `form:"state" json:"state"`
 
-	// Code Authorization response code.
+	// Code Authorization response code of at most 4096 bytes.
 	Code *string `form:"code,omitempty" json:"code,omitempty"`
 
 	// Error Authorization response error.

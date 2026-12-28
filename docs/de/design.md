@@ -36,6 +36,30 @@ Das Beispiel liest den Base64-Text aus ACCOUNTS_TOTP_KEY oder der Datei
 ACCOUNTS_TOTP_KEY_FILE. Setze nur eine Variable. Ohne beide verwendet es
 New und verweigert die Anmeldung für Konten mit aktivem TOTP.
 
+## Sitzungen im Browser
+
+Dank SameSite=Lax sendet der Browser das Sitzungs- und das CSRF-Cookie
+schon beim ersten GET, wenn du einem externen Link im Hauptfenster folgst.
+Beide verwenden Secure und Path=/ ohne Domain. Nur das Sitzungscookie hat
+das Attribut HttpOnly. Expires nennt den festen Ablaufzeitpunkt in UTC,
+Max-Age die verbleibenden ganzen Sekunden. Eine erneute Anmeldung setzt
+neue Cookies. Lesen verlängert die Sitzung nicht. Der Server prüft Ablauf
+und Widerruf. Beim Abmelden, beim Passwortwechsel und bei Annahme der
+Kontolöschung leert er beide Cookies mit Max-Age=0 und einem abgelaufenen
+Datum. Das gilt auch bei weniger als einer Sekunde Restlaufzeit.
+
+Schreibzugriffe verlangen genau eine passende Origin, Änderungen mit
+Sitzung zusätzlich das zugehörige CSRF-Cookie und den CSRF-Header.
+Nur `GET /v1/oidc/{provider}/callback` darf Daten ändern. Der Rückruf
+meldet dich an, verknüpft eine Identität oder liefert eine Challenge für
+eine Änderung oder Löschung. Verknüpfungen und Nachweise bleiben an die
+ursprüngliche Sitzung gebunden. Der Browsernachweis gilt fünf Minuten
+mit denselben Ablaufregeln. Erst wenn Anbieter, state und Nachweis
+übereinstimmen, verbraucht der Server den Versuch und löscht das Cookie,
+auch bei Ablehnung oder fehlgeschlagenem Codeaustausch. Für GET gelten
+SameSite=Lax und PKCE mit S256. Apple sendet ein Formular per POST mit
+der Origin `https://appleid.apple.com`. Nur dafür gilt SameSite=None.
+
 ## Anmeldemethoden
 
 Wenn du nur bestehende Konten über einen Anbieter zulassen willst, richte
@@ -247,8 +271,10 @@ mit aktivem TOTP bedienen.
 
 Schließe jeden Vorgang innerhalb von fünf Minuten im selben Browser und
 unter derselben Origin ab. Bleibe bei der Registrierung in derselben Sitzung.
-Ein neuer Start ersetzt das HttpOnly-Cookie. Der Abschluss verbraucht es
-auch bei Fehlern und nimmt bis zu 64 KiB an. Beginne danach von vorn.
+Ein neuer Start ersetzt das HttpOnly-Cookie mit SameSite=Strict. Lehnt der
+Server die Origin ab, bleibt der Versuch gültig. Nach erfolgreicher Prüfung
+der Origin verbraucht der Abschluss den Versuch auch bei Fehlern. Sende
+höchstens 64 KiB und beginne bei einem Fehler von vorn.
 
 Implementiere für eigene Speicher PasskeyStore. Speichere nur den Hash
 des Cookies. Verwende die 16 Bytes der Konto-UUID als Benutzerkennung.

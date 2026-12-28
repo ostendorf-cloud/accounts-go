@@ -5,7 +5,15 @@ info:
   version: 0.1.0
   description: |
     Mount below any prefix. JSON bodies are limited to 4096 bytes except
-    passkey finishes (65536 bytes). Passkey finishes clear the ceremony cookie.
+    passkey finishes (65536 bytes). Only finishes that pass the Origin check
+    spend and clear the Strict ceremony cookie, even on failure.
+    Session and CSRF cookies use Secure, SameSite=Lax, Path=/ and no Domain.
+    Only the session is HttpOnly. Both carry the fixed UTC expiry in Expires
+    and remaining whole seconds in Max-Age. OIDC proofs use the same lifetime
+    rules with a five-minute deadline. Clears use empty values, past Expires
+    and Max-Age=0, including when less than one second remains.
+    Callbacks clear the proof only after consuming a matching provider,
+    state and browser proof, even on denial or exchange failure.
     Supply the exact configured Origin on writes except Apple callbacks. Cookie names shown
     are examples. All require the __Host- prefix and distinct nonempty
     suffixes. Unknown paths return 404 and wrong methods return 405
@@ -129,7 +137,7 @@ paths:
           description: Account disabled and cleanup pending.
           headers:
             Set-Cookie:
-              description: Clear session and CSRF cookies.
+              description: Clear both Lax cookies with Max-Age=0 and past Expires.
               schema:
                 type: string
         '404':
@@ -253,7 +261,7 @@ paths:
           description: Authorization URL and a five-minute browser proof.
           headers:
             Set-Cookie:
-              description: Secure HttpOnly path / host cookie, SameSite=Lax or None for Apple.
+              description: Five-minute Secure HttpOnly host proof at / with Max-Age and Expires, SameSite=Lax or None for Apple.
               schema:
                 type: string
           content:
@@ -388,7 +396,7 @@ paths:
           description: Authorization URL and a five-minute browser proof.
           headers:
             Set-Cookie:
-              description: Secure HttpOnly path / host cookie, SameSite=Lax or None for Apple.
+              description: Five-minute Secure HttpOnly host proof at / with Max-Age and Expires, SameSite=Lax or None for Apple.
               schema:
                 type: string
           content:
@@ -753,7 +761,7 @@ paths:
           description: Account created with its first session.
           headers:
             Set-Cookie:
-              description: Secure SameSite=Strict path / host cookies for session (HttpOnly) and CSRF.
+              description: Fresh Lax session and CSRF cookies with Max-Age and Expires.
               schema:
                 type: string
           content:
@@ -795,7 +803,7 @@ paths:
           description: Signed in with fresh cookies.
           headers:
             Set-Cookie:
-              description: Set fresh Secure SameSite=Strict host cookies for session and CSRF.
+              description: Fresh Lax session and CSRF cookies with Max-Age and Expires.
               schema:
                 type: string
           content:
@@ -859,7 +867,7 @@ paths:
           description: Session revoked.
           headers:
             Set-Cookie:
-              description: Expire the two browser cookies.
+              description: Clear both Lax cookies with Max-Age=0 and past Expires.
               schema:
                 type: string
         '401':
@@ -892,7 +900,7 @@ paths:
           description: Password replaced and sessions revoked.
           headers:
             Set-Cookie:
-              description: Clear cookies for the calling browser.
+              description: Clear both Lax cookies with Max-Age=0 and past Expires.
               schema:
                 type: string
         '400':
@@ -930,7 +938,7 @@ paths:
           description: Signed in with fresh cookies.
           headers:
             Set-Cookie:
-              description: Set fresh Secure SameSite=Strict host cookies for session and CSRF.
+              description: Fresh Lax session and CSRF cookies with Max-Age and Expires.
               schema:
                 type: string
           content:
@@ -1216,7 +1224,7 @@ paths:
           description: Sign in with a passkey.
           headers:
             Set-Cookie:
-              description: Fresh session and CSRF cookies.
+              description: Fresh Lax session and CSRF cookies with Max-Age and Expires.
               schema:
                 type: string
           content:
@@ -1354,7 +1362,7 @@ paths:
           description: Authorization URL and a five-minute browser proof.
           headers:
             Set-Cookie:
-              description: Secure HttpOnly path / host cookie, SameSite=Lax or None for Apple.
+              description: Five-minute Secure HttpOnly host proof at / with Max-Age and Expires, SameSite=Lax or None for Apple.
               schema:
                 type: string
           content:
@@ -1399,7 +1407,7 @@ paths:
           description: Authorization URL and a five-minute browser proof.
           headers:
             Set-Cookie:
-              description: Secure HttpOnly path / host cookie, SameSite=Lax or None for Apple.
+              description: Five-minute Secure HttpOnly host proof at / with Max-Age and Expires, SameSite=Lax or None for Apple.
               schema:
                 type: string
           content:
@@ -1433,7 +1441,7 @@ paths:
       tags: [Accounts]
       operationId: OIDCCallback
       summary: Receive a provider redirect
-      description: Except Apple. Supply state and either code or error once within 8192 query bytes. Closed signup returns 401 for unknown identities.
+      description: The only state-changing GET handles non-Apple login, links and credential or deletion proofs. It checks issuer and configuration, uses S256 PKCE and binds links and proofs to the original session. Supply state and either code or error once within 8192 query bytes. Closed signup returns 401 for unknown identities.
       security:
         - Browser: []
       parameters:
@@ -1445,7 +1453,7 @@ paths:
             type: string
         - name: code
           in: query
-          description: Authorization response code.
+          description: Authorization response code of at most 4096 bytes.
           required: false
           schema:
             type: string
@@ -1458,11 +1466,16 @@ paths:
       responses:
         '204':
           description: Linked to the original live session. Only the browser proof is cleared.
+          headers:
+            Set-Cookie:
+              description: Clear the OIDC proof with Max-Age=0 and past Expires.
+              schema:
+                type: string
         '200':
           description: Browser proof cleared and session started.
           headers:
             Set-Cookie:
-              description: Set fresh Secure SameSite=Strict host cookies for session and CSRF.
+              description: Clear the OIDC proof. Fresh Lax session and CSRF cookies with Max-Age and Expires.
               schema:
                 type: string
           content:
@@ -1471,6 +1484,11 @@ paths:
                 $ref: '#/components/schemas/Account'
         '202':
           description: Use CompleteLogin for login or DeleteAccount for deletion or submit the challenge for the chosen credential change before expiry. Only the browser proof is cleared.
+          headers:
+            Set-Cookie:
+              description: Clear the OIDC proof with Max-Age=0 and past Expires.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -1493,7 +1511,7 @@ paths:
       tags: [Accounts]
       operationId: AppleCallback
       summary: Receive an Apple form post
-      description: Only from https://appleid.apple.com. No query. Supply state and either code or error once within 8192 bytes. Closed signup returns 401 for unknown identities.
+      description: Apple form POST requires exactly one Origin matching https://appleid.apple.com and the SameSite=None proof. No query. Supply state and either code or error once within 8192 bytes. Closed signup returns 401 for unknown identities.
       security:
         - Browser: []
       parameters:
@@ -1516,11 +1534,16 @@ paths:
       responses:
         '204':
           description: Linked to the original live session. Only the browser proof is cleared.
+          headers:
+            Set-Cookie:
+              description: Clear the OIDC proof with Max-Age=0 and past Expires.
+              schema:
+                type: string
         '200':
           description: Browser proof cleared and session started.
           headers:
             Set-Cookie:
-              description: Set fresh Secure SameSite=Strict host cookies for session and CSRF.
+              description: Clear the OIDC proof. Fresh Lax session and CSRF cookies with Max-Age and Expires.
               schema:
                 type: string
           content:
@@ -1529,6 +1552,11 @@ paths:
                 $ref: '#/components/schemas/Account'
         '202':
           description: Use CompleteLogin for login or DeleteAccount for deletion or submit the challenge for the chosen credential change before expiry. Only the browser proof is cleared.
+          headers:
+            Set-Cookie:
+              description: Clear the OIDC proof with Max-Age=0 and past Expires.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -1589,6 +1617,14 @@ components:
         400 invalid input, 401 invalid credentials or session, 403 forbidden,
         404 unknown route, 405 wrong method, 409 duplicate, enrollment or last sign-in method conflict, 413 too large,
         415 wrong content type, 429 throttled, 500 internal failure.
+      headers:
+        Set-Cookie:
+          description: |
+            An OIDC callback clears the proof with Max-Age=0 and past Expires
+            only if it consumed the matching attempt. A passkey finish clears
+            the ceremony cookie after the Origin check succeeds.
+          schema:
+            type: string
       content:
         application/problem+json:
           schema:

@@ -217,33 +217,39 @@ func (OIDCStart) String() string   { return "[OIDC start]" }
 
 // StartOIDC starts a login without choosing an account.
 func (s *Service) StartOIDC(ctx context.Context, id string) (OIDCStart, error) {
-	return s.startOIDC(ctx, id, "", nil, "login", "", CredentialProof{})
+	start, _, err := s.startOIDC(ctx, id, "", nil, "login", "", CredentialProof{})
+	return start, err
 }
 
 // StartOIDCLink binds the attempt to the current session.
 func (s *Service) StartOIDCLink(ctx context.Context, id, token, csrf string, proof CredentialProof) (OIDCStart, error) {
-	return s.startOIDC(ctx, id, token, &csrf, "link", LinkOIDC, proof)
+	start, _, err := s.startOIDC(ctx, id, token, &csrf, "link", LinkOIDC, proof)
+	return start, err
 }
 
 // StartDeletionOIDC requests fresh authentication from a linked provider.
 func (s *Service) StartDeletionOIDC(ctx context.Context, id, token, csrf string) (OIDCStart, error) {
-	if s.deletion == nil {
-		return OIDCStart{}, ErrForbidden
-	}
-	return s.startOIDC(ctx, id, token, &csrf, "deletion", "", CredentialProof{})
+	start, _, err := s.startOIDC(ctx, id, token, &csrf, "deletion", "", CredentialProof{})
+	return start, err
 }
 
-func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string, kind string, op CredentialOperation, proof CredentialProof) (OIDCStart, error) {
+func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string, kind string, op CredentialOperation, proof CredentialProof) (OIDCStart, time.Time, error) {
+	if kind == "deletion" && s.deletion == nil {
+		return OIDCStart{}, time.Time{}, ErrForbidden
+	}
+	if kind == "credential" && !op.valid() {
+		return OIDCStart{}, time.Time{}, ErrInvalid
+	}
 	if s.oidc == nil || s.oidc.providers[id] == nil {
-		return OIDCStart{}, ErrInvalid
+		return OIDCStart{}, time.Time{}, ErrInvalid
 	}
 	if !s.cfg.Allow(ctx, "oidc") {
-		return OIDCStart{}, ErrLimited
+		return OIDCStart{}, time.Time{}, ErrLimited
 	}
 	p := s.oidc.providers[id]
 	now := s.cfg.Clock.Now().UTC()
 	if !p.usable(now) {
-		return OIDCStart{}, ErrUnauthorized
+		return OIDCStart{}, time.Time{}, ErrUnauthorized
 	}
 	a := OIDCAttempt{Kind: kind, Provider: id, Issuer: p.Issuer, ClientID: p.ClientID, RedirectURI: p.RedirectURI, Config: p.binding, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)}
 	var c Credential
@@ -252,7 +258,7 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string,
 		var err error
 		c, h, err = s.authorize(ctx, token, csrf)
 		if err != nil {
-			return OIDCStart{}, err
+			return OIDCStart{}, time.Time{}, err
 		}
 
 		a.AccountID = c.ID
@@ -276,30 +282,40 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string,
 	}
 	auth, err := s.authorization(ctx, c, proof)
 	if err != nil {
-		return OIDCStart{}, err
+		return OIDCStart{}, time.Time{}, err
 	}
 	if err := s.oidc.SaveAttempt(ctx, a, c, h, s.cfg.Clock, op, auth); err != nil {
-		return OIDCStart{}, factorError(err)
+		return OIDCStart{}, time.Time{}, factorError(err)
 	}
-	return OIDCStart{p.oauth.AuthCodeURL(state, opts...), browser}, nil
+	return OIDCStart{p.oauth.AuthCodeURL(state, opts...), browser}, a.ExpiresAt, nil
 }
 
 // CompleteOIDC consumes a callback, including refusals (empty code).
 // Deletion returns a *DeletionChallenge error for the original session.
 // A successful link returns an empty grant. Login can return ChallengeRequired.
 func (s *Service) CompleteOIDC(ctx context.Context, id, browser, state, code string) (Grant, error) {
+	g, _, err := s.completeOIDC(ctx, id, browser, state, code)
+	return g, err
+}
+
+func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code string) (Grant, bool, error) {
 	b, ok := session.Digest(browser)
 	h, validState := session.Digest(state)
 	if !ok || !validState || s.oidc == nil || s.oidc.providers[id] == nil {
-		return Grant{}, ErrUnauthorized
+		return Grant{}, false, ErrUnauthorized
 	}
 	if !s.cfg.Allow(ctx, "oidc") {
-		return Grant{}, ErrLimited
+		return Grant{}, false, ErrLimited
 	}
 	a, err := s.oidc.TakeAttempt(ctx, id, h, b, s.cfg.Clock.Now())
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, false, err
 	}
+	g, err := s.finishOIDC(ctx, id, a, code)
+	return g, true, err
+}
+
+func (s *Service) finishOIDC(ctx context.Context, id string, a OIDCAttempt, code string) (Grant, error) {
 	p := s.oidc.providers[id]
 	if code == "" || len(code) > 4096 || a.Provider != id || a.Config != p.binding || a.Issuer != p.Issuer || a.ClientID != p.ClientID || a.RedirectURI != p.RedirectURI || !p.usable(s.cfg.Clock.Now()) {
 		return Grant{}, ErrUnauthorized
@@ -434,10 +450,8 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string) (
 // StartCredentialOIDC requests fresh authentication from a linked identity.
 // CompleteOIDC returns a *CredentialChallenge on successful proof.
 func (s *Service) StartCredentialOIDC(ctx context.Context, id, token, csrf string, op CredentialOperation) (OIDCStart, error) {
-	if !op.valid() {
-		return OIDCStart{}, ErrInvalid
-	}
-	return s.startOIDC(ctx, id, token, &csrf, "credential", op, CredentialProof{})
+	start, _, err := s.startOIDC(ctx, id, token, &csrf, "credential", op, CredentialProof{})
+	return start, err
 }
 
 // UnlinkOIDC removes one exact identity if another sign-in method remains.

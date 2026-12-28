@@ -94,7 +94,6 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				routes = map[string]http.HandlerFunc{method: a.routes["/v1/oidc/{provider}/callback"][method]}
 				if r.Method == method {
-					a.oidcCookie(w, p, "")
 					if len(r.URL.RawQuery) > 8192 {
 						problem(w, 413, "large")
 						return
@@ -128,13 +127,6 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != "GET" && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != expectedOrigin) {
-		switch r.URL.Path {
-		case "/v1/accounts/current/credential-changes/passkeys/finish", "/v1/accounts/current/deletion/passkeys/finish", "/v1/accounts/current/passkeys/registration/finish", "/v1/sessions/passkeys/finish":
-			a.ceremonyCookie(w, "")
-			if !a.discardCeremony(w, r, cookie(r, a.service.passkeys.cookie)) {
-				return
-			}
-		}
 		failure(w, ErrForbidden)
 		return
 	}
@@ -198,14 +190,21 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any, optional bool, fi
 	return true
 }
 
+func setCookie(w http.ResponseWriter, c http.Cookie, now, deadline time.Time) {
+	c.Expires = deadline.UTC()
+	c.MaxAge = int(deadline.Sub(now) / time.Second)
+	if c.Value == "" || c.MaxAge < 1 {
+		c.Value = ""
+		c.MaxAge = -1
+		c.Expires = time.Unix(1, 0).UTC()
+	}
+	http.SetCookie(w, &c)
+}
+
 func (a *adapter) cookies(w http.ResponseWriter, g Grant) {
+	now := a.service.cfg.Clock.Now()
 	for name, value := range map[string]string{a.token: g.Token, a.csrf: g.CSRF} {
-		c := http.Cookie{Name: name, Value: value, Path: "/", Secure: true, HttpOnly: name == a.token, SameSite: http.SameSiteStrictMode, Expires: g.ExpiresAt}
-		if value == "" {
-			c.MaxAge = -1
-			c.Expires = time.Unix(1, 0)
-		}
-		http.SetCookie(w, &c)
+		setCookie(w, http.Cookie{Name: name, Value: value, Path: "/", Secure: true, HttpOnly: name == a.token, SameSite: http.SameSiteLaxMode}, now, g.ExpiresAt)
 	}
 }
 
@@ -531,15 +530,12 @@ func (a *adapter) RemovePasskey(w http.ResponseWriter, r *http.Request, id api.C
 	w.WriteHeader(204)
 }
 
-func (a *adapter) oidcCookie(w http.ResponseWriter, p *provider, value string) {
-	c := &http.Cookie{Name: a.service.oidc.cookie, Value: value, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteLaxMode, MaxAge: 300}
+func (a *adapter) oidcCookie(w http.ResponseWriter, p *provider, value string, deadline time.Time) {
+	c := http.Cookie{Name: a.service.oidc.cookie, Value: value, Secure: true, HttpOnly: true, Path: "/", SameSite: http.SameSiteLaxMode}
 	if p.Issuer == appleIssuer {
 		c.SameSite = http.SameSiteNoneMode
 	}
-	if value == "" {
-		c.MaxAge = -1
-	}
-	http.SetCookie(w, c)
+	setCookie(w, c, a.service.cfg.Clock.Now(), deadline)
 }
 
 func (a *adapter) StartOIDC(w http.ResponseWriter, r *http.Request, _ api.StartOIDCParams) {
@@ -555,33 +551,36 @@ func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, kind str
 	if kind != "link" && kind != "credential" && !readBody(w, r, &choice, "provider") {
 		return
 	}
-	var start OIDCStart
-	var err error
+	var op CredentialOperation
+	var proof CredentialProof
+	var csrf *string
+	if kind != "login" {
+		v := a.proof(r)
+		csrf = &v
+	}
 	switch kind {
-	case "deletion":
-		start, err = a.service.StartDeletionOIDC(r.Context(), choice.Provider, cookie(r, a.token), a.proof(r))
 	case "credential":
 		var v api.CredentialProvider
 		if !readBody(w, r, &v, "provider", "operation") {
 			return
 		}
 		choice.Provider = v.Provider
-		start, err = a.service.StartCredentialOIDC(r.Context(), v.Provider, cookie(r, a.token), a.proof(r), CredentialOperation(v.Operation))
+		op = CredentialOperation(v.Operation)
 	case "link":
 		var v api.LinkInput
 		if !readBody(w, r, &v, "provider", "current_password", "challenge", "totp_code", "recovery_code") {
 			return
 		}
 		choice.Provider = v.Provider
-		start, err = a.service.StartOIDCLink(r.Context(), v.Provider, cookie(r, a.token), a.proof(r), credentialInput(v.CurrentPassword, v.Challenge, v.TotpCode, v.RecoveryCode))
-	default:
-		start, err = a.service.StartOIDC(r.Context(), choice.Provider)
+		op = LinkOIDC
+		proof = credentialInput(v.CurrentPassword, v.Challenge, v.TotpCode, v.RecoveryCode)
 	}
+	start, deadline, err := a.service.startOIDC(r.Context(), choice.Provider, cookie(r, a.token), csrf, kind, op, proof)
 	if err != nil {
 		failure(w, err)
 		return
 	}
-	a.oidcCookie(w, a.service.oidc.providers[choice.Provider], start.Browser)
+	a.oidcCookie(w, a.service.oidc.providers[choice.Provider], start.Browser, deadline)
 	respond(w, 200, api.Authorization{AuthorizationUrl: start.URL})
 }
 
@@ -613,7 +612,7 @@ func (a *adapter) AppleCallback(w http.ResponseWriter, r *http.Request, id strin
 
 func (a *adapter) callback(w http.ResponseWriter, r *http.Request, id, raw string) {
 	v, err := url.ParseQuery(raw)
-	invalid := err != nil || v.Get("state") == "" || v.Has("code") == v.Has("error") || v.Get("code") == "" && v.Get("error") == "" || v.Has("iss") && v.Get("iss") != a.service.oidc.providers[id].Issuer
+	invalid := err != nil || len(v.Get("code")) > 4096 || v.Get("state") == "" || v.Has("code") == v.Has("error") || v.Get("code") == "" && v.Get("error") == "" || v.Has("iss") && v.Get("iss") != a.service.oidc.providers[id].Issuer
 	for _, values := range v {
 		if len(values) != 1 {
 			invalid = true
@@ -623,7 +622,10 @@ func (a *adapter) callback(w http.ResponseWriter, r *http.Request, id, raw strin
 		failure(w, ErrInvalid)
 		return
 	}
-	g, err := a.service.CompleteOIDC(r.Context(), id, cookie(r, a.service.oidc.cookie), v.Get("state"), v.Get("code"))
+	g, consumed, err := a.service.completeOIDC(r.Context(), id, cookie(r, a.service.oidc.cookie), v.Get("state"), v.Get("code"))
+	if consumed {
+		a.oidcCookie(w, a.service.oidc.providers[id], "", time.Time{})
+	}
 	var credential *CredentialChallenge
 	if errors.As(err, &credential) {
 		respond(w, 202, api.Challenge{Challenge: credential.Challenge, ExpiresAt: credential.ExpiresAt})
