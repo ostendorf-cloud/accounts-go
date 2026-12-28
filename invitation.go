@@ -272,7 +272,7 @@ func (s *Service) PreviewInvitation(ctx context.Context, token string, v Invited
 	if token != "" {
 		c, h, err = s.authorize(ctx, token, nil)
 		if err != nil {
-			if v.Token == "" || !(errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden)) {
+			if v.Token == "" || (!errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrForbidden)) {
 				return InvitationPreview{}, err
 			}
 			c, h = Credential{}, [32]byte{}

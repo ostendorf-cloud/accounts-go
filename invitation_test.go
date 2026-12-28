@@ -465,3 +465,38 @@ func TestInvitationHTTP(t *testing.T) {
 		t.Fatal("second mail")
 	}
 }
+
+type previewStore struct {
+	Store
+	sessionErr error
+}
+
+func (p previewStore) Active(context.Context, [32]byte, time.Time) (Credential, [32]byte, error) {
+	return Credential{}, [32]byte{}, p.sessionErr
+}
+
+func (previewStore) InvitationTransaction(context.Context, func(pgx.Tx, Store, string) error) error {
+	return ErrInvitationInvalid
+}
+
+func TestInvitationPreviewSession(t *testing.T) {
+	t.Parallel()
+	for _, sessionErr := range []error{ErrUnauthorized, ErrForbidden, context.Canceled} {
+		base, err := New(config(previewStore{sessionErr: sessionErr}))
+		must(t, err)
+		s, err := base.WithInvitations(invitationPolicy())
+		must(t, err)
+		token := session.New()
+		_, err = s.PreviewInvitation(t.Context(), token, InvitedSignup{})
+		expectError(t, err, sessionErr)
+		out, err := s.PreviewInvitation(t.Context(), token, InvitedSignup{Token: session.New()})
+		if errors.Is(sessionErr, context.Canceled) {
+			expectError(t, err, sessionErr)
+			continue
+		}
+		must(t, err)
+		if out.Status != "invalid" {
+			t.Fatal("expected anonymous invitation lookup")
+		}
+	}
+}
