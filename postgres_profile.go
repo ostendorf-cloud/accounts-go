@@ -27,11 +27,11 @@ func readProfile(ctx context.Context, q *db.Queries, id uuid.UUID) (Profile, err
 }
 
 func (p postgresStore) ReadProfile(ctx context.Context, id uuid.UUID) (Profile, error) {
-	return readProfile(ctx, db.New(p.pool), id)
+	return readProfile(ctx, p.schema.Queries(p.pool), id)
 }
 
 func (p postgresStore) ReadPicture(ctx context.Context, id, v uuid.UUID) ([]byte, error) {
-	data, err := db.New(p.pool).ReadPicture(ctx, db.ReadPictureParams{ID: id, PictureVersion: pgtype.UUID{Bytes: v, Valid: true}})
+	data, err := p.schema.Queries(p.pool).ReadPicture(ctx, db.ReadPictureParams{ID: id, PictureVersion: pgtype.UUID{Bytes: v, Valid: true}})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrPictureMissing
 	}
@@ -39,7 +39,7 @@ func (p postgresStore) ReadPicture(ctx context.Context, id, v uuid.UUID) ([]byte
 }
 
 func (p postgresStore) ExportProfile(ctx context.Context, id uuid.UUID) (ProfileExport, error) {
-	row, err := db.New(p.pool).ExportProfile(ctx, id)
+	row, err := p.schema.Queries(p.pool).ExportProfile(ctx, id)
 	return ProfileExport{row.DisplayName, row.Picture}, lookupError(err)
 }
 

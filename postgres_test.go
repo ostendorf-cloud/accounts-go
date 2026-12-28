@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -135,9 +136,26 @@ func TestPopulatedPasskeyUpgrade(t *testing.T) {
 }
 
 func TestStorage(t *testing.T) {
-	pool := database(t)
+	for _, name := range []string{"public", "accounts_go"} {
+		t.Run(name, func(t *testing.T) { checkStorage(t, name) })
+	}
+}
+
+func checkStorage(t *testing.T, name string) {
+	pool := emptyDatabase(t)
 	ctx := t.Context()
-	store := NewPostgres(pool)
+	cfg := PostgresConfig{Schema: name}
+	must(t, cfg.Migrate(ctx, pool))
+	store, err := cfg.NewPostgres(pool)
+	must(t, err)
+	if name != "public" {
+		// Only the fixture connection uses this path for unqualified test statements.
+		fixture := pool.Config()
+		fixture.ConnConfig.RuntimeParams["search_path"] = name
+		pool, err = pgxpool.NewWithConfig(ctx, fixture)
+		must(t, err)
+		t.Cleanup(pool.Close)
+	}
 	now := time.Unix(1800000000, 0)
 	c := Credential{Account: Account{uuid.New(), "Test@example.org"}, EmailKey: "test@example.org"}
 	s := Session{ID: uuid.New(), CreatedAt: now, ExpiresAt: now}
@@ -160,8 +178,8 @@ func TestStorage(t *testing.T) {
 	if !errors.Is(b, ErrConflict) {
 		t.Fatal(b)
 	}
-	must(t, Migrate(ctx, pool))
-	_, err := pool.Exec(ctx, `INSERT INTO totp_enrollments(id,account_id,session_id,key_version,secret_ciphertext,pending_expires_at,created_at,updated_at)
+	must(t, cfg.Migrate(ctx, pool))
+	_, err = pool.Exec(ctx, `INSERT INTO totp_enrollments(id,account_id,session_id,key_version,secret_ciphertext,pending_expires_at,created_at,updated_at)
  VALUES ($1,$2,$3,'old',$4,$5,$6,$6)`, uuid.New(), c.ID, s.ID, make([]byte, 48), s.ExpiresAt, now)
 	must(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO totp_recovery_codes(id,enrollment_id,code_hash,used_at,created_at,updated_at)
@@ -189,13 +207,13 @@ func TestStorage(t *testing.T) {
 	_, err = pool.Exec(ctx, "INSERT INTO api_keys (id,account_id,name,scope,token_hash,created_at,updated_at,last_used_at,expires_at) VALUES (gen_random_uuid(),$1,'demo','read',$2,$3,$3,$3,$4)", c.ID, make([]byte, 32), now, s.ExpiresAt)
 	must(t, err)
 	var indexed bool
-	must(t, pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_indexes WHERE tablename='api_keys' AND indexdef LIKE '%(account_id, id)%')").Scan(&indexed))
+	must(t, pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_indexes WHERE schemaname=current_schema() AND tablename='api_keys' AND indexdef LIKE '%(account_id, id)%')").Scan(&indexed))
 	if !indexed {
 		t.Fatal("missing account index")
 	}
 	_, err = pool.Exec(ctx, "INSERT INTO account_deletions VALUES (gen_random_uuid(),now(),NULL),(gen_random_uuid(),now(),now())")
 	must(t, err)
-	must(t, pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_indexes WHERE tablename='account_deletions' AND indexdef LIKE '%(requested_at, account_id) WHERE (completed_at IS NULL)%')").Scan(&indexed))
+	must(t, pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_indexes WHERE schemaname=current_schema() AND tablename='account_deletions' AND indexdef LIKE '%(requested_at, account_id) WHERE (completed_at IS NULL)%')").Scan(&indexed))
 	if !indexed {
 		t.Fatal("missing pending deletion index")
 	}
@@ -222,21 +240,42 @@ func TestStorage(t *testing.T) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ FROM information_schema.columns c WHERE table_schema=current_schema() AND table_name IN ('oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname=current_schema() AND tablename IN ('oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
  (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('oidc_returns'::regclass,'account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	var indices int
-	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_indexes WHERE tablename='credential_authorizations' AND indexname LIKE 'authorization_%'").Scan(&indices))
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND tablename='credential_authorizations' AND indexname LIKE 'authorization_%'").Scan(&indices))
 	if indices != 5 {
 		t.Fatal("missing authorization index")
 	}
-	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename='oidc_returns'").Scan(&indices))
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND tablename='oidc_returns'").Scan(&indices))
 	if indices != 5 {
 		t.Fatal("missing return index")
 	}
 	before := snapshot()
+	if name != "public" {
+		for depth := 1; depth <= 11; depth++ {
+			for range depth {
+				must(t, cfg.Rollback(ctx, pool))
+			}
+			must(t, cfg.Migrate(ctx, pool))
+			if before != snapshot() {
+				t.Fatalf("storage changed at depth %d", depth)
+			}
+		}
+		key, err := store.(PasskeyStore).PasskeyOwner(ctx, []byte("id"))
+		must(t, err)
+		owner, err := store.(OIDCStore).Owner(ctx, Identity{Issuer: "issuer", Subject: "subject"})
+		must(t, err)
+		profile, err := store.(ProfileStore).ReadProfile(ctx, c.ID)
+		must(t, err)
+		if key.ID != c.ID || owner.ID != c.ID || profile.DisplayName == nil || *profile.DisplayName != "Ada" {
+			t.Fatal("wrong installation")
+		}
+		return
+	}
 	must(t, Rollback(ctx, pool))
 	var hiddenReturn bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.oidc_returns') IS NULL AND EXISTS(TABLE accounts_go_oidc_returns_rollback.oidc_returns)").Scan(&hiddenReturn))
@@ -1073,4 +1112,18 @@ func TestReturnUpgrade(t *testing.T) {
 		must(t, err)
 	}
 	must(t, Migrate(ctx, pool))
+}
+
+func TestInvalidSchema(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"_x", "1x", "Public", " x", "x ", "x.y", "x'", "x;", "ö", "pg_temp", "pg_catalog", "information_schema", "ag_rb_x", "accounts_go_rollback", "accounts_go_mail_rollback", "select", "table", "where", "rollback", strings.Repeat("x", 43)} {
+		t.Run(name, func(t *testing.T) {
+			c := PostgresConfig{Schema: name}
+			ctx := t.Context()
+			_, err := c.NewPostgres(nil)
+			if err == nil || c.Migrate(ctx, nil) == nil || c.Rollback(ctx, nil) == nil || c.RevokeAccountAPIKeys(ctx, nil, uuid.Nil, time.Time{}) == nil {
+				t.Fatal("accepted schema")
+			}
+		})
+	}
 }

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package postgres
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSchema(t *testing.T) {
+	t.Parallel()
+	max := strings.Repeat("a", 42)
+	for input, want := range map[string]Schema{"": "accounts_go", "public": Public, "tenant_2": "tenant_2", max: Schema(max)} {
+		t.Run(input, func(t *testing.T) {
+			s, err := Resolve(input)
+			if err != nil || s != want {
+				t.Fatal(s, err)
+			}
+			const sql = "SELECT to_regclass('public.accounts'), public_key, republic.x; ALTER TABLE accounts_go_rollback.accounts SET SCHEMA public; REVOKE ALL ON SCHEMA accounts_go_rollback FROM PUBLIC;"
+			backup := "ag_rb_" + string(s) + "_20261227083824"
+			if s == Public {
+				backup = "accounts_go_rollback"
+			}
+			expected := "SELECT to_regclass('" + string(s) + ".accounts'), public_key, republic.x; ALTER TABLE " + backup + ".accounts SET SCHEMA " + string(s) + "; REVOKE ALL ON SCHEMA " + backup + " FROM PUBLIC;"
+			if got := s.render("20261227083824", sql); got != expected || len(backup) > 63 {
+				t.Fatal(got)
+			}
+		})
+	}
+}
