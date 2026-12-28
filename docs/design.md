@@ -65,13 +65,91 @@ use the same lock order. Requests already authorized can finish, so recheck
 membership inside sensitive app transactions.
 
 Import UUIDs, email keys and PHC text unchanged. Leave passwordless accounts
-and unknown verification times null. The app owns the pool and migration
-schedule. Reserve public.accounts, public.sessions, accounts_go_version and
-accounts_go_rollback for the library in a database with a trusted public
-search path. Keep the app's migration history separate. Serialize migrations
-with app deployment. Down moves tables into the rollback schema. Up restores
-them. Stop traffic first and keep backups. Preserve merged migrations and add
-new UTC timestamped files for changes.
+and unknown verification times null. The app owns the pool and migration schedule.
+
+## PostgreSQL storage
+
+Choose one installation for every replica, worker and operator tool.
+The example uses a single owner pool for local testing. In production,
+use separate pools in the same database.
+
+```go
+storage := accounts.PostgresConfig{}
+if err := storage.Migrate(ctx, migrationPool); err != nil {
+    return err
+}
+store, err := storage.NewPostgres(pool)
+if err != nil {
+    return err
+}
+```
+
+`Schema` is a string. The empty string selects `accounts_go` with history
+in `accounts_go.accounts_go_version`. For `accounts.PostgresConfig{Schema: "members"}`,
+history lives in `members.accounts_go_version`. Each store keeps its selection.
+Queries leave the search path alone. Use a trusted path for database functions.
+An app can keep its own populated `public.accounts` and use the same pool.
+
+Use 1 to 42 lowercase ASCII letters, digits or underscores, starting with
+a letter. The limit leaves room for rollback names. Avoid PostgreSQL 16
+keywords, `information_schema`, prefixes `pg_` and `ag_rb_`, and names
+starting with `accounts_go_` and ending in `_rollback`. Spaces, quotes
+and dots fail validation. The feature sections use the default names.
+For custom schemas replace the table qualifier and the `accounts_go`
+part of `ag_rb_accounts_go_<version>` with your schema.
+
+The package functions NewPostgres, Migrate, Rollback and RevokeAccountAPIKeys
+use `public`, as does `accounts.PostgresConfig{Schema: "public"}`.
+They share `public.accounts_go_version` and the legacy rollback names below.
+Before upgrading, verify that the history table is in `public`. Older
+versions used the migration role’s `search_path`. If the history is in
+another schema, stop and resolve the mismatch before running Migrate.
+Selecting a new schema creates a separate installation on Up. No data moves
+automatically. Serialize deployments. Migrate applies outstanding versions
+even out of order. Stop traffic and workers before each one-step Rollback.
+Keep them stopped until Migrate restores all tables and factor enforcement.
+
+### Database roles
+
+The app provisions roles. Give the migration owner database CREATE for
+the active and rollback schemas. Only that owner should create objects there.
+
+```sql
+GRANT CREATE ON DATABASE example TO accounts_owner;
+```
+
+Run Migrate as accounts_owner before serving traffic. For legacy storage,
+also grant that owner CREATE and USAGE on public. As the owner, apply
+[the serving grants](serve.sql) for accounts_app after migration.
+They grant schema USAGE and table-specific DML. Give app tables separate
+grants. Check inherited rights and default privileges before deployment
+and after upgrades. Exclude DDL, history, its sequence and all rollback
+schemas from serving access, including through PUBLIC. Moved tables retain
+grants. New tables need explicit grants. Avoid blanket default privileges.
+
+### Move an existing installation
+
+1. Stop all replicas, workers and migration jobs. Back up the database
+   and check that you can restore it. Verify the migration owner, history
+   and library tables against [move.sql](move.sql). An accounts table
+   alone proves nothing. Run the package function Migrate in public to
+   restore any pending rollback and upgrade to version 20261228135800.
+2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
+   the repository root. The transaction requires a free destination.
+   It checks owners, columns and history, moves the listed tables with
+   their indexes and constraints and verifies table and sequence identities
+   before commit. On failure roll back any open transaction and resolve
+   the mismatch before retrying.
+3. Apply the serving grants. Verify history, app foreign keys, login and
+   an existing session. Switch all callers together, including transaction
+   helpers, to the zero value before resuming.
+4. To reverse the move, stop traffic and jobs again. While all original
+   names remain free, move the same inventory back in one transaction
+   with `ALTER TABLE accounts_go.accounts SET SCHEMA public` and the
+   corresponding statements for every other table including history.
+   Verify grants and identities before commit. Switch all callers back
+   together. If reversal fails, roll back and restore the backup before
+   resuming.
 
 ## Risks
 
@@ -124,8 +202,8 @@ and URLs. The removable flag considers all pages. The locked write returns
 
 ### Deploy the policy
 
-Stop traffic and reserve public.oidc_identity_emails and
-accounts_go_identity_emails_rollback. Run Migrate after the credential
+Stop traffic and reserve accounts_go.oidc_identity_emails and
+ag_rb_accounts_go_20261228002200. Run Migrate after the credential
 authorization migration. Keep traffic stopped through rollback and restore.
 Upgrade every replica before enforcing the same switches on all of them.
 
@@ -182,7 +260,7 @@ even for the session you keep.
 ### Upgrade before serving
 
 This pre-1.0 change breaks Go and store signatures. Stop traffic, reserve
-public.credential_authorizations and accounts_go_credential_authorizations_rollback
+accounts_go.credential_authorizations and ag_rb_accounts_go_20261227215002
 and run Migrate. Upgrade all replicas and clients together. Old writers
 lack these checks. Existing sessions can still read data but require proof
 for changes. Restart pending registrations, links and setups. Keep traffic
@@ -201,8 +279,8 @@ URLs and logs.
 ## Authenticator setup
 
 1. Run Migrate before starting the new binary. Upgrade every replica and
-   client before enabling enrollment. Reserve public.totp_enrollments,
-   public.totp_recovery_codes, public.totp_challenges and accounts_go_totp_rollback.
+   client before enabling enrollment. Reserve accounts_go.totp_enrollments,
+   accounts_go.totp_recovery_codes, accounts_go.totp_challenges and ag_rb_accounts_go_20261227101552.
 2. Pass an issuer such as `Example`, CurrentVersion such as `v1` and a
    concurrent Key lookup to NewWithTOTP. All three are required. Store each
    random 32-byte key outside PostgreSQL. Return nil for unknown versions.
@@ -245,27 +323,27 @@ have four groups of five Crockford characters. Two groups also work on import.
 
 Stop traffic before rollback. Each rollback moves one group of tables.
 
-| Step | Tables | Schema |
-| --- | --- | --- |
-| 1 | oidc_returns | accounts_go_oidc_returns_rollback |
-| 2 | account_profiles | accounts_go_account_profiles_rollback |
-| 3 | oidc_identity_emails | accounts_go_identity_emails_rollback |
-| 4 | credential_authorizations | accounts_go_credential_authorizations_rollback |
-| 5 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
-| 6 | api_keys | accounts_go_api_keys_rollback |
-| 7 | account_mail_tokens | accounts_go_mail_rollback |
-| 8 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
-| 9 | Passkey tables | accounts_go_passkey_rollback |
-| 10 | TOTP tables | accounts_go_totp_rollback |
-| 11 | Foundation tables | accounts_go_rollback |
+| Step | Tables | Default rollback schema | Rollback for public |
+| --- | --- | --- | --- |
+| 1 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 2 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 3 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 4 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 5 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 6 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 7 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 8 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 9 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 10 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 11 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
 
 ## Passkeys
 
-1. Run Migrate. Reserve public.passkey_credentials, public.passkey_ceremonies
-   and accounts_go_passkey_rollback. Use one RP ID per store. Keep that ID
+1. Run Migrate. Reserve accounts_go.passkey_credentials, accounts_go.passkey_ceremonies
+   and ag_rb_accounts_go_20261227104136. Use one RP ID per store. Keep that ID
    stable so authenticators can find existing credentials.
 2. Call WithPasskeys on the service from New or NewWithTOTP. Use the returned
    service. Without this call the handler has no passkey routes. Set all
@@ -311,8 +389,8 @@ time. Recheck that binding before spending a second factor.
 
 ## OpenID Connect
 
-1. Run Migrate and reserve public.oidc_identities, public.oidc_attempts
-   and accounts_go_oidc_rollback. Give every replica the same settings.
+1. Run Migrate and reserve accounts_go.oidc_identities, accounts_go.oidc_attempts
+   and ag_rb_accounts_go_20261227111927. Give every replica the same settings.
    Call WithOIDC on the service before Handler and keep its return value.
    Without it, the routes are absent. Discovery runs during setup.
 2. Choose a unique lowercase provider ID such as `work`. Register the exact
@@ -359,7 +437,7 @@ S256 and return by GET with a SameSite=Lax proof.
 
 ### Return to the app after provider sign-in
 
-Reserve public.oidc_returns and accounts_go_oidc_returns_rollback. Run
+Reserve accounts_go.oidc_returns and ag_rb_accounts_go_20261228135800. Run
 Migrate and upgrade every replica before enabling redirects. Stop traffic
 before rollback. The first step moves pending and completed results to
 the restricted schema. Restore with Migrate before resuming traffic.
@@ -409,8 +487,8 @@ account data during cleanup.
 
 ## Account mail
 
-1. Run Migrate and reserve public.account_mail_tokens and
-   accounts_go_mail_rollback. Configure the same policy on every replica.
+1. Run Migrate and reserve accounts_go.account_mail_tokens and
+   ag_rb_accounts_go_20261227114539. Configure the same policy on every replica.
    Use NewWithMail or keep the copy returned by WithMail after NewWithTOTP.
    The [basic example](../examples/basic/main.go) passes nil to run by
    default. Supply your Mail implementation there. Set ACCOUNTS_PASSWORD_RESET
@@ -454,7 +532,7 @@ change an address outside the library.
 
 ## API keys
 
-1. Reserve public.api_keys and accounts_go_api_keys_rollback. Run Migrate
+1. Reserve accounts_go.api_keys and ag_rb_accounts_go_20261227135804. Run Migrate
    before serving requests. Upgrade every replica before allowing issuance.
    Older recovery code cannot revoke keys. Rollback moves the populated
    table into the restricted schema. Keep traffic stopped until Migrate
@@ -482,7 +560,7 @@ change an address outside the library.
    Use the same prefix and scope rules. Never import plaintext.
 
 For an operator reset, lock the account before changing the password or
-revoking sessions. Call RevokeAccountAPIKeys with the same pgx transaction
+revoking sessions. Call `storage.RevokeAccountAPIKeys(ctx, tx, id, now)` with the same pgx transaction
 and roll back on error. Issuing a key updates the account row. If PostgreSQL
 reports a serialization failure (SQLSTATE 40001), retry the entire transaction
 with a fresh snapshot. Email recovery always includes key revocation,
@@ -503,8 +581,8 @@ that already passed authorization can finish. Recheck access in sensitive
 writes and coordinate app cleanup with in-flight work.
 
 1. Run Migrate before enabling deletion on any replica. Reserve
-   public.account_deletions, public.deletion_challenges and
-   accounts_go_account_deletions_rollback. Keep the copy returned by
+   accounts_go.account_deletions, accounts_go.deletion_challenges and
+   ag_rb_accounts_go_20261227173200. Keep the copy returned by
    WithDeletion. The routes stay disabled by default. Supply a
    DeletionStore and a non-nil DeletionConfig.Cleanup. NewPostgres
    implements the store. Keep factor settings consistent across replicas.
@@ -561,7 +639,7 @@ them before resuming traffic and cleanup.
 
 ## Enable profiles
 
-1. Reserve public.account_profiles and accounts_go_account_profiles_rollback.
+1. Reserve accounts_go.account_profiles and ag_rb_accounts_go_20261228134532.
    Run Migrate before enabling profiles. Existing accounts keep their data.
    Stop traffic and cleanup workers throughout rollback and restore.
 2. Keep the service returned by WithProfiles. Pass a policy that checks the
@@ -605,7 +683,7 @@ bind a new UUIDv7, the account UUID, the validated name and the import time
 to this statement. Abort the transaction on error.
 
 ```sql
-INSERT INTO public.account_profiles
+INSERT INTO accounts_go.account_profiles
     (id, account_id, display_name, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $4);
 ```

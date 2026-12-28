@@ -627,8 +627,13 @@ func TestMail(t *testing.T) {
 }
 
 func TestMailFactors(t *testing.T) {
+	checkMailFactors(t, NewPostgres(database(t)), factorEmail)
+}
+
+func checkMailFactors(t *testing.T, store Store, email string) {
+	t.Helper()
 	ctx := t.Context()
-	cfg := config(NewPostgres(database(t)))
+	cfg := config(store)
 	s, err := NewWithTOTP(cfg, testKeys())
 	must(t, err)
 	b := new(mailbox)
@@ -636,29 +641,36 @@ func TestMailFactors(t *testing.T) {
 	must(t, err)
 	s, err = s.WithPasskeys(rpConfig())
 	must(t, err)
-	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	g, err := s.Signup(ctx, email, factorPassword)
 	must(t, err)
 	must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
-	must(t, s.ConfirmEmail(ctx, b.take(t, Confirmation, factorEmail).Token))
+	must(t, s.ConfirmEmail(ctx, b.take(t, Confirmation, email).Token))
 	key := fixture(g.Account.ID)
 	must(t, enrollKey(t, s, g, key))
 	_, err = assertion(t, s, key, 13, 1)()
 	must(t, err)
-	b.take(t, NewSignIn, factorEmail)
+	b.take(t, NewSignIn, email)
 	p, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
 	must(t, err)
 	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, p.URI, cfg.Clock.Now()))
 	must(t, err)
-	must(t, s.RequestPasswordReset(ctx, factorEmail))
-	must(t, s.ResetPassword(ctx, b.take(t, PasswordReset, factorEmail).Token, "changed password"))
-	_, err = s.Login(ctx, factorEmail, "changed password")
-	var challenge *ChallengeRequired
-	if !errors.As(err, &challenge) || len(b.messages) != 0 {
-		t.Fatal("expected pending factor")
+	must(t, s.RequestPasswordReset(ctx, email))
+	must(t, s.ResetPassword(ctx, b.take(t, PasswordReset, email).Token, "changed password"))
+	c := cfg.Clock.(*clock)
+	c.now = c.now.Add(time.Minute)
+	for _, proof := range []Proof{{TOTPCode: authenticator(t, p.URI, c.Now())}, {RecoveryCode: codes.Codes[0]}} {
+		_, err = s.Login(ctx, email, "changed password")
+		var challenge *ChallengeRequired
+		if !errors.As(err, &challenge) || len(b.messages) != 0 {
+			t.Fatal("expected pending factor")
+		}
+		login, err := s.CompleteLogin(ctx, challenge.Challenge, proof)
+		must(t, err)
+		if login.Account.ID != g.Account.ID {
+			t.Fatal("wrong factor account")
+		}
+		b.take(t, NewSignIn, email)
 	}
-	_, err = s.CompleteLogin(ctx, challenge.Challenge, Proof{RecoveryCode: codes.Codes[0]})
-	must(t, err)
-	b.take(t, NewSignIn, factorEmail)
 }
 
 func TestMailProvider(t *testing.T) {

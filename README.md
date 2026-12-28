@@ -9,7 +9,7 @@ and [HTTP contract](api/openapi.yaml).
 
 Use Go 1.27.5, OpenSSL and an empty disposable PostgreSQL database.
 Set the standard pgx connection variables such as PGHOST, PGUSER and
-PGDATABASE. The role must be able to create tables in public. From the
+PGDATABASE. The role must be able to create schemas. From the
 checkout, run the following in a shell.
 
 ```sh
@@ -132,19 +132,18 @@ for required factors, passkeys, provider callbacks and retries.
 ## Integrate
 
 Import `github.com/ostendorf-cloud/accounts-go`. Follow the
-[example](examples/basic/main.go) to construct the service. Run
-`accounts.Migrate(ctx, pool)` once per deployment before serving requests.
-It supports out-of-order migrations and tracks them in accounts_go_version.
-Use a trusted public search path. To reverse one migration, stop traffic and
-call `accounts.Rollback(ctx, pool)`. The first rollback moves deletion state to
-accounts_go_account_deletions_rollback. The second moves api_keys to
-accounts_go_api_keys_rollback. The third moves account_mail_tokens to
-accounts_go_mail_rollback. The fourth moves provider tables
-to accounts_go_oidc_rollback. The fifth moves passkey tables
-to accounts_go_passkey_rollback. The sixth moves TOTP tables to accounts_go_totp_rollback.
-Keep traffic stopped until you restore factor enforcement. Never run an old
-password-only binary against enrolled accounts. A seventh rollback moves the foundation tables
-to accounts_go_rollback. Reapply with Migrate to recover them.
+[example](examples/basic/main.go) to construct the service. Use
+`storage := accounts.PostgresConfig{}` for a new installation. Run
+`storage.Migrate(ctx, migrationPool)` once per deployment, then call
+`store, err := storage.NewPostgres(pool)` with the serving pool.
+The default schema is `accounts_go`. An app can keep its own `public.accounts`.
+Set `Schema: "members"` for a custom installation.
+
+The package functions still use `public`. Keep using them or select
+`Schema: "public"` until you move existing data. Stop traffic before
+`storage.Rollback(ctx, migrationPool)` and restore with Migrate before
+resuming. See [PostgreSQL storage](docs/design.md#postgresql-storage)
+for grants, rollback order and the transactional move.
 
 Mount the handler directly or use `http.StripPrefix("/auth", handler)`
 under `/auth/`. Configure an exact HTTPS origin without a trailing slash.

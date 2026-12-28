@@ -24,7 +24,7 @@ var _ PasskeyStore = postgresStore{}
 
 func (p postgresStore) SaveCeremony(ctx context.Context, h [32]byte, c Ceremony, clock Clock, access CeremonyAccess) error {
 	now := clock.Now().UTC()
-	q := db.New(p.pool)
+	q := p.schema.Queries(p.pool)
 	if err := q.PruneCeremonies(ctx, now); err != nil {
 		return err
 	}
@@ -45,12 +45,12 @@ func (p postgresStore) SaveCeremony(ctx context.Context, h [32]byte, c Ceremony,
 }
 
 func (p postgresStore) ConsumeCeremony(ctx context.Context, h [32]byte) (Ceremony, error) {
-	c, err := db.New(p.pool).TakeCeremony(ctx, h[:])
+	c, err := p.schema.Queries(p.pool).TakeCeremony(ctx, h[:])
 	return Ceremony{h, c.Kind, c.RpID, c.Origin, c.AccountID.Bytes, c.SessionID.Bytes, c.SessionData, c.ExpiresAt}, lookupError(err)
 }
 
 func (p postgresStore) PasskeyOwner(ctx context.Context, id []byte) (Credential, error) {
-	a, err := db.New(p.pool).PasskeyOwner(ctx, id)
+	a, err := p.schema.Queries(p.pool).PasskeyOwner(ctx, id)
 	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
 }
 

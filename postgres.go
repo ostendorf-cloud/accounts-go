@@ -17,16 +17,53 @@ import (
 	db "github.com/ostendorf-cloud/accounts-go/internal/postgres"
 )
 
-type postgresStore struct{ pool *pgxpool.Pool }
+// PostgresConfig selects one installation. The zero value uses accounts_go.
+type PostgresConfig struct{ Schema string }
 
-// NewPostgres returns a store. The caller owns the pool and migration schedule.
-func NewPostgres(pool *pgxpool.Pool) Store { return postgresStore{pool} }
+type postgresStore struct {
+	pool   *pgxpool.Pool
+	schema db.Schema
+}
 
-// Migrate applies outstanding library migrations.
-func Migrate(ctx context.Context, pool *pgxpool.Pool) error { return db.Migrate(ctx, pool, false) }
+// NewPostgres returns a public store. The caller owns the pool and migration schedule.
+func NewPostgres(pool *pgxpool.Pool) Store { return postgresStore{pool, db.Public} }
 
-// Rollback reverses one library migration. Stop account traffic first.
-func Rollback(ctx context.Context, pool *pgxpool.Pool) error { return db.Migrate(ctx, pool, true) }
+// NewPostgres validates the schema without opening a connection.
+func (c PostgresConfig) NewPostgres(pool *pgxpool.Pool) (Store, error) {
+	schema, err := db.Resolve(c.Schema)
+	if err != nil {
+		return nil, err
+	}
+	return postgresStore{pool, schema}, nil
+}
+
+// Migrate applies outstanding library migrations in public.
+func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	return db.Public.Migrate(ctx, pool, false)
+}
+
+// Migrate creates the dedicated schema and applies outstanding migrations.
+func (c PostgresConfig) Migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	schema, err := db.Resolve(c.Schema)
+	if err != nil {
+		return err
+	}
+	return schema.Migrate(ctx, pool, false)
+}
+
+// Rollback reverses one public migration. Stop account traffic first.
+func Rollback(ctx context.Context, pool *pgxpool.Pool) error {
+	return db.Public.Migrate(ctx, pool, true)
+}
+
+// Rollback reverses one migration in the selected schema. Stop account traffic first.
+func (c PostgresConfig) Rollback(ctx context.Context, pool *pgxpool.Pool) error {
+	schema, err := db.Resolve(c.Schema)
+	if err != nil {
+		return err
+	}
+	return schema.Migrate(ctx, pool, true)
+}
 
 func lookupError(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -44,7 +81,7 @@ func insert(ctx context.Context, q *db.Queries, id uuid.UUID, s Session) error {
 
 func (p postgresStore) Create(ctx context.Context, c Credential, s Session) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		q := db.New(tx)
+		q := p.schema.Queries(tx)
 		n, err := q.CreateAccount(ctx, db.CreateAccountParams{ID: c.ID, Email: c.Email, EmailKey: c.EmailKey, PasswordHash: c.PasswordHash, CreatedAt: s.CreatedAt})
 		if err != nil {
 			return err
@@ -57,14 +94,14 @@ func (p postgresStore) Create(ctx context.Context, c Credential, s Session) erro
 }
 
 func (p postgresStore) Find(ctx context.Context, key string) (Credential, error) {
-	a, err := db.New(p.pool).Find(ctx, key)
+	a, err := p.schema.Queries(p.pool).Find(ctx, key)
 	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
 }
 
 func (p postgresStore) locked(ctx context.Context, c Credential, fn func(*db.Queries) error) error {
 	// Read dependent rows with a fresh snapshot after waiting for the owner.
 	return pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		q := db.New(tx)
+		q := p.schema.Queries(tx)
 		if _, err := q.LockAccount(ctx, db.LockAccountParams{ID: c.ID, Email: c.Email, EmailKey: c.EmailKey, PasswordHash: c.PasswordHash}); err != nil {
 			return lookupError(err)
 		}
@@ -89,7 +126,7 @@ func (p postgresStore) Issue(ctx context.Context, c Credential, s Session) error
 }
 
 func (p postgresStore) Active(ctx context.Context, h [32]byte, now time.Time) (Credential, [32]byte, error) {
-	a, err := db.New(p.pool).Active(ctx, db.ActiveParams{TokenHash: h[:], ExpiresAt: now})
+	a, err := p.schema.Queries(p.pool).Active(ctx, db.ActiveParams{TokenHash: h[:], ExpiresAt: now})
 	if err != nil {
 		return Credential{}, [32]byte{}, lookupError(err)
 	}
@@ -97,7 +134,7 @@ func (p postgresStore) Active(ctx context.Context, h [32]byte, now time.Time) (C
 }
 
 func (p postgresStore) Revoke(ctx context.Context, h [32]byte, now time.Time) error {
-	return db.New(p.pool).Revoke(ctx, db.RevokeParams{TokenHash: h[:], AtTime: now})
+	return p.schema.Queries(p.pool).Revoke(ctx, db.RevokeParams{TokenHash: h[:], AtTime: now})
 }
 
 func (p postgresStore) ReplacePassword(ctx context.Context, c Credential, h [32]byte, hash string, clock Clock, a Authorization) error {
@@ -148,7 +185,7 @@ func (p postgresStore) StartChallenge(ctx context.Context, c Credential, h [32]b
 }
 
 func (p postgresStore) ChallengeCredential(ctx context.Context, h [32]byte) (Credential, error) {
-	a, err := db.New(p.pool).ChallengeAccount(ctx, h[:])
+	a, err := p.schema.Queries(p.pool).ChallengeAccount(ctx, h[:])
 	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
 }
 
@@ -280,7 +317,7 @@ func spendCode(ctx context.Context, q *db.Queries, id uuid.UUID, h [32]byte, now
 }
 
 func (p postgresStore) MailAddress(ctx context.Context, id uuid.UUID) (string, bool, error) {
-	a, err := db.New(p.pool).MailAddress(ctx, id)
+	a, err := p.schema.Queries(p.pool).MailAddress(ctx, id)
 	return a.Email, a.Verified, lookupError(err)
 }
 
@@ -317,12 +354,12 @@ func (p postgresStore) IssueMail(ctx context.Context, c Credential, l MailLink, 
 }
 
 func (p postgresStore) MailCandidate(ctx context.Context, h [32]byte, purpose MailPurpose, now time.Time) (Credential, error) {
-	a, err := db.New(p.pool).MailCandidate(ctx, db.MailCandidateParams{TokenHash: h[:], Purpose: string(purpose), ExpiresAt: now})
+	a, err := p.schema.Queries(p.pool).MailCandidate(ctx, db.MailCandidateParams{TokenHash: h[:], Purpose: string(purpose), ExpiresAt: now})
 	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
 }
 
 func (p postgresStore) ForgetMail(ctx context.Context, h [32]byte) error {
-	return db.New(p.pool).ForgetMail(ctx, h[:])
+	return p.schema.Queries(p.pool).ForgetMail(ctx, h[:])
 }
 
 func (p postgresStore) RedeemMail(ctx context.Context, c Credential, h [32]byte, purpose MailPurpose, hash string, clock Clock) error {
@@ -358,7 +395,18 @@ func (p postgresStore) RedeemMail(ctx context.Context, c Credential, h [32]byte,
 // inside the caller's PostgreSQL transaction. Lock accounts before sessions.
 // Retry the whole transaction on serialization failure (SQLSTATE 40001).
 func RevokeAccountAPIKeys(ctx context.Context, tx pgx.Tx, id uuid.UUID, now time.Time) error {
-	q := db.New(tx)
+	return PostgresConfig{Schema: "public"}.RevokeAccountAPIKeys(ctx, tx, id, now)
+}
+
+// RevokeAccountAPIKeys locks the selected account inside the caller's transaction.
+// Lock accounts before sessions and retry the transaction on SQLSTATE 40001.
+func (c PostgresConfig) RevokeAccountAPIKeys(ctx context.Context, tx pgx.Tx, id uuid.UUID, now time.Time) error {
+	schema, err := db.Resolve(c.Schema)
+	if err != nil {
+		return err
+	}
+	q := schema.Queries(tx)
+
 	if _, err := q.LockKeyOwner(ctx, id); err != nil {
 		return lookupError(err)
 	}
@@ -422,12 +470,12 @@ func (p postgresStore) RemoveAPIKey(ctx context.Context, c Credential, h [32]byt
 }
 
 func (p postgresStore) APIKeyCandidate(ctx context.Context, digest [32]byte) (Account, APIKey, error) {
-	r, err := db.New(p.pool).APIKeyCandidate(ctx, digest[:])
+	r, err := p.schema.Queries(p.pool).APIKeyCandidate(ctx, digest[:])
 	return Account{r.AccountID, r.Email}, APIKey{r.ID, r.Name, r.Scope, r.CreatedAt.UTC(), r.UpdatedAt.UTC(), optionalTime(r.LastUsedAt), optionalTime(r.ExpiresAt)}, lookupError(err)
 }
 
 func (p postgresStore) UseAPIKey(ctx context.Context, a Account, k APIKey, digest [32]byte, now time.Time) error {
-	n, err := db.New(p.pool).TouchAPIKey(ctx, db.TouchAPIKeyParams{Email: a.Email, ID: k.ID, AccountID: a.ID, TokenHash: digest[:], Scope: k.Scope, Used: now})
+	n, err := p.schema.Queries(p.pool).TouchAPIKey(ctx, db.TouchAPIKeyParams{Email: a.Email, ID: k.ID, AccountID: a.ID, TokenHash: digest[:], Scope: k.Scope, Used: now})
 	if err == nil && n == 0 {
 		return ErrUnauthorized
 	}
@@ -498,7 +546,7 @@ func (p postgresStore) PendingDeletions(ctx context.Context, cursor *DeletionReq
 		params.AfterID = cursor.AccountID
 		params.AfterTime = cursor.RequestedAt
 	}
-	rows, err := db.New(p.pool).PendingDeletions(ctx, params)
+	rows, err := p.schema.Queries(p.pool).PendingDeletions(ctx, params)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +559,7 @@ func (p postgresStore) PendingDeletions(ctx context.Context, cursor *DeletionReq
 
 func (p postgresStore) CompleteDeletion(ctx context.Context, id uuid.UUID, now time.Time) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		q := db.New(tx)
+		q := p.schema.Queries(tx)
 		marker, err := q.LockDeletion(ctx, id)
 		if err != nil {
 			return lookupError(err)
