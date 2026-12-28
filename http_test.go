@@ -1266,3 +1266,173 @@ func TestSignInSwitches(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPRouteGuards(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g, f := passkeySetup(t)
+	must(t, enrollKey(t, s, g, f))
+	s, err := s.WithAPIKeys(keyPolicy())
+	must(t, err)
+	k, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
+	must(t, err)
+	var mail mailbox
+	s, err = s.WithMail(mail.config(ctx))
+	must(t, err)
+	s = deleting(t, s)
+	s, issuer := testProvider(t, s, appleIssuer)
+	start, err := s.StartOIDC(ctx, "demo")
+	must(t, err)
+	issuer.prepare(t, start.URL)
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	routes := h.(*adapter).routes
+
+	// Compare every row, including tables added by future migrations.
+	var query string
+	must(t, pool.QueryRow(ctx, `SELECT string_agg(format(
+ 'SELECT %L AS name, jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) AS data FROM public.%I r%s',
+ tablename, tablename, CASE WHEN tablename='passkey_ceremonies'
+ THEN ' WHERE browser_hash IS DISTINCT FROM $1::bytea' ELSE '' END),
+ ' UNION ALL ') FROM pg_tables WHERE schemaname='public' `).Scan(&query))
+	snapshot := func(t *testing.T, spent []byte) [32]byte {
+		t.Helper()
+		var rows []byte
+		must(t, pool.QueryRow(ctx, "SELECT jsonb_object_agg(name,data) FROM ("+query+") AS tables", spent).Scan(&rows))
+		return sha256.Sum256(rows)
+	}
+	const account = "/v1/accounts/current"
+	const callback = "/v1/oidc/{provider}/callback"
+	const registration = account + "/passkeys/registration/finish"
+	const current = "/v1/sessions/current"
+	const provider = `{"provider":"demo"}`
+	reads := map[string]string{
+		"/v1/sign-in-methods":        `"passkey":true`,
+		account + "/sign-in-methods": `"totp_enabled":true`,
+		current:                      g.Account.ID.String(),
+		account + "/api-keys":        k.Key.ID.String(),
+		account + "/passkeys":        encodeID(f.id),
+		callback:                     "", // The sole mutating GET. TestOIDCHTTP covers its return.
+	}
+	bodies := map[string]string{
+		account + "/password":                          `{"new_password":"changed password"}`,
+		account + "/totp-enrollments/confirm":          `{"totp_code":"123456"}`,
+		account + "/api-keys":                          `{"name":"demo","scope":"read"}`,
+		account + "/deletion":                          `{"current_password":"synthetic example"}`,
+		account + "/deletion/oidc/start":               provider,
+		account + "/credential-changes/passkeys/begin": `{"operation":"remove_passkey"}`,
+		account + "/credential-changes/oidc/start":     `{"provider":"demo","operation":"link_oidc"}`,
+		account + "/oidc/start":                        provider,
+		account + "/oidc/unlink":                       `{"provider":"demo","subject":"person"}`,
+		callback:                                       "state=" + issuer.params.Get("state") + "&code=approved",
+	}
+	request := func(t *testing.T, method, path string, origins []string, sid, csrf, header string, want int, fragment string) {
+		t.Helper()
+		var spent []byte
+		target := strings.NewReplacer("{provider}", "demo", "{id}", k.Key.ID.String(), "{credentialId}", encodeID(f.id)).Replace(path)
+		r := httptest.NewRequest(method, target, strings.NewReader(bodies[path]))
+		r.Header["Origin"] = origins
+		r.Header.Set("Content-Type", "application/json")
+		if path == callback {
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		if header != "" {
+			r.Header.Set("X-CSRF-Token", header)
+		}
+		for name, value := range map[string]string{"__Host-sid": sid, "__Host-proof": csrf, "__Host-oidc": start.Browser} {
+			if value != "" {
+				r.AddCookie(&http.Cookie{Name: name, Value: value})
+			}
+		}
+		// A finish spends its own ceremony once the Origin check succeeds.
+		finish := len(origins) == 1 && origins[0] == appOrigin && strings.HasSuffix(path, "/finish")
+		if strings.HasSuffix(path, "/finish") {
+			var opts PasskeyOptions
+			var err error
+			switch path {
+			case registration:
+				opts, err = s.BeginRegistration(ctx, g.Token, g.CSRF, appOrigin, CredentialProof{})
+			case account + "/deletion/passkeys/finish":
+				opts, err = s.BeginDeletionPasskey(ctx, g.Token, g.CSRF, appOrigin)
+			case account + "/credential-changes/passkeys/finish":
+				opts, err = s.BeginCredentialPasskey(ctx, g.Token, g.CSRF, appOrigin, RemovePasskey)
+			case "/v1/sessions/passkeys/finish":
+				opts, err = s.BeginPasskeyLogin(ctx, appOrigin)
+			default:
+				t.Fatal("unknown finish", path)
+			}
+			must(t, err)
+			r.AddCookie(&http.Cookie{Name: "__Host-passkey", Value: opts.Browser})
+			if finish {
+				hash, _ := session.Digest(opts.Browser)
+				spent = hash[:]
+			}
+		}
+		before := snapshot(t, spent)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || !strings.Contains(w.Body.String(), fragment) {
+			t.Fatalf("%s %s got %d, expected %d and %s", method, path, w.Code, want, fragment)
+		}
+		if finish {
+			cs := w.Result().Cookies()
+			if len(cs) != 1 || cs[0].Name != "__Host-passkey" || cs[0].MaxAge != -1 {
+				t.Fatal("expected only ceremony clear")
+			}
+		} else if len(w.Header().Values("Set-Cookie")) != 0 {
+			t.Fatal("unexpected cookie")
+		}
+		if snapshot(t, nil) != before || len(mail.messages) != 0 {
+			t.Fatal("unexpected write or mail")
+		}
+	}
+	for path, methods := range routes {
+		for method := range methods {
+			if method == "GET" {
+				if _, ok := reads[path]; !ok {
+					t.Fatal("unclassified GET", path)
+				}
+				continue
+			}
+			t.Run(method+path, func(t *testing.T) {
+				origin := appOrigin
+				if path == callback {
+					origin = appleIssuer
+				}
+				for _, origins := range [][]string{nil, {origin, origin}, {"https://other.example.org"}} {
+					request(t, method, path, origins, g.Token, g.CSRF, g.CSRF, 403, `"code":"forbidden"`)
+				}
+				if path == current || strings.HasPrefix(path, account+"/") {
+					wrong := session.New()
+					for _, proof := range [][2]string{{"", g.CSRF}, {g.CSRF, ""}, {g.CSRF, wrong}, {wrong, wrong}} {
+						request(t, method, path, []string{appOrigin}, g.Token, proof[0], proof[1], 403, `"code":"forbidden"`)
+					}
+				}
+			})
+		}
+	}
+	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+	must(t, err)
+	_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+	must(t, err)
+	_, err = s.Login(ctx, factorEmail, factorPassword)
+	if _, ok := err.(*ChallengeRequired); !ok {
+		t.Fatal("missing login challenge")
+	}
+	for path, fragment := range reads {
+		if routes[path]["GET"] == nil {
+			t.Fatal("missing GET", path)
+		}
+		if path == callback {
+			continue
+		}
+		t.Run("GET"+path, func(t *testing.T) {
+			request(t, "GET", path, nil, g.Token, g.CSRF, "", 200, fragment)
+			if path != "/v1/sign-in-methods" {
+				request(t, "GET", path, nil, "", "", "", 401, `"code":"unauthorized"`)
+				if path != current {
+					request(t, "GET", path+"?limit=0", nil, g.Token, g.CSRF, "", 400, `"code":"invalid"`)
+				}
+			}
+		})
+	}
+}
