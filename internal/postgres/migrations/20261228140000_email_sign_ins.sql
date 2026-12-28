@@ -13,6 +13,9 @@ BEGIN
         END IF;
         ALTER TABLE accounts_go_email_sign_ins_rollback.email_sign_ins SET SCHEMA public;
         DROP SCHEMA accounts_go_email_sign_ins_rollback;
+    ELSIF to_regclass('public.email_sign_ins_account') IS NOT NULL
+       OR to_regclass('public.email_sign_ins_expiry') IS NOT NULL THEN
+        RAISE EXCEPTION 'email sign ins index name taken';
     END IF;
 END $$;
 -- +goose StatementEnd
@@ -37,11 +40,17 @@ CREATE INDEX IF NOT EXISTS email_sign_ins_expiry ON public.email_sign_ins(expire
 CREATE FUNCTION public.accounts_go_invalidate_email_sign_ins() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    IF NEW.deleted_at IS NOT NULL THEN
+        DELETE FROM public.email_sign_ins WHERE email_key = NEW.email_key AND proposed_id IS NOT NULL;
+    END IF;
     UPDATE public.email_sign_ins SET consumed_at = now(), updated_at = now()
-    WHERE account_id = NEW.id AND consumed_at IS NULL;
+    WHERE consumed_at IS NULL AND (account_id = NEW.id
+        OR (email_key = NEW.email_key AND proposed_id <> NEW.id));
     RETURN NEW;
 END $$;
 -- +goose StatementEnd
+CREATE TRIGGER invalidate_competing_signup AFTER INSERT ON public.accounts
+FOR EACH ROW EXECUTE FUNCTION public.accounts_go_invalidate_email_sign_ins();
 CREATE TRIGGER invalidate_email_sign_ins AFTER UPDATE ON public.accounts
 FOR EACH ROW WHEN (OLD.email IS DISTINCT FROM NEW.email
     OR OLD.email_key IS DISTINCT FROM NEW.email_key
@@ -50,6 +59,7 @@ FOR EACH ROW WHEN (OLD.email IS DISTINCT FROM NEW.email
 EXECUTE FUNCTION public.accounts_go_invalidate_email_sign_ins();
 
 -- +goose Down
+DROP TRIGGER invalidate_competing_signup ON public.accounts;
 DROP TRIGGER invalidate_email_sign_ins ON public.accounts;
 DROP FUNCTION public.accounts_go_invalidate_email_sign_ins();
 CREATE SCHEMA accounts_go_email_sign_ins_rollback;

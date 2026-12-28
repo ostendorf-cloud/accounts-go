@@ -27,8 +27,8 @@ type Clock interface{ Now() time.Time }
 // and the stored identity thereafter. Allow charges a password attempt against
 // the normalized email key before expensive work. Passkey login charges
 // "passkey" at begin and finish. OIDC charges "oidc" at start and callback.
-// Mail requests charge the address key. Redemption charges "confirmation"
-// or "password_reset". Include client identity in the limit. With mail,
+// Mail requests charge the address key. Redemption charges "confirmation",
+// "password_reset" or "email_sign_in". Include client identity in the limit. With mail,
 // Admit must also work in a background context without a browser session.
 type Config struct {
 	// FreshAuthMaxAge defaults to ten minutes. Negative values are invalid.
@@ -42,16 +42,17 @@ type Config struct {
 
 // Service manages accounts and sessions. Use New to construct one.
 type Service struct {
-	profiles *profileService
-	policy   SignInPolicy
-	deletion *deletionService
-	keys     *apiKeyService
-	notices  *mailService
-	oidc     *oidcService
-	passkeys *passkeyService
-	cfg      Config
-	factors  TOTPStore
-	otp      TOTPConfig
+	profiles   *profileService
+	policy     SignInPolicy
+	deletion   *deletionService
+	keys       *apiKeyService
+	notices    *mailService
+	emailLinks EmailSignInStore
+	oidc       *oidcService
+	passkeys   *passkeyService
+	cfg        Config
+	factors    TOTPStore
+	otp        TOTPConfig
 }
 
 // Grant contains bearer material. Do not log it or expose it in JSON.
@@ -242,20 +243,23 @@ func validAddress(email string) bool {
 type SignInPolicy struct {
 	DisablePasswordLogin bool
 	DisableSignup        bool
+	// EmailSignIn reports effective availability to FinishChallenge. WithSignInPolicy ignores this field.
+	EmailSignIn bool
 }
 
-// WithSignInPolicy returns a copy. Apply it after configuring passkeys and providers.
+// WithSignInPolicy returns a copy. Apply it after configuring email sign-in, passkeys and providers.
 func (s *Service) WithSignInPolicy(policy SignInPolicy) (*Service, error) {
-	if policy.DisablePasswordLogin && s.passkeys == nil && (s.oidc == nil || len(s.oidc.usableIssuers(s.cfg.Clock.Now())) == 0) {
+	if policy.DisablePasswordLogin && s.emailLinks == nil && s.passkeys == nil && (s.oidc == nil || len(s.oidc.usableIssuers(s.cfg.Clock.Now())) == 0) {
 		return nil, ErrInvalid
 	}
 	copyService := *s
+	policy.EmailSignIn = false
 	copyService.policy = policy
 	return &copyService, nil
 }
 
 func (s *Service) firstFactors() FirstFactors {
-	f := FirstFactors{Password: !s.policy.DisablePasswordLogin, Passkey: s.passkeys != nil}
+	f := FirstFactors{EmailSignIn: s.emailLinks != nil, Password: !s.policy.DisablePasswordLogin, Passkey: s.passkeys != nil}
 	if s.oidc != nil {
 		f.Issuers = s.oidc.usableIssuers
 		f.UsableIssuer = s.oidc.usableIssuer
@@ -277,7 +281,7 @@ func (p *provider) label() api.SignInProvider {
 // SignInMethods reports local configuration without inspecting a session.
 func (s *Service) SignInMethods() OfferedMethods {
 	f := s.firstFactors()
-	out := OfferedMethods{Password: f.Password, Passkey: f.Passkey, Signup: !s.policy.DisableSignup, PasswordReset: s.notices != nil && s.notices.PasswordReset, Providers: []api.SignInProvider{}}
+	out := OfferedMethods{EmailSignIn: f.EmailSignIn, Password: f.Password, Passkey: f.Passkey, Signup: !s.policy.DisableSignup, PasswordReset: s.notices != nil && s.notices.PasswordReset, Providers: []api.SignInProvider{}}
 	if s.oidc != nil {
 		now := s.cfg.Clock.Now()
 		for _, p := range s.oidc.providers {

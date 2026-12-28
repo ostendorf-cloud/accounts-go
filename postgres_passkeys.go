@@ -174,6 +174,13 @@ func available(ctx context.Context, q *db.Queries, id uuid.UUID, hash *string, f
 			}
 		}
 	}
+	if f.EmailSignIn && !state.OtherMethod {
+		a, err := q.MailAddress(ctx, id)
+		if err != nil {
+			return state, lookupError(err)
+		}
+		state.OtherMethod = a.Verified
+	}
 	if state.OtherMethod || !f.Passkey {
 		return state, nil
 	}
@@ -211,6 +218,18 @@ func checkBinding(ctx context.Context, q *db.Queries, c Credential, digest []byt
 }
 
 func checkLoginBinding(ctx context.Context, q *db.Queries, c Credential, digest []byte, policy SignInPolicy) error {
+	if policy.EmailSignIn {
+		owner, err := q.EmailOwner(ctx, c.EmailKey)
+		if err != nil {
+			return lookupError(err)
+		}
+		if owner.ID == c.ID && owner.Email == c.Email && !owner.DeletedAt.Valid && owner.EmailVerifiedAt.Valid {
+			d := emailBinding(c.Account, owner.EmailVerifiedAt.Time)
+			if bytes.Equal(d[:], digest) {
+				return nil
+			}
+		}
+	}
 	if c.PasswordHash != nil {
 		hash := sha256.Sum256([]byte(*c.PasswordHash))
 		if bytes.Equal(hash[:], digest) {

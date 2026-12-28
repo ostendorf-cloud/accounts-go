@@ -957,3 +957,213 @@ func TestMethodFactors(t *testing.T) {
 	must(t, err)
 	check(true, 12)
 }
+
+func emailService(t *testing.T, s *Service, b *mailbox) *Service {
+	t.Helper()
+	withMail, err := s.WithMail(b.config(t.Context()))
+	must(t, err)
+	enabled, err := withMail.WithEmailSignIn()
+	must(t, err)
+	if withMail.SignInMethods().EmailSignIn || !enabled.SignInMethods().EmailSignIn {
+		t.Fatal("email sign-in copy")
+	}
+	return enabled
+}
+
+func verifiedEmailService(t *testing.T, s *Service, g Grant, b *mailbox) *Service {
+	t.Helper()
+	ctx := t.Context()
+	s = emailService(t, s, b)
+	must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+	if len(b.messages) != 0 {
+		t.Fatal("unconfirmed sign-in")
+	}
+	must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+	link := b.take(t, Confirmation, g.Account.Email)
+	_, err := s.ConfirmEmailSignIn(ctx, link.Token)
+	expectError(t, err, ErrInvalid)
+	must(t, s.ConfirmEmail(ctx, link.Token))
+	return s
+}
+
+func TestEmailSignIn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	store := NewPostgres(pool)
+	b := new(mailbox)
+	legacy, err := NewWithMail(config(struct {
+		Store
+		MailStore
+	}{store, store.(MailStore)}), b.config(ctx))
+	must(t, err)
+	_, err = legacy.WithEmailSignIn()
+	expectError(t, err, ErrInvalid)
+	cfg := config(store)
+	var admitted Account
+	deny := false
+	cfg.Admit = func(_ context.Context, a Account) bool { admitted = a; return !deny }
+	var charge string
+	cfg.Allow = func(_ context.Context, k string) bool { charge = k; return true }
+	base, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	_, err = base.WithEmailSignIn()
+	expectError(t, err, ErrInvalid)
+	s, err := emailService(t, base, b).WithSignInPolicy(SignInPolicy{DisablePasswordLogin: true})
+	must(t, err)
+	closed, err := s.WithSignInPolicy(SignInPolicy{DisableSignup: true, DisablePasswordLogin: true})
+	must(t, err)
+	if m := closed.SignInMethods(); !m.EmailSignIn || m.Signup || m.Password {
+		t.Fatal("email-only policy")
+	}
+	must(t, closed.RequestEmailSignIn(ctx, factorEmail))
+	deny = true
+	must(t, s.RequestEmailSignIn(ctx, factorEmail))
+	deny = false
+	const recipient = "Reader@example.org"
+	must(t, s.RequestEmailSignIn(ctx, " "+recipient+" "))
+	link := b.take(t, EmailSignIn, recipient)
+	proposal := admitted
+	if charge != factorEmail || !link.ExpiresAt.Equal(cfg.Clock.Now().Add(15*time.Minute)) || strings.Contains(fmt.Sprintf("%#v", link), link.Token) {
+		t.Fatal("mail metadata")
+	}
+	expectError(t, s.ConfirmEmail(ctx, link.Token), ErrInvalid)
+	for _, svc := range []*Service{base, closed, s} {
+		deny = svc == s
+		_, err = svc.ConfirmEmailSignIn(ctx, link.Token)
+		expectError(t, err, ErrInvalid)
+	}
+	deny = false
+	if charge != string(EmailSignIn) {
+		t.Fatal("source limit")
+	}
+	_, err = pool.Exec(ctx, "ALTER TABLE sessions ADD CONSTRAINT refuse CHECK (false)")
+	must(t, err)
+	if _, err = s.ConfirmEmailSignIn(ctx, link.Token); err == nil {
+		t.Fatal("session failure")
+	}
+	_, err = store.Find(ctx, factorEmail)
+	expectError(t, err, ErrUnauthorized)
+	_, err = pool.Exec(ctx, "ALTER TABLE sessions DROP CONSTRAINT refuse")
+	must(t, err)
+	g, err := s.ConfirmEmailSignIn(ctx, link.Token)
+	must(t, err)
+	c, err := store.Find(ctx, factorEmail)
+	must(t, err)
+	if g.Account != proposal || admitted != proposal || c.PasswordHash != nil || len(b.messages) != 0 {
+		t.Fatal("proposal changed")
+	}
+	_, err = s.ConfirmEmailSignIn(ctx, link.Token)
+	expectError(t, err, ErrInvalid)
+	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+	must(t, err)
+	clock := cfg.Clock.(*clock)
+	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, clock.now))
+	must(t, err)
+	plain, err := New(cfg)
+	must(t, err)
+	plain = emailService(t, plain, b)
+	for i := range 2 {
+		clock.now = clock.now.Add(time.Minute)
+		must(t, closed.RequestEmailSignIn(ctx, factorEmail))
+		link = b.take(t, EmailSignIn, recipient)
+		_, err = plain.ConfirmEmailSignIn(ctx, link.Token)
+		expectError(t, err, ErrInvalid)
+		empty, err := closed.ConfirmEmailSignIn(ctx, link.Token)
+		var required *ChallengeRequired
+		if !errors.As(err, &required) || empty != (Grant{}) || len(b.messages) != 0 {
+			t.Fatal("challenge expected", err)
+		}
+		var count int
+		must(t, pool.QueryRow(ctx, "SELECT count(*) FROM sessions").Scan(&count))
+		if count != i+1 {
+			t.Fatal("session before factor")
+		}
+		proof := Proof{TOTPCode: authenticator(t, setup.URI, clock.now)}
+		if i == 1 {
+			proof = Proof{RecoveryCode: codes.Codes[0]}
+		}
+		_, err = base.CompleteLogin(ctx, required.Challenge, proof)
+		expectError(t, err, ErrUnauthorized)
+		deny = true
+		_, err = s.CompleteLogin(ctx, required.Challenge, proof)
+		expectError(t, err, ErrForbidden)
+		deny = false
+		_, err = s.CompleteLogin(ctx, required.Challenge, proof)
+		must(t, err)
+		b.take(t, NewSignIn, recipient)
+		_, err = s.CompleteLogin(ctx, required.Challenge, proof)
+		expectError(t, err, ErrUnauthorized)
+	}
+}
+
+func TestEmailSignInOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	cfg := config(NewPostgres(pool))
+	clock := cfg.Clock.(*clock)
+	b := new(mailbox)
+	mc := b.config(ctx)
+	var jobs []func(context.Context)
+	mc.Submit = func(job func(context.Context)) bool { jobs = append(jobs, job); return true }
+	base, err := NewWithMail(cfg, mc)
+	must(t, err)
+	s, err := base.WithEmailSignIn()
+	must(t, err)
+	request := func() func(context.Context) {
+		t.Helper()
+		must(t, s.RequestEmailSignIn(ctx, factorEmail))
+		return jobs[len(jobs)-1]
+	}
+	send := func() Message { t.Helper(); request()(ctx); return b.take(t, EmailSignIn, factorEmail) }
+	invalid := func(m Message) {
+		t.Helper()
+		_, err := s.ConfirmEmailSignIn(ctx, m.Token)
+		expectError(t, err, ErrInvalid)
+	}
+	stale := request()
+	first := send()
+	b.send = func(Message) error { return errors.New("delivery failed") }
+	failed := send()
+	stale(ctx)
+	invalid(first)
+	invalid(failed)
+	b.send = nil
+	expired := send()
+	clock.now = expired.ExpiresAt
+	invalid(expired)
+	late := request()
+	current := send()
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := s.ConfirmEmailSignIn(ctx, current.Token); results <- err }()
+	}
+	a, z := <-results, <-results
+	if a != nil {
+		a, z = z, a
+	}
+	must(t, a)
+	expectError(t, z, ErrInvalid)
+	late(ctx)
+	old := send()
+	fresh := send()
+	digest := sha256.Sum256([]byte(old.Token))
+	must(t, s.emailLinks.ForgetEmailSignIn(ctx, digest))
+	invalid(old)
+	_, err = s.ConfirmEmailSignIn(ctx, fresh.Token)
+	must(t, err)
+	jobs[len(jobs)-1](ctx)
+	b.take(t, NewSignIn, factorEmail)
+	changed := send()
+	_, err = pool.Exec(ctx, "UPDATE accounts SET email='other@example.org',email_key='other@example.org'")
+	must(t, err)
+	invalid(changed)
+	competing := send()
+	_, err = s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	invalid(competing)
+	_, err = pool.Exec(ctx, "UPDATE accounts SET email='moved@example.org',email_key='moved@example.org' WHERE email_key=$1", factorEmail)
+	must(t, err)
+	invalid(competing)
+}

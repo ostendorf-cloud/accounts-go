@@ -535,6 +535,9 @@ type LinkedIdentity struct {
 
 // OfferedMethods defines model for OfferedMethods.
 type OfferedMethods struct {
+	// EmailSignIn Example: false
+	EmailSignIn bool `json:"email_sign_in"`
+
 	// Passkey Example: true
 	Passkey bool `json:"passkey"`
 
@@ -938,6 +941,18 @@ type ConfirmEmailParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// RequestEmailSignInParams defines parameters for RequestEmailSignIn.
+type RequestEmailSignInParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// ConfirmEmailSignInParams defines parameters for ConfirmEmailSignIn.
+type ConfirmEmailSignInParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // TakeOIDCResultJSONBody defines body for TakeOIDCResult for application/json ContentType.
 type TakeOIDCResultJSONBody struct {
 	// AttemptId Example: 01942ae0-65ad-7111-8111-123456789abc
@@ -1083,6 +1098,12 @@ type RegenerateRecoveryCodesJSONRequestBody = CredentialProof
 // ConfirmEmailJSONRequestBody defines body for ConfirmEmail for application/json ContentType.
 type ConfirmEmailJSONRequestBody = ConfirmEmailInput
 
+// RequestEmailSignInJSONRequestBody defines body for RequestEmailSignIn for application/json ContentType.
+type RequestEmailSignInJSONRequestBody = RequestPasswordResetInput
+
+// ConfirmEmailSignInJSONRequestBody defines body for ConfirmEmailSignIn for application/json ContentType.
+type ConfirmEmailSignInJSONRequestBody = ConfirmEmailInput
+
 // TakeOIDCResultJSONRequestBody defines body for TakeOIDCResult for application/json ContentType.
 type TakeOIDCResultJSONRequestBody TakeOIDCResultJSONBody
 
@@ -1199,6 +1220,12 @@ type ServerInterface interface {
 	// ConfirmEmail Confirm a mailbox
 	// (POST /v1/email-confirmations/confirm)
 	ConfirmEmail(w http.ResponseWriter, r *http.Request, params ConfirmEmailParams)
+	// RequestEmailSignIn Request a sign-in link
+	// (POST /v1/email-sign-ins)
+	RequestEmailSignIn(w http.ResponseWriter, r *http.Request, params RequestEmailSignInParams)
+	// ConfirmEmailSignIn Sign in with an email link
+	// (POST /v1/email-sign-ins/confirm)
+	ConfirmEmailSignIn(w http.ResponseWriter, r *http.Request, params ConfirmEmailSignInParams)
 	// TakeOIDCResult Redeem a provider result once
 	// (POST /v1/oidc/results)
 	TakeOIDCResult(w http.ResponseWriter, r *http.Request, params TakeOIDCResultParams)
@@ -2603,6 +2630,96 @@ func (siw *ServerInterfaceWrapper) ConfirmEmail(w http.ResponseWriter, r *http.R
 	handler.ServeHTTP(w, r)
 }
 
+// RequestEmailSignIn operation middleware
+func (siw *ServerInterfaceWrapper) RequestEmailSignIn(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RequestEmailSignInParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RequestEmailSignIn(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ConfirmEmailSignIn operation middleware
+func (siw *ServerInterfaceWrapper) ConfirmEmailSignIn(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ConfirmEmailSignInParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConfirmEmailSignIn(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // TakeOIDCResult operation middleware
 func (siw *ServerInterfaceWrapper) TakeOIDCResult(w http.ResponseWriter, r *http.Request) {
 
@@ -3299,6 +3416,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/api-keys/{id}", wrapper.RevokeAPIKey)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/email-confirmation", wrapper.RequestEmailConfirmation)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-confirmations/confirm", wrapper.ConfirmEmail)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-sign-ins", wrapper.RequestEmailSignIn)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-sign-ins/confirm", wrapper.ConfirmEmailSignIn)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/password-resets", wrapper.RequestPasswordReset)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/password-resets/confirm", wrapper.ResetPassword)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts", wrapper.Signup)

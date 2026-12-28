@@ -1598,7 +1598,7 @@ func TestEmailSignInUpgrade(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := databaseAt(t, 20261228002200)
-	for _, kind := range []string{"TABLE email_sign_ins", "SCHEMA accounts_go_email_sign_ins_rollback"} {
+	for _, kind := range []string{"TABLE email_sign_ins", "TABLE email_sign_ins_account", "TABLE email_sign_ins_expiry", "SCHEMA accounts_go_email_sign_ins_rollback"} {
 		create := "CREATE " + kind
 		if kind[0] == 'T' {
 			create += "(id int)"

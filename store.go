@@ -180,6 +180,7 @@ type MailPurpose string
 const (
 	Confirmation  MailPurpose = "confirmation"
 	PasswordReset MailPurpose = "password_reset"
+	EmailSignIn   MailPurpose = "email_sign_in"
 	NewSignIn     MailPurpose = "new_sign_in"
 )
 
@@ -253,9 +254,9 @@ type TenantStore interface{ SupportsTenantIssuers() }
 // FirstFactors describes the installation. Evaluate Issuers at snapshot time
 // or after locking for removal. A nil callback means no usable issuers.
 type FirstFactors struct {
-	Password, Passkey bool
-	Issuers           func(time.Time) []string
-	UsableIssuer      func(string, time.Time) bool
+	Password, Passkey, EmailSignIn bool
+	Issuers                        func(time.Time) []string
+	UsableIssuer                   func(string, time.Time) bool
 }
 
 // IdentityLink holds the original attachment metadata.
@@ -337,4 +338,30 @@ type MicrosoftImportStore interface {
 	MicrosoftReservation(context.Context, string, string) (importID, accountID uuid.UUID, err error)
 	LoginMicrosoftImport(context.Context, Credential, uuid.UUID, string, Identity, Clock, *[32]byte, Session, time.Time) (bool, error)
 	FinishMicrosoftChallenge(context.Context, Credential, [32]byte, Clock, FactorVerifier, Session, SignInPolicy, func(string, string) bool) error
+}
+
+// EmailSignInTarget fixes the identity admitted for a link. Signup distinguishes
+// a free address with a proposed UUID from an existing verified account.
+type EmailSignInTarget struct {
+	Account
+	EmailKey string
+	Signup   bool
+}
+
+// EmailSignInStore is optional. ResolveEmailSignIn returns a zero account only
+// for an unreserved key. Refuse deleted or unverified owners with ErrUnauthorized.
+// IssueEmailSignIn locks the owner first, rechecks eligibility and retains the
+// newest (CreatedAt, UUIDv7) marker even after consumption or failed delivery.
+// ForgetEmailSignIn invalidates only the supplied digest. RedeemEmailSignIn
+// rechecks target, verification, exclusive expiry and unused digest under lock.
+// Atomically consume with verified passwordless creation and session, existing
+// session or a challenge bound to the current enrollment and verified address.
+// Return true only for a challenge. A nil challenge digest forbids that path.
+// Return ErrUnauthorized for stale proofs. Invalidate on address changes or deletion.
+type EmailSignInStore interface {
+	ResolveEmailSignIn(context.Context, string) (Account, error)
+	IssueEmailSignIn(context.Context, EmailSignInTarget, uuid.UUID, MailLink, Clock) error
+	ForgetEmailSignIn(context.Context, [32]byte) error
+	EmailSignInCandidate(context.Context, [32]byte, time.Time) (EmailSignInTarget, error)
+	RedeemEmailSignIn(context.Context, EmailSignInTarget, [32]byte, Clock, *[32]byte, Session) (bool, error)
 }

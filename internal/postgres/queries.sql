@@ -501,4 +501,4 @@ RETURNING expires_at;
 
 -- name: CreateEmailAccount :execrows
 INSERT INTO public.accounts (id,email,email_key,email_verified_at,created_at,updated_at)
-VALUES ($1,$2,$3,$4::timestamptz,$4,$4) ON CONFLICT (email_key) DO NOTHING;
+VALUES ($1,$2,$3,$4::timestamptz,$4,$4) ON CONFLICT DO NOTHING;

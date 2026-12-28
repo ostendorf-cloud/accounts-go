@@ -267,6 +267,7 @@ paths:
                 passkey: false
                 signup: false
                 password_reset: false
+                email_sign_in: false
                 providers:
                   - id: work
                     display_name: Work
@@ -890,6 +891,81 @@ paths:
       responses:
         '204':
           description: Link consumed.
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+  /v1/email-sign-ins:
+    post:
+      tags: [Accounts]
+      operationId: RequestEmailSignIn
+      summary: Request a sign-in link
+      description: Send JSON with the exact app Origin. Every valid address gets an empty 202 even when sign-in by email is off.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestPasswordResetInput'
+            example: {email: reader@example.com}
+      responses:
+        '202':
+          description: Request accepted.
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/email-sign-ins/confirm:
+    post:
+      tags: [Accounts]
+      operationId: ConfirmEmailSignIn
+      summary: Sign in with an email link
+      description: Post JSON with the exact app Origin after an explicit click. Links expire after 15 minutes. Unusable links return 400. Complete a pending challenge at /v1/sessions/complete.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmEmailInput'
+            example: {token: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+      responses:
+        '200':
+          description: Signed in with fresh cookies.
+          headers:
+            Set-Cookie:
+              description: Fresh Lax session and CSRF cookies with Max-Age and Expires.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '202':
+          description: Complete within five minutes. No cookies are set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Challenge'
         '400':
           $ref: '#/components/responses/Error'
         '403':
@@ -1960,7 +2036,7 @@ components:
           example: Work
     OfferedMethods:
       type: object
-      required: [password, passkey, signup, password_reset, providers]
+      required: [password, passkey, signup, password_reset, email_sign_in, providers]
       properties:
         password:
           type: boolean
@@ -1969,6 +2045,9 @@ components:
           type: boolean
           example: true
         signup:
+          type: boolean
+          example: false
+        email_sign_in:
           type: boolean
           example: false
         password_reset:
