@@ -39,7 +39,8 @@ BEGIN
         IF NOT EXISTS (
             SELECT FROM pg_class c
             WHERE c.oid = source AND c.relkind = 'r' AND c.relpersistence = 'p'
-              AND c.relowner = current_user::regrole AND NOT c.relispartition
+              AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+              AND NOT c.relispartition
               AND NOT EXISTS (SELECT FROM pg_inherits WHERE source IN (inhparent, inhrelid))
         ) OR item.value IS DISTINCT FROM (
             SELECT string_agg(a.attname || ' ' || CASE WHEN t.typnamespace = 'pg_catalog'::regnamespace THEN t.typname ELSE '?' END ||

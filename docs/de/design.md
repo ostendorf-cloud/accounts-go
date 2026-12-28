@@ -37,7 +37,10 @@ vor dem Punkt und den Teil `accounts_go` in `ag_rb_accounts_go_<Version>`.
 Die Paketfunktionen NewPostgres, Migrate, Rollback und RevokeAccountAPIKeys
 verwenden wie `accounts.PostgresConfig{Schema: "public"}` das Schema
 `public`, die Historie `public.accounts_go_version` und die bisherigen
-Rollback-Namen aus der Tabelle unten. Ein anderes Schema erhält bei
+Rollback-Namen aus der Tabelle unten. Prüfe vor dem Upgrade, ob die
+Historie in `public` liegt. Ältere Versionen verwendeten den `search_path`
+der Migrationsrolle. Liegt die Historie in einem anderen Schema, kläre
+die Abweichung, bevor du Migrate aufrufst. Ein anderes Schema erhält bei
 Migrate eigene Tabellen. Die Daten bleiben im bisherigen Schema.
 Führe Migrationen nacheinander aus. Migrate holt auch ältere Versionen nach.
 Stoppe vor Rollback den Datenverkehr und die Hintergrundprozesse. Jeder

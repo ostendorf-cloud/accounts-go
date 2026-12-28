@@ -101,6 +101,9 @@ part of `ag_rb_accounts_go_<version>` with your schema.
 The package functions NewPostgres, Migrate, Rollback and RevokeAccountAPIKeys
 use `public`, as does `accounts.PostgresConfig{Schema: "public"}`.
 They share `public.accounts_go_version` and the legacy rollback names below.
+Before upgrading, verify that the history table is in `public`. Older
+versions used the migration role’s `search_path`. If the history is in
+another schema, stop and resolve the mismatch before running Migrate.
 Selecting a new schema creates a separate installation on Up. No data moves
 automatically. Serialize deployments. Migrate applies outstanding versions
 even out of order. Stop traffic and workers before each one-step Rollback.

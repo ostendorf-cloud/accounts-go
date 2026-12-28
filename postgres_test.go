@@ -1404,3 +1404,29 @@ func checkServingDeletion(t *testing.T, s *Service) {
 		t.Fatal("cleanup retained the old account")
 	}
 }
+
+func TestMoveMixedCaseOwner(t *testing.T) {
+	ctx := t.Context()
+	admin := emptyDatabase(t)
+	cfg := admin.Config()
+	role := pgx.Identifier{"Owner_" + uuid.NewString()[:8]}.Sanitize()
+	dbName := pgx.Identifier{cfg.ConnConfig.Database}.Sanitize()
+	_, err := admin.Exec(ctx, "CREATE ROLE "+role+"; GRANT "+role+" TO CURRENT_USER; GRANT CREATE ON DATABASE "+dbName+" TO "+role+"; GRANT CREATE ON SCHEMA public TO "+role)
+	must(t, err)
+	t.Cleanup(func() {
+		_, err := admin.Exec(context.Background(), "DROP OWNED BY "+role+"; DROP ROLE "+role)
+		must(t, err)
+	})
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	owner, err := pgxpool.NewWithConfig(ctx, cfg)
+	must(t, err)
+	t.Cleanup(owner.Close)
+	must(t, Migrate(ctx, owner))
+	script, err := os.ReadFile("docs/move.sql")
+	must(t, err)
+	_, err = owner.Exec(ctx, string(script))
+	must(t, err)
+}
