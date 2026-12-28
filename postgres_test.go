@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,14 +71,15 @@ func database(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func databaseAt(t *testing.T, version int64) *pgxpool.Pool {
+func databaseAt(t *testing.T, version int64, exclude ...int64) *pgxpool.Pool {
 	t.Helper()
 	ctx := t.Context()
 	pool := emptyDatabase(t)
 	db := stdlib.OpenDBFromPool(pool)
 	t.Cleanup(func() { must(t, db.Close()) })
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("internal/postgres/migrations"),
-		goose.WithTableName("accounts_go_version"), goose.WithDisableGlobalRegistry(true))
+		goose.WithTableName("accounts_go_version"), goose.WithDisableGlobalRegistry(true),
+		goose.WithExcludeVersions(exclude))
 	must(t, err)
 	_, err = provider.UpTo(ctx, version)
 	must(t, err)
@@ -1652,6 +1654,40 @@ func TestEmailSignInUpgrade(t *testing.T) {
 	}
 	must(t, Migrate(ctx, pool))
 	must(t, Migrate(ctx, pool))
+}
+
+func TestEmailSignInUpgradeAfterMicrosoftImports(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261228154000, 20261228140000)
+	check := func(email, microsoft, returns bool) {
+		t.Helper()
+		var e, m, r bool
+		must(t, pool.QueryRow(ctx, `SELECT to_regclass('public.email_sign_ins') IS NOT NULL,
+			to_regclass('public.microsoft_identity_imports') IS NOT NULL,
+			to_regclass('public.oidc_returns') IS NOT NULL`).Scan(&e, &m, &r))
+		if e != email || m != microsoft || r != returns {
+			t.Fatalf("email, Microsoft, OIDC tables present = %t %t %t, want %t %t %t", e, m, r, email, microsoft, returns)
+		}
+	}
+	check(false, true, true)
+	must(t, Migrate(ctx, pool))
+	check(true, true, true)
+	var versions []int64
+	must(t, pool.QueryRow(ctx, `SELECT ARRAY(
+		SELECT version_id FROM public.accounts_go_version ORDER BY id DESC LIMIT 3
+	)`).Scan(&versions))
+	if want := []int64{20261228140000, 20261228154000, 20261228135800}; !slices.Equal(versions, want) {
+		t.Fatalf("rollback order = %v, want %v", versions, want)
+	}
+	must(t, Rollback(ctx, pool))
+	check(false, true, true)
+	must(t, Rollback(ctx, pool))
+	check(false, false, true)
+	must(t, Rollback(ctx, pool))
+	check(false, false, false)
+	must(t, Migrate(ctx, pool))
+	check(true, true, true)
 }
 
 func TestEmailProposalDuringSignup(t *testing.T) {

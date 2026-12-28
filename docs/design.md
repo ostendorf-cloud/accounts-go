@@ -325,7 +325,17 @@ Preserve used_at and SHA-256 digests of normalized recovery codes. Lowercase
 ASCII, strip ASCII spaces and hyphens, map o to 0 and i or l to 1. New codes
 have four groups of five Crockford characters. Two groups also work on import.
 
-Stop traffic before rollback. Each rollback moves one group of tables.
+Stop traffic and workers before rollback. Each Rollback undoes the last
+migration Goose applied. To check the next three steps, run this query
+in the selected schema. Replace `public` with your schema name.
+
+```sql
+SELECT version_id FROM public.accounts_go_version ORDER BY id DESC LIMIT 3;
+```
+
+The table shows the rollback order for a fresh installation. If you added
+email sign-in after Microsoft imports, Rollback moves email_sign_ins first
+and microsoft_identity_imports second.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
@@ -482,7 +492,8 @@ one snapshot and again under lock for unlink and passkey removal.
 ### Import Microsoft subjects
 
 Stop traffic and workers. Run Migrate after the OIDC returns migration.
-Upgrade every replica before resuming traffic. The first Rollback moves
+Upgrade every replica before resuming traffic. Check accounts_go_version
+for the position of migration 20261228154000. Rolling it back moves
 accounts_go.microsoft_identity_imports to the restricted schema listed above.
 Restore with Migrate before resuming. Keep the original client registration.
 Use trusted records only. For ambiguous ownership, missing provenance or
@@ -511,8 +522,9 @@ time in AccountSignInMethods and confirm the client and subject row is gone.
 
 Reserve accounts_go.oidc_returns and ag_rb_accounts_go_20261228135800. Run
 Migrate and upgrade every replica before enabling redirects. Stop traffic
-before rollback. The second step moves pending and completed results to
-the restricted schema. Restore with Migrate before resuming traffic.
+before rollback. Check accounts_go_version for migration 20261228135800.
+Rolling it back moves pending and completed results to the restricted
+schema. Restore with Migrate before resuming traffic.
 
 1. After WithOIDC, keep the service returned by
    `WithOIDCReturn("/app/resume")`. Use the same path on every replica.

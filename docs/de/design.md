@@ -348,8 +348,18 @@ mit je fünf Crockford-Zeichen. Für den Import reichen auch zwei Gruppen.
 
 ## Migrationen zurücknehmen
 
-Stoppe vor dem Rollback den Datenverkehr. Jeder Schritt verschiebt die
-Tabellen einer Migration in das zugehörige Schema.
+Stoppe vor dem Rollback den Datenverkehr und alle Hintergrundaufgaben.
+Rollback nimmt jeweils die Migration zurück, die Goose zuletzt ausgeführt
+hat. Mit dieser Abfrage siehst du die nächsten drei Schritte. Ersetze
+`public` durch den Namen deines Schemas.
+
+```sql
+SELECT version_id FROM public.accounts_go_version ORDER BY id DESC LIMIT 3;
+```
+
+Die Tabelle zeigt die Reihenfolge bei einer Neuinstallation. Wenn du die
+Anmeldung per E-Mail erst nach dem Microsoft-Import eingerichtet hast,
+verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
@@ -475,9 +485,11 @@ Datenstand und beim Entfernen von Verknüpfungen und Passkeys unter Sperre.
 ## Microsoft-Konten importieren
 
 Stoppe Datenverkehr und Hintergrundaufgaben. Führe Migrate nach der Migration
-für oidc_returns aus. Aktualisiere vor dem Neustart alle Server. Der erste
-Rollback verschiebt accounts_go.microsoft_identity_imports ins geschützte Schema
-der Tabelle oben. Stelle die Daten vor dem Neustart mit Migrate wieder her.
+für oidc_returns aus. Aktualisiere vor dem Neustart alle Server. Prüfe in
+accounts_go_version, wann Migration 20261228154000 an der Reihe ist.
+Bei der Rücknahme dieser Migration verschiebt Rollback
+accounts_go.microsoft_identity_imports ins geschützte Schema aus der
+Tabelle oben. Stelle die Daten vor dem Neustart mit Migrate wieder her.
 Verwende nur eindeutige, vertrauenswürdige Zuordnungen. Fehlt der Nachweis
 oder wechselt die Client-ID, nutze die Kontowiederherstellung oder verknüpfe
 den Anbieter aus einer gültigen Sitzung neu.
@@ -508,8 +520,10 @@ Subject verschwunden ist.
 
 Reserviere accounts_go.oidc_returns und ag_rb_accounts_go_20261228135800.
 Führe Migrate aus und aktualisiere alle Server, bevor du die Weiterleitung
-einschaltest. Stoppe vor der Rücknahme den Datenverkehr. Der zweite Schritt
-verschiebt die laufenden Vorgänge und Ergebnisse in das geschützte Schema.
+einschaltest. Stoppe vor der Rücknahme den Datenverkehr. Prüfe in
+accounts_go_version, wann Migration 20261228135800 an der Reihe ist.
+Bei der Rücknahme dieser Migration verschiebt Rollback die laufenden
+Vorgänge und Ergebnisse in das geschützte Schema.
 Stelle sie mit Migrate wieder her, bevor du Anfragen zulässt.
 
 1. Verwende nach WithOIDC den Dienst aus `WithOIDCReturn("/app/resume")`.
