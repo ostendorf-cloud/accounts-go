@@ -267,7 +267,8 @@ type IdentityLink struct {
 }
 
 // MethodSnapshot counts usable links across every page. OtherMethod means
-// an enabled, usable password or a parseable key with passkeys enabled.
+// an enabled, usable password, a parseable key with passkeys enabled, or
+// enabled email sign-in for an active account with a verified current address.
 type MethodSnapshot struct {
 	PasswordSet, TOTPEnabled, OtherMethod bool
 	RecoveryCodesRemaining, UsableLinks   int64

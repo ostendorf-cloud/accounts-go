@@ -626,7 +626,7 @@ and deletion. See [the adapter example](../example_test.go) for both locales.
    purpose and bound concurrent password hashing.
 4. Sign up, then call RequestEmailConfirmation with the session and CSRF
    proof. Only the stored address receives a link. Call ConfirmEmail within
-   24 hours. Neither signup nor provider claims prove mailbox ownership.
+   24 hours. Neither password signup nor provider signup proves mailbox ownership.
    Confirmation also works for accounts without passwords.
 5. Call RequestPasswordReset with the email. Every valid request returns
    202 even when disabled, limited or refused. Only admitted accounts with

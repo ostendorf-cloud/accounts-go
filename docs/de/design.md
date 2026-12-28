@@ -645,7 +645,7 @@ Das [Beispiel](../../example_test.go) enthält beide Sprachfassungen.
 
 ### Adresse bestätigen und Passwort zurücksetzen
 
-Weder die Registrierung noch die Angaben eines Anmeldeanbieters belegen
+Weder die Registrierung per Passwort noch die über einen Anbieter belegt
 den Zugriff auf das Postfach. Rufe nach der Registrierung
 RequestEmailConfirmation mit Sitzung und CSRF-Nachweis auf. Der Link geht
 nur an die gespeicherte Adresse. Rufe ConfirmEmail mit dem Token innerhalb
