@@ -314,7 +314,7 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string,
 	if err != nil {
 		return OIDCStart{}, time.Time{}, factorError(err)
 	}
-	if kind == "login" && s.profiles != nil && p.profileScope {
+	if attemptID == nil && kind == "login" && s.profiles != nil && p.profileScope {
 		opts = append(opts, oauth2.SetAuthURLParam("scope", "openid email profile"))
 	}
 	return OIDCStart{p.oauth.AuthCodeURL(state, opts...), browser}, a.ExpiresAt, nil

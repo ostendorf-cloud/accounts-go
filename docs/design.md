@@ -567,7 +567,8 @@ them before resuming traffic and cleanup.
 2. Keep the service returned by WithProfiles. Pass a policy that checks the
    viewer against the target UUID on every picture request. The
    [example](../examples/basic/main.go) allows only the owner.
-   With OIDC, login also requests the profile scope when discovery lists it,
+   Redirect login skips the profile scope and leaves the name unset.
+   Direct OIDC login requests the profile scope when discovery lists it,
    except for Apple. This can prompt for consent. Only a new account takes
    a valid name from the verified ID token. Later logins and links leave
    the name alone. The library ignores provider pictures.

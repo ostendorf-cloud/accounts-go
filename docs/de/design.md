@@ -586,7 +586,9 @@ Betrieb fortsetzt.
 2. Verwende den Dienst, den WithProfiles zurückgibt. Prüfe für jeden
    Bildabruf, ob der angemeldete Nutzer das Bild der Ziel-UUID sehen darf.
    Im [Beispiel](../../examples/basic/main.go) sieht jeder nur sein eigenes
-   Bild. Bei der OIDC-Anmeldung fragt die Bibliothek zusätzlich den Scope
+   Bild. Bei der Anmeldung mit Weiterleitung bleibt der Name neuer Konten
+   leer. Die Bibliothek fragt dabei den Scope profile nicht an.
+   Bei der direkten OIDC-Anmeldung fragt die Bibliothek zusätzlich den Scope
    profile an, wenn der Anbieter ihn in der Discovery aufführt. Apple bleibt
    ausgenommen. Der Anbieter kann dafür eine Zustimmung verlangen. Nur neue
    Konten übernehmen einen gültigen Namen aus dem geprüften ID-Token.

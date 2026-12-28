@@ -1771,6 +1771,7 @@ func TestProfileHTTP(t *testing.T) {
 
 // Exercise the browser contract independently of the PostgreSQL implementation.
 type singleReturnStore struct {
+	ProfileStore
 	OIDCReturnStore
 	trip    OIDCReturn
 	created bool
@@ -1825,6 +1826,13 @@ func (s *singleReturnStore) CreateIdentity(_ context.Context, c Credential, i Id
 	return nil
 }
 
+func (s *singleReturnStore) CreateIdentityWithProfile(ctx context.Context, c Credential, i Identity, email string, session Session, name *string) error {
+	if name != nil {
+		return ErrInvalid
+	}
+	return s.CreateIdentity(ctx, c, i, email, session)
+}
+
 func TestOIDCReturnHTTP(t *testing.T) {
 	for _, issuer := range []string{"https://accounts.google.com", appleIssuer} {
 		t.Run(issuer, func(t *testing.T) {
@@ -1871,6 +1879,8 @@ func TestOIDCReturnHTTP(t *testing.T) {
 			call("POST", results, "{}", 404)
 			call("POST", start, input, 400)
 			s, err := direct.WithOIDCReturn(landing)
+			must(t, err)
+			s, err = s.WithProfiles(selfOnly)
 			must(t, err)
 			h, err = s.Handler(appOrigin, "__Host-sid", "__Host-proof")
 			must(t, err)
