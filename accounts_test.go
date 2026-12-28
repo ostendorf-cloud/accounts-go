@@ -1197,3 +1197,36 @@ func TestEmailSignInOrder(t *testing.T) {
 	must(t, err)
 	invalid(competing)
 }
+
+func TestSignupAddressCaseMapping(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	base, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	b := new(mailbox)
+	s, issuer := testProvider(t, emailService(t, base, b), "https://accounts.google.com")
+	for _, email := range []string{
+		"\u0130da@example.org",
+		"\u212Aay@example.org",
+		"user@\u0130nbox.org",
+		"user@\u212Aey.org",
+	} {
+		t.Run(email, func(t *testing.T) {
+			expectError(t, s.RequestEmailSignIn(ctx, email), ErrInvalid)
+			_, err := s.Signup(ctx, email, factorPassword)
+			expectError(t, err, ErrInvalid)
+			issuer.claims["email"] = email
+			_, err = issuer.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+		})
+	}
+	var count int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM accounts").Scan(&count))
+	if count != 0 || len(b.messages) != 0 {
+		t.Fatalf("got %d accounts and %d messages", count, len(b.messages))
+	}
+	const allowed = "Éva@Example.org"
+	must(t, s.RequestEmailSignIn(ctx, allowed))
+	b.take(t, EmailSignIn, allowed)
+}

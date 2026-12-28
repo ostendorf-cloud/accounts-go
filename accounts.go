@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -234,6 +235,11 @@ func (s *Service) ChangePassword(ctx context.Context, token, csrf, next string, 
 }
 
 func validAddress(email string) bool {
+	for _, r := range email {
+		if r > unicode.MaxASCII && unicode.ToLower(r) <= unicode.MaxASCII {
+			return false
+		}
+	}
 	addr, err := mail.ParseAddress(email)
 	at := strings.LastIndex(email, "@")
 	return len(email) <= 254 && !strings.ContainsRune(email, 0) && err == nil && addr.Address == email && at > 0 && strings.Contains(email[at:], ".")
