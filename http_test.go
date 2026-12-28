@@ -845,12 +845,21 @@ func TestOIDCHTTP(t *testing.T) {
 			current.CSRF = valid
 			take(204)
 			take(410)
-			f.claims["sub"] = "second"
-			redirect = false
 			setup, err := s.BeginTOTP(ctx, current.Token, current.CSRF, CredentialProof{})
 			must(t, err)
+			f.claims["sub"] = "pending-link"
+			callback(start(link)+"&code=approved", 303, false)
 			codes, err := s.ConfirmTOTP(ctx, current.Token, current.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
 			must(t, err)
+			_, err = s.Current(ctx, current.Token)
+			must(t, err)
+			var stale api.Problem
+			must(t, json.NewDecoder(take(410).Body).Decode(&stale))
+			if stale.Code != "oidc_stale" {
+				t.Fatalf("invalidated link returned %s", stale.Code)
+			}
+			f.claims["sub"] = "second"
+			redirect = false
 			finish(start(login)+"&code=approved", 202)
 			call("POST", link, appOrigin, choice, 403)
 			const reauth = "/v1/accounts/current/credential-changes/oidc/start"

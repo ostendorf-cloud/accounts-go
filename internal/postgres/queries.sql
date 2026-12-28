@@ -426,10 +426,12 @@ AND (kind='login' OR EXISTS (
     SELECT 1 FROM public.sessions s WHERE s.id=oidc_returns.session_id
     AND s.account_id=oidc_returns.account_id AND s.token_hash=oidc_returns.session_hash
     AND s.revoked_at IS NULL AND s.expires_at>$5))
-AND (kind<>'credential' OR EXISTS (
+AND (kind NOT IN ('credential','link') OR EXISTS (
     SELECT 1 FROM public.credential_authorizations c WHERE c.binding=oidc_returns.state_hash
     AND c.session_id=oidc_returns.session_id AND c.account_id=oidc_returns.account_id
-    AND c.stage='start' AND c.operation=oidc_returns.operation AND c.expires_at>$5))
+    AND c.expires_at>$5
+    AND ((oidc_returns.kind='credential' AND c.stage='start' AND c.operation=oidc_returns.operation)
+      OR (oidc_returns.kind='link' AND c.stage='authorized' AND c.operation='link_oidc'))))
 RETURNING oidc_returns.id;
 
 -- name: PruneReturns :exec
