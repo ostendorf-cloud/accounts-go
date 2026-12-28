@@ -107,3 +107,71 @@ func TestPicture(t *testing.T) {
 		}
 	}
 }
+
+// Split the AC coefficients of one gray block across separate scans.
+func progressiveJPEG(t *testing.T, scans int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	must(t, jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 8)), nil))
+	b := buf.Bytes()
+	frame := bytes.Index(b, []byte{0xff, 0xc0})
+	start := bytes.Index(b, []byte{0xff, 0xda})
+	if frame < 0 || start <= frame {
+		t.Fatal("missing JPEG frame or scan")
+	}
+	b[frame+1] = 0xc2
+	// A zero DC difference (00) and empty AC bands (1010), padded with ones.
+	b = append(b[:start], 0xff, 0xda, 0, 8, 1, 1, 0, 0, 0, 0, 0x3f)
+	for i := 1; i < scans; i++ {
+		end := i
+		if i == scans-1 {
+			end = 63
+		}
+		b = append(b, 0xff, 0xda, 0, 8, 1, 1, 0, byte(i), byte(end), 0, 0xaf)
+	}
+	return append(b, 0xff, 0xd9)
+}
+
+func TestPictureJPEGScans(t *testing.T) {
+	t.Parallel()
+	atLimit := progressiveJPEG(t, 32)
+	// Ignore marker bytes in metadata and after the end of the image.
+	withMetadata := bytes.Join([][]byte{atLimit[:2], {0xff, 0xe1, 0, 4, 0xff, 0xda}, atLimit[2:], {0xff, 0xda}}, nil)
+	_, err := picture("image/jpeg", bytes.NewReader(withMetadata))
+	must(t, err)
+
+	over := progressiveJPEG(t, 33)
+	_, err = jpeg.Decode(bytes.NewReader(over))
+	must(t, err)
+	_, err = normalizePicture(over, "image/jpeg", jpeg.DecodeConfig, func(io.Reader) (image.Image, error) {
+		t.Fatal("decoded JPEG above the scan limit")
+		return nil, ErrInvalid
+	})
+	expectError(t, err, ErrInvalid)
+}
+
+func TestPictureJPEGMarkers(t *testing.T) {
+	t.Parallel()
+	b := progressiveJPEG(t, 32)
+	prefix := b[:len(b)-2]
+	for _, tc := range []struct {
+		name string
+		tail []byte
+		want bool
+	}{
+		{"stuffing and restart", []byte{0xff, 0, 0xda, 0xff, 0xd0, 0xff, 0xff, 0xd9}, true},
+		{"missing end", nil, false},
+		{"truncated marker", []byte{0xff}, false},
+		{"truncated length", []byte{0xff, 0xe1, 0}, false},
+		{"short segment", []byte{0xff, 0xe1, 0, 1, 0xff, 0xd9}, false},
+		{"truncated segment", []byte{0xff, 0xe1, 0, 8, 0xff, 0xd9}, false},
+		{"extra scan after restart", []byte{0xff, 0xd7, 0xff, 0xff, 0xda, 0, 2, 0xff, 0xd9}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := boundedJPEG(append(bytes.Clone(prefix), tc.tail...)); got != tc.want {
+				t.Fatalf("boundedJPEG = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

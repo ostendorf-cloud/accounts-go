@@ -529,6 +529,8 @@ them before resuming traffic and cleanup.
    `/v1/accounts/{account_id}/pictures/{picture_version}` under the same
    mount. The JPEG contains only the centered crop on white. Revalidate
    with If-None-Match. Replacement and removal retire the old URL.
+   Limit concurrent picture uploads in the app. Decoding one image can
+   use more than 100 MiB of memory.
 6. Authorize the app's export before calling ExportProfile with the UUID.
    Include DisplayName and JPEG from that single read. Disabled accounts
    disappear from reads immediately. Final cleanup deletes the profile.

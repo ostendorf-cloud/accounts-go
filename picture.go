@@ -59,6 +59,65 @@ func staticImage(b []byte, web bool) bool {
 	return len(b) == 0
 }
 
+// Count start-of-scan markers outside length-delimited JPEG segments.
+func boundedJPEG(b []byte) bool {
+	const maxScans = 32
+	if !bytes.HasPrefix(b, []byte{0xff, 0xd8}) {
+		return false
+	}
+	b = b[2:]
+	scans := 0
+	inScan := false
+	for len(b) > 0 {
+		if inScan {
+			i := bytes.IndexByte(b, 0xff)
+			if i < 0 {
+				return false
+			}
+			b = b[i:]
+		}
+		if b[0] != 0xff {
+			return false
+		}
+		for len(b) > 0 && b[0] == 0xff {
+			b = b[1:]
+		}
+		if len(b) == 0 {
+			return false
+		}
+		marker := b[0]
+		b = b[1:]
+		switch {
+		case marker == 0xd9:
+			return scans > 0
+		case marker == 0 || marker >= 0xd0 && marker <= 0xd7:
+			// Stuffed bytes and restart markers stay within the scan.
+			if !inScan {
+				return false
+			}
+			continue
+		case marker < 0xc0 || marker == 0xd8:
+			return false
+		}
+		if len(b) < 2 {
+			return false
+		}
+		size := int(binary.BigEndian.Uint16(b))
+		if size < 2 || size > len(b) {
+			return false
+		}
+		b = b[size:]
+		inScan = marker == 0xda
+		if inScan {
+			scans++
+			if scans > maxScans {
+				return false
+			}
+		}
+	}
+	return false
+}
+
 func validSize(w, h int) bool {
 	return w > 0 && h > 0 && w <= 8192 && h <= 8192 && w <= 16000000/h
 }
@@ -90,9 +149,16 @@ func picture(media string, r io.Reader) ([]byte, error) {
 	return normalizePicture(b, typ, config, decode)
 }
 
+func validPictureStructure(b []byte, typ string) bool {
+	if typ == "image/jpeg" {
+		return boundedJPEG(b)
+	}
+	return staticImage(b, typ == "image/webp")
+}
+
 func normalizePicture(b []byte, typ string, config func(io.Reader) (image.Config, error), decode func(io.Reader) (image.Image, error)) ([]byte, error) {
 	cfg, err := config(bytes.NewReader(b))
-	if err != nil || !validSize(cfg.Width, cfg.Height) || typ != "image/jpeg" && !staticImage(b, typ == "image/webp") {
+	if err != nil || !validSize(cfg.Width, cfg.Height) || !validPictureStructure(b, typ) {
 		return nil, ErrInvalid
 	}
 	src, err := decode(bytes.NewReader(b))

@@ -542,6 +542,8 @@ Betrieb fortsetzt.
    `/v1/accounts/{account_id}/pictures/{picture_version}`. Das JPEG enthält
    nur den mittigen Ausschnitt auf Weiß. Prüfe mit If-None-Match, ob die
    Version noch gilt. Nach dem Ersetzen oder Entfernen verfällt die alte URL.
+   Begrenze in der App die Zahl gleichzeitiger Bilduploads, weil das
+   Dekodieren eines Bildes mehr als 100 MiB Speicher belegen kann.
 6. Prüfe die Berechtigung für den Export in der App. Rufe danach ExportProfile
    mit der UUID auf und übernimm DisplayName und JPEG aus demselben Lesevorgang.
    Gesperrte Konten sind sofort unsichtbar. Die abschließende Löschung

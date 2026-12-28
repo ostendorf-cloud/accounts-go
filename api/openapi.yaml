@@ -120,7 +120,7 @@ paths:
       tags: [Accounts]
       operationId: PutPicture
       summary: Replace your picture
-      description: Send raw JPEG, PNG or static WebP up to 5 MiB, 8192 per side and 16 million pixels. Store a centered 256 by 256 JPEG up to 256 KiB.
+      description: Send raw JPEG, PNG or static WebP up to 5 MiB, 8192 per side and 16 million pixels. JPEG files may contain up to 32 scans. Store a centered 256 by 256 JPEG up to 256 KiB.
       security:
         - Session: []
           CSRF: []
