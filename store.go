@@ -326,3 +326,15 @@ type OIDCReturnStore interface {
 	TakeReturn(context.Context, OIDCReturn, time.Time) error
 	LoginReturnIdentity(context.Context, Credential, Identity, Clock, *[32]byte, Session, time.Time) (bool, error)
 }
+
+// MicrosoftImportStore supports trusted client and subject reservations.
+// A zero import ID means no reservation. Recheck the reservation and absence
+// of a concrete owner under the active account lock. Only the latest challenge
+// may consume it, together with the original metadata and a new session.
+// FinishMicrosoftChallenge also handles ordinary challenges like FinishChallenge.
+// Its predicate checks the current client and concrete issuer.
+type MicrosoftImportStore interface {
+	MicrosoftReservation(context.Context, string, string) (importID, accountID uuid.UUID, err error)
+	LoginMicrosoftImport(context.Context, Credential, uuid.UUID, string, Identity, Clock, *[32]byte, Session, time.Time) (bool, error)
+	FinishMicrosoftChallenge(context.Context, Credential, [32]byte, Clock, FactorVerifier, Session, SignInPolicy, func(string, string) bool) error
+}

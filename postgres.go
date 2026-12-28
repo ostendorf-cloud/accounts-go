@@ -190,16 +190,21 @@ func (p postgresStore) ChallengeCredential(ctx context.Context, h [32]byte) (Cre
 }
 
 type factorAttempt struct {
-	policy    SignInPolicy
-	deletion  bool
-	deadline  time.Time
-	challenge *[32]byte
-	session   *Session
-	verify    FactorVerifier
+	acceptsImport func(string, string) bool
+	policy        SignInPolicy
+	deletion      bool
+	deadline      time.Time
+	challenge     *[32]byte
+	session       *Session
+	verify        FactorVerifier
 }
 
 func (p postgresStore) FinishChallenge(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, s Session, policy SignInPolicy) error {
 	return p.attempt(ctx, c, h, clock, factorAttempt{policy: policy, session: &s, verify: v})
+}
+
+func (p postgresStore) FinishMicrosoftChallenge(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, s Session, policy SignInPolicy, accept func(string, string) bool) error {
+	return p.attempt(ctx, c, h, clock, factorAttempt{policy: policy, session: &s, verify: v, acceptsImport: accept})
 }
 
 func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, clock Clock, a factorAttempt) error {
@@ -208,6 +213,7 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 	err := p.locked(ctx, c, func(q *db.Queries) error {
 		var s db.LockAuthorizerRow
 		var ch db.LockChallengeRow
+		var reservation db.MicrosoftIdentityImport
 		var err error
 		if a.session == nil {
 			s, err = q.LockAuthorizer(ctx, db.LockAuthorizerParams{AccountID: c.ID, TokenHash: h[:]})
@@ -241,8 +247,18 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 			if err != nil {
 				return lookupError(err)
 			}
-			if err = checkLoginBinding(ctx, q, c, ch.PasswordDigest, a.policy); err != nil {
+			reservation, err = q.PendingMicrosoftImport(ctx, db.PendingMicrosoftImportParams{AccountID: c.ID, ChallengeID: pgtype.UUID{Bytes: ch.ID, Valid: true}})
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				if err = checkLoginBinding(ctx, q, c, ch.PasswordDigest, a.policy); err != nil {
+					return err
+				}
+			case err != nil:
 				return err
+			default:
+				if a.acceptsImport == nil || reservation.Issuer == nil || !a.acceptsImport(reservation.ClientID, *reservation.Issuer) || importDigest(reservation, *reservation.Issuer) != [32]byte(ch.PasswordDigest) {
+					return ErrUnauthorized
+				}
 			}
 		}
 		now := clock.Now().UTC()
@@ -260,6 +276,11 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 		}
 		if a.deletion {
 			return disableAccount(ctx, q, c.ID, now)
+		}
+		if reservation.Issuer != nil {
+			if err = convertImport(ctx, q, reservation, *reservation.Issuer); err != nil {
+				return err
+			}
 		}
 		if err = q.ConsumeChallenge(ctx, db.ConsumeChallengeParams{ID: ch.ID, AtTime: now}); err != nil {
 			return err
@@ -532,7 +553,7 @@ func disableAccount(ctx context.Context, q *db.Queries, id uuid.UUID, now time.T
 	if err := q.ErasePasskeyCeremonies(ctx, owner); err != nil {
 		return err
 	}
-	for _, erase := range []func(context.Context, uuid.UUID) error{q.EraseDeletionChallenges, q.EraseTotpChallenges, q.EraseAccountMailTokens} {
+	for _, erase := range []func(context.Context, uuid.UUID) error{q.ClearMicrosoftChallenges, q.EraseDeletionChallenges, q.EraseTotpChallenges, q.EraseAccountMailTokens} {
 		if err := erase(ctx, id); err != nil {
 			return err
 		}

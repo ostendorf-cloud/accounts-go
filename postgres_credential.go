@@ -140,6 +140,9 @@ func eraseChallenges(ctx context.Context, q *db.Queries, id uuid.UUID) error {
 	if err := q.EraseDeletionChallenges(ctx, id); err != nil {
 		return err
 	}
+	if err := q.ClearMicrosoftChallenges(ctx, id); err != nil {
+		return err
+	}
 	return q.EraseTotpChallenges(ctx, id)
 }
 

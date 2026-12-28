@@ -444,6 +444,13 @@ func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, i Identity, 
 		if !validAddress(email) {
 			email = ""
 		}
+		_, reserved, _, err := s.microsoftReservation(ctx, i)
+		if err != nil {
+			return Grant{}, err
+		}
+		if reserved != uuid.Nil {
+			return Grant{}, ErrUnauthorized
+		}
 		return Grant{}, s.oidc.LinkIdentity(ctx, c, a, i, email, s.cfg.Clock)
 	}
 	if a.Kind != "login" {
@@ -522,8 +529,30 @@ func providerDisplayName(token *oidc.IDToken) *string {
 	return &name
 }
 
+func (s *Service) microsoftReservation(ctx context.Context, i Identity) (MicrosoftImportStore, uuid.UUID, uuid.UUID, error) {
+	store, ok := s.cfg.Store.(MicrosoftImportStore)
+	p := s.oidc.providerFor(i.Issuer)
+	if !ok || p == nil || p.tenant == "" {
+		return nil, uuid.Nil, uuid.Nil, nil
+	}
+	id, account, err := store.MicrosoftReservation(ctx, p.ClientID, i.Subject)
+	return store, id, account, err
+}
+
 func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string, deadline time.Time) (Grant, error) {
-	c, err := s.oidc.Owner(ctx, i)
+	store, reserved, account, err := s.microsoftReservation(ctx, i)
+	if err != nil {
+		return Grant{}, err
+	}
+	var c Credential
+	if reserved != uuid.Nil {
+		c, err = s.oidc.LinkTarget(ctx, account)
+		if err != nil {
+			return Grant{}, err
+		}
+	} else {
+		c, err = s.oidc.Owner(ctx, i)
+	}
 	create := errors.Is(err, ErrUnauthorized)
 	if create {
 		if s.policy.DisableSignup || !validAddress(email) {
@@ -555,8 +584,13 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string, n
 		}
 		var pending bool
 		var err error
-		if deadline.IsZero() {
+		direct := deadline.IsZero()
+		if direct {
 			deadline = g.CreatedAt.Add(5 * time.Minute)
+		}
+		if reserved != uuid.Nil {
+			pending, err = store.LoginMicrosoftImport(ctx, c, reserved, s.oidc.providerFor(i.Issuer).ClientID, i, s.cfg.Clock, h, g, deadline)
+		} else if direct {
 			pending, err = s.oidc.LoginIdentity(ctx, c, i, s.cfg.Clock, h, g)
 		} else {
 			pending, err = s.oidc.returns.LoginReturnIdentity(ctx, c, i, s.cfg.Clock, h, g, deadline)

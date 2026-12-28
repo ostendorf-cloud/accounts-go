@@ -150,6 +150,12 @@ func (s *Service) CompleteLogin(ctx context.Context, challenge string, p Proof) 
 	}
 	verify := s.verifier(c, p)
 	return s.issue(ctx, true, c, func(ctx context.Context, c Credential, g Session) error {
+		if store, ok := s.factors.(MicrosoftImportStore); ok {
+			return factorError(store.FinishMicrosoftChallenge(ctx, c, h, s.cfg.Clock, verify, g, s.policy, func(client, issuer string) bool {
+				p := s.oidc.providerFor(issuer)
+				return p != nil && p.tenant != "" && p.ClientID == client && p.usable(s.cfg.Clock.Now())
+			}))
+		}
 		return factorError(s.factors.FinishChallenge(ctx, c, h, s.cfg.Clock, verify, g, s.policy))
 	})
 }

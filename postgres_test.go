@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+ "fmt"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -1445,4 +1446,113 @@ func TestMoveMixedCaseOwner(t *testing.T) {
 	must(t, err)
 	_, err = owner.Exec(ctx, string(script))
 	must(t, err)
+}
+func TestMicrosoftImport(t *testing.T) {
+	for _, factor := range []bool{false, true} {
+		t.Run(fmt.Sprintf("factor=%t", factor), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := database(t)
+			base, err := NewWithTOTP(config(NewPostgres(pool)), testKeys())
+			must(t, err)
+			original, err := base.Signup(ctx, factorEmail, factorPassword)
+			must(t, err)
+			s, f := testProvider(t, deleting(t, base), tenantIssuer("common"))
+			s, err = s.WithSignInPolicy(SignInPolicy{DisableSignup: true})
+			must(t, err)
+			linked := s.cfg.Clock.Now().Add(-time.Hour)
+			reserve := func(client, sub string) {
+				t.Helper()
+				id, err := uuid.NewV7()
+				must(t, err)
+				_, err = pool.Exec(ctx, `INSERT INTO microsoft_identity_imports(id,account_id,client_id,subject,email,linked_at,created_at,updated_at)
+ VALUES ($1,$2,$3,$4,'original@example.org',$5,$6,$6)`, id, original.Account.ID, client, sub, linked, s.cfg.Clock.Now())
+				must(t, err)
+			}
+			reserve("APP", "person")
+			_, err = f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+			reserve("app", "person")
+			link, err := s.StartOIDCLink(ctx, "demo", original.Token, original.CSRF, CredentialProof{})
+			must(t, err)
+			f.prepare(t, link.URL)
+			_, err = s.CompleteOIDC(ctx, "demo", link.Browser, f.params.Get("state"), "approved")
+			expectError(t, err, ErrUnauthorized)
+			delete(f.claims, "email")
+			var g Grant
+			deletion := DeletionProof{Password: factorPassword}
+			if factor {
+				codes := confirmForDeletion(t, s, original)
+				deletion.Factor = Proof{RecoveryCode: codes.Codes[1]}
+				challenge := func() string {
+					t.Helper()
+					_, err := f.login(t, s)
+					var required *ChallengeRequired
+					if !errors.As(err, &required) {
+						t.Fatal("expected factor", err)
+					}
+					return required.Challenge
+				}
+				proof := Proof{RecoveryCode: codes.Codes[0]}
+				expired := challenge()
+				s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(5 * time.Minute)
+				_, err = s.CompleteLogin(ctx, expired, proof)
+				expectError(t, err, ErrUnauthorized)
+				f.claims["tid"], f.claims["iss"] = personalTenant, tenantIssuer(personalTenant)
+				old := challenge()
+				f.claims["tid"], f.claims["iss"] = tenantID, tenantIssuer(tenantID)
+				current := challenge()
+				_, err = s.CompleteLogin(ctx, old, proof)
+				expectError(t, err, ErrUnauthorized)
+				_, err = base.CompleteLogin(ctx, current, proof)
+				expectError(t, err, ErrUnauthorized)
+				_, err = s.CompleteLogin(ctx, current, Proof{TOTPCode: "000000"})
+				expectError(t, err, ErrUnauthorized)
+				var before uuid.UUID
+				must(t, pool.QueryRow(ctx, `SELECT account_id FROM microsoft_identity_imports WHERE challenge_id IS NOT NULL AND NOT EXISTS(TABLE oidc_identities)`).Scan(&before))
+				if before != original.Account.ID {
+					t.Fatal("wrong pending owner")
+				}
+				g, err = s.CompleteLogin(ctx, current, proof)
+			} else {
+				g, err = f.login(t, s)
+			}
+			must(t, err)
+			if g.Account != original.Account {
+				t.Fatal("changed owner")
+			}
+			var count, pending int
+			must(t, pool.QueryRow(ctx, `SELECT count(*),(SELECT count(*) FROM microsoft_identity_imports WHERE client_id='app')
+ FROM oidc_identities JOIN oidc_identity_emails USING(issuer,subject)
+ WHERE account_id=$1 AND issuer=$2 AND subject='person' AND oidc_identities.created_at=$3 AND email='original@example.org'`, original.Account.ID, tenantIssuer(tenantID), linked).Scan(&count, &pending))
+			if count != 1 || pending != 0 {
+				t.Fatal("incomplete conversion", count, pending)
+			}
+			t.Logf("before %s after %s concrete links %d pending %d", original.Account.ID, g.Account.ID, count, pending)
+			f.claims["tid"], f.claims["iss"] = personalTenant, tenantIssuer(personalTenant)
+			_, err = f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+			f.claims["tid"], f.claims["iss"] = tenantID, tenantIssuer(tenantID)
+			reserve("app", "person")
+			_, err = f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+			f.claims["sub"] = "pending"
+			reserve("app", "pending")
+			if factor {
+				_, err = f.login(t, s)
+				var required *ChallengeRequired
+				if !errors.As(err, &required) {
+					t.Fatal(err)
+				}
+			}
+			must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, deletion))
+			_, err = f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+			must(t, s.RunPendingDeletions(ctx))
+			must(t, pool.QueryRow(ctx, "SELECT count(*) FROM microsoft_identity_imports").Scan(&pending))
+			if pending != 0 {
+				t.Fatal("retained imports")
+			}
+		})
+	}
 }
