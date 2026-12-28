@@ -74,7 +74,7 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
    Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
    die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
-   aufhebt und die Datenbank auf Version 20261228135800 bringt.
+   aufhebt und die Datenbank auf Version 20261228154000 bringt.
 2. Führe im Hauptverzeichnis als Eigentümer
    `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
    muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
@@ -294,7 +294,7 @@ die Frist auch für die verbleibende Sitzung.
    Codes gültig. RegenerateRecoveryCodes ersetzt alle Codes auf einmal.
    Speichere sie bei der einmaligen Anzeige.
 6. Setze auch das erste Passwort mit ChangePassword. Damit enden alle
-   Sitzungen. Übergib UnlinkOIDC die konfigurierte Anbieter-ID und den
+   Sitzungen. Übergib bei festen Anbietern UnlinkOIDC die konfigurierte Anbieter-ID und den
    genauen Wert von subject. Behalte ein gültiges Passwort, einen Passkey
    oder eine Identität bei einem eingerichteten Anbieter.
 
@@ -349,17 +349,18 @@ Tabellen einer Migration in das zugehörige Schema.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 2 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 3 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 4 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 5 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 6 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 7 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 8 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 9 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 10 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 11 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 2 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 3 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 4 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 5 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 6 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 7 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 8 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 9 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 10 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 11 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 12 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
 Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
@@ -421,11 +422,88 @@ in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
 Reserviere für OpenID Connect accounts_go.oidc_identities,
 accounts_go.oidc_attempts und ag_rb_accounts_go_20261227111927.
 
+## Private und geschäftliche Microsoft-Konten
+
+Setze OIDCProvider.Issuer für beide Kontoarten auf
+`https://login.microsoftonline.com/common/v2.0`. Ersetze `common` für
+Geschäfts- und Schulkonten durch `organizations`, für private Konten durch
+`consumers` oder für einen einzelnen Mandanten durch dessen UUID.
+Private Konten gehören zum Mandanten `9188040d-6c67-4c5b-b112-36a304b66dad`.
+So begrenzt du common auf zwei Mandanten.
+
+```go
+MicrosoftTenants: []string{
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "9188040d-6c67-4c5b-b112-36a304b66dad",
+},
+```
+
+Ohne MicrosoftTenants gelten alle Mandanten des gewählten Endpunkts.
+Verwende kanonische UUIDs in Kleinbuchstaben. WithOIDC lehnt leere Listen,
+unpassende Mandanten und Überschneidungen zwischen Anbietern ab. Die
+Discovery nutzt den eingerichteten Endpunkt. Signaturschlüssel und signierte
+Mandantenkennung müssen zum konkreten Issuer passen. Die direkte Anmeldung
+und die Rückkehr zur App verwenden diesen Issuer und das genaue Subject.
+Starte die Anmeldung nach Änderungen an den Regeln neu. Bestätige das
+Postfach separat. Calbridge muss die eigene Zugangsregel für `xms_edov` prüfen.
+
+Übernimm bei einem Alias issuer und subject aus AccountSignInMethods in
+Identity für UnlinkOIDCIdentity. Sende dieses JSON per POST an
+`/v1/accounts/current/oidc/unlink`. Verwende Sitzung, Origin, CSRF und
+frischen Nachweis wie bei anderen Änderungen an Anmeldedaten.
+
+```json
+{
+  "provider": "work",
+  "issuer": "https://login.microsoftonline.com/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/v2.0",
+  "subject": "person"
+}
+```
+
+Fehlt der Issuer beim Alias oder ist er ungültig, erhältst du 400.
+Ausgeschlossene Verknüpfungen haben keinen Anbieter und zählen beim
+Entfernen der letzten Anmeldemethode nicht mit. Für feste Anbieter bleibt
+UnlinkOIDC ohne issuer gültig. Implementiere für Aliasse TenantStore.
+Prüfe mit FirstFactors.UsableIssuer alle gespeicherten Issuer im selben
+Datenstand und beim Entfernen von Verknüpfungen und Passkeys unter Sperre.
+
+## Microsoft-Konten importieren
+
+Stoppe Datenverkehr und Hintergrundaufgaben. Führe Migrate nach der Migration
+für oidc_returns aus. Aktualisiere vor dem Neustart alle Server. Der erste
+Rollback verschiebt accounts_go.microsoft_identity_imports ins geschützte Schema
+der Tabelle oben. Stelle die Daten vor dem Neustart mit Migrate wieder her.
+Verwende nur eindeutige, vertrauenswürdige Zuordnungen. Fehlt der Nachweis
+oder wechselt die Client-ID, nutze die Kontowiederherstellung oder verknüpfe
+den Anbieter aus einer gültigen Sitzung neu.
+
+Binde eine neue UUIDv7, die UUID des aktiven Kontos, die ursprüngliche
+Client-ID, das genaue Subject, die unbestätigte E-Mail-Adresse oder NULL,
+den ursprünglichen Zeitpunkt der Verknüpfung und den Importzeitpunkt.
+
+```sql
+INSERT INTO accounts_go.microsoft_identity_imports
+    (id, account_id, client_id, subject, email, linked_at, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $7);
+```
+
+Implementiere für eigene Importe MicrosoftImportStore. Reserviere Client-ID
+und Subject gegen Registrierung und Verknüpfung. Sperre das aktive Konto,
+prüfe die Zuordnung erneut und lehne bestehende konkrete Verknüpfungen ab.
+Offene Importe gewähren keinen Zugriff und zählen als keine Anmeldemethode.
+Nur die neueste Challenge gilt. Prüfe Client, Mandant und Eigentümer erneut.
+Löse vor dem Löschen von Challenges die Verweise darauf. Speichere nach
+allen Nachweisen die Verknüpfung, die optionale Adresse und die Sitzung
+zusammen mit dem Löschen des Imports in einer Transaktion. Vergleiche die
+Konto-UUID vor und nach der Anmeldung. Prüfe Issuer und Zeitpunkt in
+AccountSignInMethods und kontrolliere, dass der Import für Client-ID und
+Subject verschwunden ist.
+
 ## Nach der Anmeldung beim Anbieter zur App zurückkehren
 
-Reserviere accounts_go.oidc_returns und ag_rb_accounts_go_20261228135800.
+Reserviere accounts_go.oidc_returns und ag_rb_accounts_go_20261228154000.
 Führe Migrate aus und aktualisiere alle Server, bevor du die Weiterleitung
-einschaltest. Stoppe vor der Rücknahme den Datenverkehr. Der erste Schritt
+einschaltest. Stoppe vor der Rücknahme den Datenverkehr. Der zweite Schritt
 verschiebt die laufenden Vorgänge und Ergebnisse in das geschützte Schema.
 Stelle sie mit Migrate wieder her, bevor du Anfragen zulässt.
 

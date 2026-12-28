@@ -133,7 +133,7 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    and check that you can restore it. Verify the migration owner, history
    and library tables against [move.sql](move.sql). An accounts table
    alone proves nothing. Run the package function Migrate in public to
-   restore any pending rollback and upgrade to version 20261228135800.
+   restore any pending rollback and upgrade to version 20261228154000.
 2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
    the repository root. The transaction requires a free destination.
    It checks owners, columns and history, moves the listed tables with
@@ -254,7 +254,7 @@ even for the session you keep.
    authenticator and codes work until confirmation. RegenerateRecoveryCodes
    replaces all codes at once. Save them when shown.
 6. Use ChangePassword for a first password too. It ends all sessions.
-   Pass the configured provider ID and exact subject to UnlinkOIDC.
+   For fixed issuers, pass the configured provider ID and exact subject to UnlinkOIDC.
    Keep a usable password, passkey or configured identity.
 
 ### Upgrade before serving
@@ -325,17 +325,18 @@ Stop traffic before rollback. Each rollback moves one group of tables.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 2 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 3 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 4 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 5 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 6 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 7 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 8 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 9 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 10 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 11 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 2 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 3 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 4 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 5 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 6 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 7 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 8 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 9 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 10 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 11 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 12 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
@@ -421,10 +422,7 @@ time. Recheck that binding before spending a second factor.
    Never store provider tokens or client secrets in PostgreSQL.
 
 Google uses `https://accounts.google.com`. For Keycloak use the realm issuer,
-for example `https://id.example.org/realms/work`. Microsoft requires a
-separate `https://login.microsoftonline.com/<tenant-uuid>/v2.0` issuer
-per allowed tenant. Check the tenant and signing key issuer. Microsoft
-email needs independent confirmation through a mailbox link. By default, sign-in requests openid
+for example `https://id.example.org/realms/work`. By default, sign-in requests openid
 and email. Calendar access needs
 separate consent.
 
@@ -435,11 +433,80 @@ Apple uses form_post with its own Origin and a SameSite=None browser
 proof. This flow has no PKCE for Apple. All other providers must enforce
 S256 and return by GET with a SameSite=Lax proof.
 
+### Microsoft personal and work accounts
+
+Set OIDCProvider.Issuer to `https://login.microsoftonline.com/common/v2.0`
+for both account types. Replace `common` with `organizations` for work or
+school accounts, `consumers` for personal accounts, or a single tenant UUID.
+The personal tenant is `9188040d-6c67-4c5b-b112-36a304b66dad`.
+For example, restrict common to two tenants with this field.
+
+```go
+MicrosoftTenants: []string{
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "9188040d-6c67-4c5b-b112-36a304b66dad",
+},
+```
+
+Omit MicrosoftTenants to accept every tenant of the authority. Use canonical
+lowercase UUIDs. WithOIDC rejects empty lists, incompatible tenants and
+overlapping providers. Discovery uses the configured authority. The signing
+key and signed tenant must match the concrete issuer. Both direct login and
+redirect redemption use that issuer and the exact subject. Restart after
+changing tenant policy. Confirm mailbox ownership separately. Calbridge
+must review its own `xms_edov` admission rule.
+
+For aliases, copy issuer and subject from AccountSignInMethods into Identity
+for UnlinkOIDCIdentity. POST this JSON to `/v1/accounts/current/oidc/unlink`
+with the same session, Origin, CSRF and fresh proof as other credential changes.
+
+```json
+{
+  "provider": "work",
+  "issuer": "https://login.microsoftonline.com/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/v2.0",
+  "subject": "person"
+}
+```
+
+A missing or invalid alias issuer returns 400. Excluded links have no
+provider and cannot keep an account accessible. Fixed providers still use
+UnlinkOIDC and omit issuer. Custom stores must implement TenantStore for
+aliases. Evaluate FirstFactors.UsableIssuer across every stored issuer in
+one snapshot and again under lock for unlink and passkey removal.
+
+### Import Microsoft subjects
+
+Stop traffic and workers. Run Migrate after the OIDC returns migration.
+Upgrade every replica before resuming traffic. The first Rollback moves
+accounts_go.microsoft_identity_imports to the restricted schema listed above.
+Restore with Migrate before resuming. Keep the original client registration.
+Use trusted records only. For ambiguous ownership, missing provenance or
+a changed client, require recovery or linking from an authenticated account.
+
+Bind a fresh UUIDv7, active account UUID, original client ID, exact subject,
+optional unverified email or NULL, original link time and import time.
+
+```sql
+INSERT INTO accounts_go.microsoft_identity_imports
+    (id, account_id, client_id, subject, email, linked_at, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $7);
+```
+
+Implement MicrosoftImportStore for custom imports. Reserve the client and
+subject against signup and linking. Lock the active account, recheck the
+reservation and refuse any existing concrete owner. A pending import grants
+no access or fallback. Only the latest challenge can complete. Recheck the
+client, tenant policy and ownership before consuming it. Clear pending
+references before deleting challenges. Commit the link, its optional email,
+import removal and session together after all factors succeed. Compare the
+returned UUID with the imported account. Check the concrete link and original
+time in AccountSignInMethods and confirm the client and subject row is gone.
+
 ### Return to the app after provider sign-in
 
 Reserve accounts_go.oidc_returns and ag_rb_accounts_go_20261228135800. Run
 Migrate and upgrade every replica before enabling redirects. Stop traffic
-before rollback. The first step moves pending and completed results to
+before rollback. The second step moves pending and completed results to
 the restricted schema. Restore with Migrate before resuming traffic.
 
 1. After WithOIDC, keep the service returned by
