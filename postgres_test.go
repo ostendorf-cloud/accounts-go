@@ -1195,6 +1195,7 @@ func TestCoexistence(t *testing.T) {
 	if current != g.Account {
 		t.Fatal("wrong session")
 	}
+	checkServingFlows(t, store, g)
 	second, err := other.NewPostgres(pool)
 	must(t, err)
 	_, err = second.Find(ctx, factorEmail)
@@ -1316,6 +1317,7 @@ func TestMove(t *testing.T) {
 	if current != g.Account || fresh.Account != g.Account {
 		t.Fatal("changed identity")
 	}
+	checkServingFlows(t, store, g)
 }
 
 func TestMoveRefusesConflict(t *testing.T) {
@@ -1341,5 +1343,64 @@ func TestMoveRefusesConflict(t *testing.T) {
 				t.Fatal("partial move")
 			}
 		})
+	}
+}
+
+func checkServingFlows(t *testing.T, store Store, g Grant) {
+	t.Helper()
+	ctx := t.Context()
+	base, err := NewWithTOTP(config(store), testKeys())
+	must(t, err)
+	s, err := base.WithProfiles(selfOnly)
+	must(t, err)
+	name := "Ada"
+	_, err = s.SetDisplayName(ctx, g.Token, g.CSRF, &name)
+	must(t, err)
+	_, err = s.PutPicture(ctx, g.Token, g.CSRF, "image/png", bytes.NewReader(testPNG(t)))
+	must(t, err)
+	p, err := s.Profile(ctx, g.Token)
+	must(t, err)
+	if p.DisplayName == nil || *p.DisplayName != name || p.PictureVersion == nil {
+		t.Fatal("profile did not persist")
+	}
+	picture, err := s.Picture(ctx, g.Token, g.Account.ID, *p.PictureVersion)
+	must(t, err)
+	if len(picture) == 0 {
+		t.Fatal("empty picture")
+	}
+
+	checkServingOIDC(t, base, g)
+	s, err = s.WithPasskeys(rpConfig())
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+	login, err := assertion(t, s, key, 13, 1)()
+	must(t, err)
+	if login.Account.ID != g.Account.ID {
+		t.Fatal("wrong passkey account")
+	}
+	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}))
+	checkServingDeletion(t, deleting(t, s))
+	checkMailFactors(t, store, "mail@example.org")
+}
+
+func checkServingDeletion(t *testing.T, s *Service) {
+	t.Helper()
+	ctx := t.Context()
+	const email = "cleanup@example.org"
+	g, err := s.Signup(ctx, email, factorPassword)
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, key))
+	start, err := s.BeginDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin)
+	must(t, err)
+	proof, err := s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, start.Browser, key.response(t, start.Options, 13, 1))
+	must(t, err)
+	must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: proof.Challenge}))
+	must(t, s.RunPendingDeletions(ctx))
+	replacement, err := s.Signup(ctx, email, factorPassword)
+	must(t, err)
+	if replacement.Account.ID == g.Account.ID {
+		t.Fatal("cleanup retained the old account")
 	}
 }

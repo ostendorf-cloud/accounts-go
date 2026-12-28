@@ -2003,3 +2003,63 @@ func TestOIDCReturnTabs(t *testing.T) {
 	call("POST", results, second, 403)
 	call("POST", results, second, 410)
 }
+
+func checkServingOIDC(t *testing.T, base *Service, g Grant) {
+	t.Helper()
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	s, err := s.WithOIDCReturn("/resume")
+	must(t, err)
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	for _, mode := range []string{"direct", "redirect"} {
+		t.Run(mode, func(t *testing.T) {
+			run := func(path string, want int) *httptest.ResponseRecorder {
+				t.Helper()
+				var browser *http.Cookie
+				call := func(method, target, body string, status int) *httptest.ResponseRecorder {
+					t.Helper()
+					r := httptest.NewRequest(method, appOrigin+target, strings.NewReader(body))
+					r.Header.Set("Content-Type", "application/json")
+					r.Header.Set("Origin", appOrigin)
+					if path == "/v1/accounts/current/oidc/start" {
+						r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: g.Token})
+						r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: g.CSRF})
+						r.Header.Set("X-CSRF-Token", g.CSRF)
+					}
+					if browser != nil {
+						r.AddCookie(browser)
+					}
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, r)
+					if w.Code != status {
+						t.Fatalf("%s expected %d got %d", r.URL.Path, status, w.Code)
+					}
+					return w
+				}
+				input := `{"provider":"demo"}`
+				if mode == "redirect" {
+					input = `{"provider":"demo","redirect":true}`
+				}
+				w := call("POST", path, input, 200)
+				var a api.Authorization
+				must(t, json.Unmarshal(w.Body.Bytes(), &a))
+				browser = w.Result().Cookies()[0]
+				f.prepare(t, a.AuthorizationUrl)
+				callback := "/v1/oidc/demo/callback?code=approved&state=" + f.params.Get("state")
+				if mode == "direct" {
+					return call("GET", callback, "", want)
+				}
+				call("GET", callback, "", 303)
+				return call("POST", "/v1/oidc/results", `{"attempt_id":"`+a.AttemptId.String()+`"}`, want)
+			}
+			run("/v1/accounts/current/oidc/start", 204)
+			w := run("/v1/sessions/oidc/start", 200)
+			var account api.Account
+			must(t, json.Unmarshal(w.Body.Bytes(), &account))
+			if account.Id != g.Account.ID {
+				t.Fatal("wrong linked account")
+			}
+			must(t, s.UnlinkOIDC(t.Context(), "demo", "person", g.Token, g.CSRF, CredentialProof{}))
+		})
+	}
+}
