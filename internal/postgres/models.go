@@ -121,6 +121,28 @@ type OidcIdentityEmail struct {
 	UpdatedAt time.Time
 }
 
+type OidcReturn struct {
+	ID          uuid.UUID
+	StateHash   []byte
+	BrowserHash []byte
+	ConfigHash  []byte
+	SessionHash []byte
+	ProviderID  string
+	LandingPath string
+	Kind        string
+	Phase       string
+	Operation   *string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+	Issuer      *string
+	Subject     *string
+	Email       *string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Deadline    time.Time
+	ExpiresAt   time.Time
+}
+
 type PasskeyCeremony struct {
 	BrowserHash []byte
 	Kind        string

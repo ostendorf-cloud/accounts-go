@@ -13,8 +13,9 @@ info:
     and remaining whole seconds in Max-Age. OIDC proofs use the same lifetime
     rules with a five-minute deadline. Clears use empty values, past Expires
     and Max-Age=0, including when less than one second remains.
-    Callbacks clear the proof only after consuming a matching provider,
+    Direct callbacks clear the proof only after consuming a matching provider,
     state and browser proof, even on denial or exchange failure.
+    Redirect callbacks and result requests leave the proof to expire.
     Supply the exact configured Origin on writes except Apple callbacks. Cookie names shown
     are examples. HTTPS requires the __Host- prefix and distinct nonempty
     suffixes. On loopback HTTP, choose distinct valid session and CSRF cookie
@@ -1641,6 +1642,79 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /v1/oidc/results:
+    post:
+      tags: [Accounts]
+      operationId: takeOIDCResult
+      summary: Redeem a provider result once
+      description: |
+        Send the attempt ID only in JSON (4096 bytes maximum) with the exact app Origin
+        and current browser proof. Link and confirmation require the original session
+        and CSRF cookie and header. Redeem before the earlier of five minutes from
+        start and one minute from verification. A 403 oidc_refused means access denied,
+        502 oidc_failed means provider failure and 410 oidc_stale means unavailable or spent.
+      security:
+        - Browser: []
+        - Browser: []
+          Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        description: ID from this tab's start.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attempt_id]
+              properties:
+                attempt_id:
+                  type: string
+                  format: uuid
+                  example: 01942ae0-65ad-7111-8111-123456789abc
+      responses:
+        '200':
+          description: Signed in or signed up.
+          headers:
+            Set-Cookie:
+              description: Fresh Lax session and CSRF cookies with Max-Age and Expires.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '204':
+          description: Linked identity.
+        '202':
+          description: Second factor required for login or proof for a pending action. Only credential includes operation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnChallenge'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
   /v1/oidc/{provider}/callback:
     parameters:
       - name: provider
@@ -1677,6 +1751,14 @@ paths:
           schema:
             type: string
       responses:
+        '303':
+          description: Redirect mode only. Follow with GET and redeem from the landing page.
+          headers:
+            Location:
+              description: Fixed application path without query or fragment.
+              schema:
+                type: string
+                example: /app/resume
         '204':
           description: Linked to the original live session. Only the browser proof is cleared.
           headers:
@@ -1745,6 +1827,14 @@ paths:
                 error:
                   type: string
       responses:
+        '303':
+          description: Redirect mode only. Follow with GET and redeem from the landing page.
+          headers:
+            Location:
+              description: Fixed application path without query or fragment.
+              schema:
+                type: string
+                example: /app/resume
         '204':
           description: Linked to the original live session. Only the browser proof is cleared.
           headers:
@@ -1803,7 +1893,7 @@ components:
       type: apiKey
       in: cookie
       name: __Host-oidc
-      description: Single browser proof cleared on completion, including provider errors.
+      description: Direct callbacks clear the proof. In redirect mode it expires naturally.
     Ceremony:
       type: apiKey
       in: cookie
@@ -1829,11 +1919,12 @@ components:
       description: |
         400 invalid input, 401 invalid credentials or session, 403 forbidden,
         404 unknown route, 405 wrong method, 409 duplicate, enrollment or last sign-in method conflict, 413 too large,
-        415 wrong content type, 429 throttled, 500 internal failure.
+        410 stale provider result, 415 wrong content type, 429 throttled,
+        500 internal failure, 502 provider failure.
       headers:
         Set-Cookie:
           description: |
-            An OIDC callback clears the proof with Max-Age=0 and past Expires
+            A direct OIDC callback clears the proof with Max-Age=0 and past Expires
             only if it consumed the matching attempt. A passkey finish clears
             the ceremony cookie after the Origin check succeeds.
           schema:
@@ -2048,11 +2139,32 @@ components:
           minLength: 10
           maxLength: 200
           example: synthetic example
+    ReturnChallenge:
+      type: object
+      required: [kind, challenge, expires_at]
+      properties:
+        kind:
+          type: string
+          enum: [login, credential, deletion]
+          example: credential
+        operation:
+          $ref: '#/components/schemas/CredentialOperation'
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        expires_at:
+          type: string
+          format: date-time
+          example: '2026-01-01T12:05:00Z'
     ProviderChoice:
       type: object
       additionalProperties: false
       required: [provider]
       properties:
+        redirect:
+          type: boolean
+          default: false
+          example: true
+          description: Request a fixed application landing page and redeem the result within one minute of verification.
         provider:
           type: string
           example: google
@@ -2060,6 +2172,11 @@ components:
       type: object
       required: [authorization_url]
       properties:
+        attempt_id:
+          description: Nonsecret UUIDv7 returned only for redirect mode. Keep in this tab until redemption.
+          type: string
+          format: uuid
+          example: 01942ae0-65ad-7111-8111-123456789abc
         authorization_url:
           type: string
           format: uri
@@ -2329,6 +2446,11 @@ components:
       additionalProperties: false
       required: [provider, operation]
       properties:
+        redirect:
+          type: boolean
+          default: false
+          example: true
+          description: Request a fixed application landing page and redeem the result within one minute of verification.
         operation:
           $ref: '#/components/schemas/CredentialOperation'
         provider:
@@ -2339,6 +2461,11 @@ components:
       additionalProperties: false
       required: [provider]
       properties:
+        redirect:
+          type: boolean
+          default: false
+          example: true
+          description: Request a fixed application landing page and redeem the result within one minute of verification.
         provider:
           type: string
           example: google
@@ -2482,7 +2609,7 @@ components:
           example: 401
         code:
           type: string
-          enum: [invalid, unauthorized, forbidden, fresh_authentication_required, missing, method, conflict, large, media, limited, internal]
+          enum: [invalid, unauthorized, forbidden, fresh_authentication_required, missing, method, conflict, large, media, limited, internal, oidc_stale, oidc_failed, oidc_refused]
           example: unauthorized
         detail:
           type: string

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +42,7 @@ func (c trailingNameClaims) MarshalJSON() ([]byte, error) {
 
 type testIssuer struct {
 	trailingName bool
+	exchanges    atomic.Int32
 	key          *rsa.PrivateKey
 	clock        Clock
 	config       OIDCProvider
@@ -69,6 +71,7 @@ func (f *testIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 		obj["issuer"] = f.keyIssuer
 		body = map[string]any{"keys": []any{obj}}
 	case issuer + "/token":
+		f.exchanges.Add(1)
 		if r.Method != "POST" || r.ParseForm() != nil || r.Form.Get("code") != "approved" || r.Form.Get("redirect_uri") != f.config.RedirectURI || r.Form.Get("grant_type") != "authorization_code" {
 			return nil, ErrInvalid
 		}
@@ -117,9 +120,14 @@ func (f *testIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func testProvider(t *testing.T, s *Service, issuer string) (*Service, *testIssuer) {
 	t.Helper()
+	return namedProvider(t, s, issuer, "demo")
+}
+
+func namedProvider(t *testing.T, s *Service, issuer, id string) (*Service, *testIssuer) {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	must(t, err)
-	c := OIDCProvider{ID: "demo", Issuer: issuer, ClientID: "app", ClientSecret: "example", AuthMethod: "client_secret_basic", RedirectURI: appOrigin + "/v1/oidc/demo/callback"}
+	c := OIDCProvider{ID: id, Issuer: issuer, ClientID: "app", ClientSecret: "example", AuthMethod: "client_secret_basic", RedirectURI: appOrigin + "/v1/oidc/" + id + "/callback"}
 	if issuer == appleIssuer {
 		signing, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		must(t, err)

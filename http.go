@@ -147,7 +147,12 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	expectedOrigin := a.origin
-	if id, ok := strings.CutPrefix(r.URL.Path, "/v1/oidc/"); ok {
+	if r.URL.Path == "/v1/oidc/results" {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if a.service.oidc == nil || a.service.oidc.returns == nil {
+			routes = nil
+		}
+	} else if id, ok := strings.CutPrefix(r.URL.Path, "/v1/oidc/"); ok {
 		routes = nil
 		if id, ok = strings.CutSuffix(id, "/callback"); ok && a.service.oidc != nil {
 			if p := a.service.oidc.providers[id]; p != nil {
@@ -386,6 +391,12 @@ func validFields(body []byte, fields []string) bool {
 		}
 		delete(allowed, name)
 		value, err := d.Token()
+		if name == "redirect" {
+			if _, ok := value.(bool); err != nil || !ok {
+				return false
+			}
+			continue
+		}
 		v, ok := value.(string)
 		if err != nil || !ok || v == "" {
 			return false
@@ -620,7 +631,7 @@ func (a *adapter) StartOIDCLink(w http.ResponseWriter, r *http.Request, _ api.St
 
 func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, kind string) {
 	var choice api.ProviderChoice
-	if kind != "link" && kind != "credential" && !readBody(w, r, &choice, "provider") {
+	if kind != "link" && kind != "credential" && !readBody(w, r, &choice, "redirect", "provider") {
 		return
 	}
 	var op CredentialOperation
@@ -633,27 +644,35 @@ func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, kind str
 	switch kind {
 	case "credential":
 		var v api.CredentialProvider
-		if !readBody(w, r, &v, "provider", "operation") {
+		if !readBody(w, r, &v, "redirect", "provider", "operation") {
 			return
 		}
-		choice.Provider = v.Provider
+		choice.Provider, choice.Redirect = v.Provider, v.Redirect
 		op = CredentialOperation(v.Operation)
 	case "link":
 		var v api.LinkInput
-		if !readBody(w, r, &v, "provider", "current_password", "challenge", "totp_code", "recovery_code") {
+		if !readBody(w, r, &v, "redirect", "provider", "current_password", "challenge", "totp_code", "recovery_code") {
 			return
 		}
-		choice.Provider = v.Provider
+		choice.Provider, choice.Redirect = v.Provider, v.Redirect
 		op = LinkOIDC
 		proof = credentialInput(v.CurrentPassword, v.Challenge, v.TotpCode, v.RecoveryCode)
 	}
-	start, deadline, err := a.service.startOIDC(r.Context(), choice.Provider, cookie(r, a.token), csrf, kind, op, proof)
+	var id *uuid.UUID
+	if choice.Redirect != nil && *choice.Redirect {
+		if !a.uniqueSession(r) {
+			failure(w, ErrInvalid)
+			return
+		}
+		id = new(uuid.UUID)
+	}
+	start, deadline, err := a.service.startOIDC(r.Context(), choice.Provider, cookie(r, a.token), csrf, kind, op, proof, id)
 	if err != nil {
 		failure(w, err)
 		return
 	}
 	a.oidcCookie(w, a.service.oidc.providers[choice.Provider], start.Browser, deadline)
-	respond(w, 200, api.Authorization{AuthorizationUrl: start.URL})
+	respond(w, 200, api.Authorization{AuthorizationUrl: start.URL, AttemptId: id})
 }
 
 func (a *adapter) OIDCCallback(w http.ResponseWriter, r *http.Request, id string, _ api.OIDCCallbackParams) {
@@ -694,7 +713,12 @@ func (a *adapter) callback(w http.ResponseWriter, r *http.Request, id, raw strin
 		failure(w, ErrInvalid)
 		return
 	}
-	g, consumed, err := a.service.completeOIDC(r.Context(), id, cookie(r, a.service.oidc.cookie), v.Get("state"), v.Get("code"))
+	g, consumed, err := a.service.completeOIDC(r.Context(), id, cookie(r, a.service.oidc.cookie), v.Get("state"), v.Get("code"), v)
+	if !consumed && err == nil {
+		w.Header().Set("Location", a.service.oidc.landing)
+		w.WriteHeader(http.StatusSeeOther)
+		return
+	}
 	if consumed {
 		a.oidcCookie(w, a.service.oidc.providers[id], "", time.Time{})
 	}
@@ -952,4 +976,68 @@ func (a *adapter) AccountSignInMethods(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	respond(w, 200, result)
+}
+
+func (a *adapter) uniqueSession(r *http.Request) bool {
+	values := r.CookiesNamed(a.token)
+	return len(values) == 0 || len(values) == 1 && values[0].Value != ""
+}
+
+func (a *adapter) TakeOIDCResult(w http.ResponseWriter, r *http.Request, _ api.TakeOIDCResultParams) {
+	var body api.TakeOIDCResultJSONBody
+	if !readBody(w, r, &body, "attempt_id") {
+		return
+	}
+	if r.URL.RawQuery != "" || body.AttemptId.Version() != 7 || body.AttemptId.Variant() != uuid.RFC4122 {
+		failure(w, ErrInvalid)
+		return
+	}
+	if !a.uniqueSession(r) {
+		problem(w, 410, "oidc_stale")
+		return
+	}
+	s := a.service
+	result, err := s.takeResult(r.Context(), body.AttemptId, cookie(r, s.oidc.cookie), cookie(r, a.token), a.proof(r))
+	if errors.Is(err, errStale) {
+		problem(w, 410, "oidc_stale")
+		return
+	}
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	switch result.Phase {
+	case "refused":
+		problem(w, 403, "oidc_refused")
+		return
+	case "failed":
+		problem(w, 502, "oidc_failed")
+		return
+	case "ready":
+	default:
+		problem(w, 410, "oidc_stale")
+		return
+	}
+	attempt := result.Attempt
+	g, err := s.applyIdentity(r.Context(), attempt, result.Identity, result.Email, nil, attempt.ExpiresAt)
+	var login *ChallengeRequired
+	var credential *CredentialChallenge
+	var deletion *DeletionChallenge
+	v := api.ReturnChallenge{Kind: api.ReturnChallengeKind(attempt.Kind)}
+	switch {
+	case errors.As(err, &login):
+		v.Challenge, v.ExpiresAt = login.Challenge, login.ExpiresAt
+	case errors.As(err, &credential):
+		op := api.CredentialOperation(result.Operation)
+		v.Challenge, v.ExpiresAt, v.Operation = credential.Challenge, credential.ExpiresAt, &op
+	case errors.As(err, &deletion):
+		v.Challenge, v.ExpiresAt = deletion.Challenge, deletion.ExpiresAt
+	case err == nil && attempt.Kind == "link":
+		w.WriteHeader(204)
+		return
+	default:
+		a.loginResult(w, g, err, 200)
+		return
+	}
+	respond(w, 202, v)
 }

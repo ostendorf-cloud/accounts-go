@@ -180,6 +180,10 @@ func TestStorage(t *testing.T) {
 	must(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO oidc_attempts VALUES ($1,$1,$1,'demo','issuer','client','redirect',$1,'credential','S256','proof',$2,$3,$4,$5)`, make([]byte, 32), c.ID, s.ID, now, now.Add(5*time.Minute))
 	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO oidc_returns
+ (id,state_hash,browser_hash,config_hash,session_hash,provider_id,landing_path,kind,phase,operation,account_id,session_id,created_at,updated_at,deadline,expires_at)
+ VALUES(gen_random_uuid(),$1,$1,$1,$1,'demo','/resume','credential','pending','link_oidc',$2,$3,$4,$4,$5,$5)`, make([]byte, 32), c.ID, s.ID, now, now.Add(5*time.Minute))
+	must(t, err)
 	_, err = pool.Exec(ctx, "INSERT INTO account_mail_tokens VALUES ($1,'confirmation',$2,$3,$4,$5)", c.ID, c.EmailKey, make([]byte, 32), now, s.ExpiresAt)
 	must(t, err)
 	_, err = pool.Exec(ctx, "INSERT INTO api_keys (id,account_id,name,scope,token_hash,created_at,updated_at,last_used_at,expires_at) VALUES (gen_random_uuid(),$1,'demo','read',$2,$3,$3,$3,$4)", c.ID, make([]byte, 32), now, s.ExpiresAt)
@@ -209,6 +213,7 @@ func TestStorage(t *testing.T) {
  (SELECT jsonb_agg(to_jsonb(m)) FROM account_mail_tokens m),
  (SELECT jsonb_agg(to_jsonb(i)) FROM oidc_identities i),
  (SELECT jsonb_agg(to_jsonb(o)) FROM oidc_attempts o),
+ (SELECT jsonb_agg(to_jsonb(r)) FROM oidc_returns r),
  (SELECT jsonb_agg(to_jsonb(k) ORDER BY credential_id) FROM passkey_credentials k),
  (SELECT jsonb_agg(to_jsonb(p) ORDER BY browser_hash) FROM passkey_ceremonies p),
  (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM totp_enrollments e),
@@ -217,9 +222,9 @@ func TestStorage(t *testing.T) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('oidc_returns'::regclass,'account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	var indices int
@@ -227,7 +232,19 @@ func TestStorage(t *testing.T) {
 	if indices != 5 {
 		t.Fatal("missing authorization index")
 	}
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename='oidc_returns'").Scan(&indices))
+	if indices != 5 {
+		t.Fatal("missing return index")
+	}
 	before := snapshot()
+	must(t, Rollback(ctx, pool))
+	var hiddenReturn bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.oidc_returns') IS NULL AND EXISTS(TABLE accounts_go_oidc_returns_rollback.oidc_returns)").Scan(&hiddenReturn))
+	must(t, Migrate(ctx, pool))
+	if !hiddenReturn || before != snapshot() {
+		t.Fatal("return rollback changed storage")
+	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	var hiddenProfile bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_profiles') IS NULL AND EXISTS(TABLE accounts_go_account_profiles_rollback.account_profiles)").Scan(&hiddenProfile))
@@ -235,7 +252,7 @@ func TestStorage(t *testing.T) {
 	if !hiddenProfile || snapshot() != before {
 		t.Fatal("profile rollback changed storage")
 	}
-	for range 2 {
+	for range 3 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenEmail bool
@@ -244,7 +261,7 @@ func TestStorage(t *testing.T) {
 	if !hiddenEmail || before != snapshot() {
 		t.Fatal("identity email rollback changed storage")
 	}
-	for range 3 {
+	for range 4 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenAuth bool
@@ -253,7 +270,7 @@ func TestStorage(t *testing.T) {
 	if !hiddenAuth || snapshot() != before {
 		t.Fatal("authorization rollback changed storage")
 	}
-	for range 4 {
+	for range 5 {
 		must(t, Rollback(ctx, pool))
 	}
 	var deletionHidden bool
@@ -262,7 +279,7 @@ func TestStorage(t *testing.T) {
 	if !deletionHidden || before != snapshot() {
 		t.Fatal("deletion rollback changed storage")
 	}
-	for range 5 {
+	for range 6 {
 		must(t, Rollback(ctx, pool))
 	}
 	var keysHidden bool
@@ -272,7 +289,7 @@ func TestStorage(t *testing.T) {
 	if !keysHidden || before != snapshot() {
 		t.Fatal("key rollback")
 	}
-	for range 6 {
+	for range 7 {
 		must(t, Rollback(ctx, pool))
 	}
 	var moved bool
@@ -283,7 +300,7 @@ func TestStorage(t *testing.T) {
 		t.Fatal("mail rollback")
 	}
 
-	for range 7 {
+	for range 8 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hidden bool
@@ -296,7 +313,7 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("OIDC restore")
 	}
-	for range 8 {
+	for range 9 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
@@ -307,7 +324,7 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
-	for range 9 {
+	for range 10 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
@@ -318,7 +335,7 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
-	for range 10 {
+	for range 11 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
@@ -341,6 +358,7 @@ func TestStorage(t *testing.T) {
 		"UPDATE account_profiles SET picture=repeat('a',262145)::bytea",
 		"UPDATE account_profiles SET account_id=gen_random_uuid()",
 		"INSERT INTO account_profiles SELECT gen_random_uuid(),account_id,NULL,NULL,NULL,now(),now() FROM account_profiles",
+		"UPDATE oidc_returns SET state_hash='x'", "UPDATE oidc_returns SET browser_hash='x'", "UPDATE oidc_returns SET config_hash='x'", "UPDATE oidc_returns SET phase='ready'", "UPDATE oidc_returns SET operation=NULL", "UPDATE oidc_returns SET session_id=gen_random_uuid()", "UPDATE oidc_returns SET deadline=created_at+interval '301 seconds'", "UPDATE oidc_returns SET phase='failed'", "UPDATE oidc_returns SET issuer='example'",
 		"UPDATE credential_authorizations SET operation='other'",
 		"UPDATE credential_authorizations SET stage='challenge'",
 		"UPDATE credential_authorizations SET expires_at=created_at",
@@ -505,6 +523,42 @@ func TestOIDCRaces(t *testing.T) {
 		return err
 	}
 	race(finish, finish)
+	redirect, err := s.WithOIDCReturn("/resume")
+	must(t, err)
+	var id uuid.UUID
+	_, err = pool.Exec(ctx, "ALTER TABLE oidc_returns ADD CONSTRAINT refuse CHECK (false)")
+	must(t, err)
+	if _, _, err = redirect.startOIDC(ctx, "demo", "", nil, "login", "", CredentialProof{}, &id); err == nil {
+		t.Fatal("ignored return storage failure")
+	}
+	var clean bool
+	must(t, pool.QueryRow(ctx, "SELECT NOT EXISTS(TABLE oidc_attempts)").Scan(&clean))
+	if !clean {
+		t.Fatal("attempt survived failed start")
+	}
+	_, err = pool.Exec(ctx, "ALTER TABLE oidc_returns DROP CONSTRAINT refuse")
+	must(t, err)
+	trip, _, err := redirect.startOIDC(ctx, "demo", "", nil, "login", "", CredentialProof{}, &id)
+	must(t, err)
+	f.prepare(t, trip.URL)
+	state := f.params.Get("state")
+	_, err = s.CompleteOIDC(ctx, "demo", trip.Browser, state, "approved")
+	expectError(t, err, ErrUnauthorized)
+	claim := func() error {
+		_, _, err := redirect.completeOIDC(ctx, "demo", trip.Browser, state, "approved", f.params)
+		return err
+	}
+	race(claim, claim)
+	if f.exchanges.Load() != 2 {
+		t.Fatal("expected one exchange per attempt")
+	}
+	b, _ := session.Digest(trip.Browser)
+	returns := store.(OIDCReturnStore)
+	r, err := returns.FindReturn(ctx, id, b, s.cfg.Clock.Now())
+	must(t, err)
+	expectError(t, returns.FinishReturn(ctx, r, s.cfg.Clock.Now()), ErrUnauthorized)
+	take := func() error { return returns.TakeReturn(ctx, r, s.cfg.Clock.Now()) }
+	race(take, take)
 	identity := Identity{f.config.Issuer, "another"}
 	create := func(email string) func() error {
 		return func() error {
@@ -556,6 +610,15 @@ func TestOIDCRaces(t *testing.T) {
 		go func() { result <- attempt() }()
 		must(t, tx.Commit(ctx))
 		expectError(t, <-result, ErrUnauthorized)
+	}
+	_, expiry, err := redirect.startOIDC(ctx, "demo", "", nil, "login", "", CredentialProof{}, &id)
+	must(t, err)
+	s.cfg.Clock.(*clock).now = expiry
+	_, err = s.StartOIDC(ctx, "demo")
+	must(t, err)
+	must(t, pool.QueryRow(ctx, "SELECT NOT EXISTS(TABLE oidc_returns)").Scan(&clean))
+	if !clean {
+		t.Fatal("expired return survived pruning")
 	}
 }
 
@@ -871,7 +934,7 @@ func TestAuthorizationUpgrade(t *testing.T) {
 	expectError(t, err, ErrFreshAuthenticationRequired)
 	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
-	for range 3 {
+	for range 4 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -990,4 +1053,24 @@ func (r *logoutReader) Read(b []byte) (int, error) {
 		r.logout = nil
 	}
 	return r.Reader.Read(b)
+}
+
+func TestReturnUpgrade(t *testing.T) {
+	ctx := t.Context()
+	pool := databaseAt(t, 20261228134532)
+	var err error
+	for _, kind := range []string{"TABLE oidc_returns", "TABLE oidc_returns_expiry_idx", "SCHEMA accounts_go_oidc_returns_rollback"} {
+		create := "CREATE " + kind
+		if kind[0] == 'T' {
+			create += "(id int)"
+		}
+		_, err = pool.Exec(ctx, create)
+		must(t, err)
+		if Migrate(ctx, pool) == nil {
+			t.Fatal("adopted existing object", kind)
+		}
+		_, err = pool.Exec(ctx, "DROP "+kind)
+		must(t, err)
+	}
+	must(t, Migrate(ctx, pool))
 }

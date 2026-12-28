@@ -46,6 +46,8 @@ func (OIDCProvider) String() string   { return "[OIDC provider]" }
 
 type oidcService struct {
 	OIDCStore
+	returns   OIDCReturnStore
+	landing   string
 	providers map[string]*provider
 	cookie    string
 	client    *http.Client
@@ -99,7 +101,7 @@ func (s *Service) WithOIDC(ctx context.Context, cookie string, providers ...OIDC
 	if supplied, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok && supplied != nil {
 		client.Transport = supplied.Transport
 	}
-	registry := &oidcService{store, make(map[string]*provider), cookie, client}
+	registry := &oidcService{OIDCStore: store, providers: make(map[string]*provider), cookie: cookie, client: client}
 	seen := make(map[string]bool)
 	for _, c := range providers {
 		if strings.TrimSpace(c.DisplayName) == "" {
@@ -222,23 +224,26 @@ func (OIDCStart) String() string   { return "[OIDC start]" }
 
 // StartOIDC starts a login without choosing an account.
 func (s *Service) StartOIDC(ctx context.Context, id string) (OIDCStart, error) {
-	start, _, err := s.startOIDC(ctx, id, "", nil, "login", "", CredentialProof{})
+	start, _, err := s.startOIDC(ctx, id, "", nil, "login", "", CredentialProof{}, nil)
 	return start, err
 }
 
 // StartOIDCLink binds the attempt to the current session.
 func (s *Service) StartOIDCLink(ctx context.Context, id, token, csrf string, proof CredentialProof) (OIDCStart, error) {
-	start, _, err := s.startOIDC(ctx, id, token, &csrf, "link", LinkOIDC, proof)
+	start, _, err := s.startOIDC(ctx, id, token, &csrf, "link", LinkOIDC, proof, nil)
 	return start, err
 }
 
 // StartDeletionOIDC requests fresh authentication from a linked provider.
 func (s *Service) StartDeletionOIDC(ctx context.Context, id, token, csrf string) (OIDCStart, error) {
-	start, _, err := s.startOIDC(ctx, id, token, &csrf, "deletion", "", CredentialProof{})
+	start, _, err := s.startOIDC(ctx, id, token, &csrf, "deletion", "", CredentialProof{}, nil)
 	return start, err
 }
 
-func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string, kind string, op CredentialOperation, proof CredentialProof) (OIDCStart, time.Time, error) {
+func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string, kind string, op CredentialOperation, proof CredentialProof, attemptID *uuid.UUID) (OIDCStart, time.Time, error) {
+	if attemptID != nil && (s.oidc == nil || s.oidc.returns == nil) {
+		return OIDCStart{}, time.Time{}, ErrInvalid
+	}
 	if kind == "deletion" && s.deletion == nil {
 		return OIDCStart{}, time.Time{}, ErrForbidden
 	}
@@ -289,7 +294,24 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string,
 	if err != nil {
 		return OIDCStart{}, time.Time{}, err
 	}
-	if err := s.oidc.SaveAttempt(ctx, a, c, h, s.cfg.Clock, op, auth); err != nil {
+	if attemptID != nil {
+		*attemptID, err = uuid.NewV7()
+		if err != nil {
+			return OIDCStart{}, time.Time{}, err
+		}
+		if token != "" {
+			h = sha256.Sum256([]byte(token))
+		}
+		a.Config = p.returnBinding(s.oidc.landing)
+		r := OIDCReturn{ID: *attemptID, Attempt: a, Path: s.oidc.landing, SessionHash: h, Phase: "pending"}
+		if kind == "credential" {
+			r.Operation = op
+		}
+		err = s.oidc.returns.SaveReturn(ctx, r, c, s.cfg.Clock, op, auth)
+	} else {
+		err = s.oidc.SaveAttempt(ctx, a, c, h, s.cfg.Clock, op, auth)
+	}
+	if err != nil {
 		return OIDCStart{}, time.Time{}, factorError(err)
 	}
 	if kind == "login" && s.profiles != nil && p.profileScope {
@@ -302,11 +324,11 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string,
 // Deletion returns a *DeletionChallenge error for the original session.
 // A successful link returns an empty grant. Login can return ChallengeRequired.
 func (s *Service) CompleteOIDC(ctx context.Context, id, browser, state, code string) (Grant, error) {
-	g, _, err := s.completeOIDC(ctx, id, browser, state, code)
+	g, _, err := s.completeOIDC(ctx, id, browser, state, code, nil)
 	return g, err
 }
 
-func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code string) (Grant, bool, error) {
+func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code string, response url.Values) (Grant, bool, error) {
 	b, ok := session.Digest(browser)
 	h, validState := session.Digest(state)
 	if !ok || !validState || s.oidc == nil || s.oidc.providers[id] == nil {
@@ -315,23 +337,62 @@ func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code str
 	if !s.cfg.Allow(ctx, "oidc") {
 		return Grant{}, false, ErrLimited
 	}
-	a, err := s.oidc.TakeAttempt(ctx, id, h, b, s.cfg.Clock.Now())
-	if err != nil {
-		return Grant{}, false, err
+	var a OIDCAttempt
+	var result OIDCReturn
+	var err error
+	if response != nil && s.oidc.returns != nil {
+		result, err = s.oidc.returns.ClaimReturn(ctx, id, h, b, s.cfg.Clock.Now())
+		if err != nil && !errors.Is(err, ErrUnauthorized) {
+			return Grant{}, false, err
+		}
 	}
-	g, err := s.finishOIDC(ctx, id, a, code)
+	redirect := result.ID != uuid.Nil
+	p := s.oidc.providers[id]
+	binding := p.binding
+	if redirect {
+		a = result.Attempt
+		if result.Path != s.oidc.landing {
+			return Grant{}, false, ErrUnauthorized
+		}
+		binding = p.returnBinding(result.Path)
+	} else {
+		a, err = s.oidc.TakeAttempt(ctx, id, h, b, s.cfg.Clock.Now())
+		if err != nil {
+			return Grant{}, false, err
+		}
+	}
+	if a.Provider != id || a.Config != binding || a.Issuer != p.Issuer || a.ClientID != p.ClientID || a.RedirectURI != p.RedirectURI || !p.usable(s.cfg.Clock.Now()) {
+		return Grant{}, !redirect, ErrUnauthorized
+	}
+	var i Identity
+	var email string
+	var name *string
+	err = ErrUnauthorized
+	if code != "" && len(code) <= 4096 {
+		i, email, name, err = p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock)
+	}
+	if redirect {
+		result.Attempt.Verifier = nil
+		result.Phase = "failed"
+		if response.Get("error") == "access_denied" {
+			result.Phase = "refused"
+		}
+		if err == nil {
+			result.Phase, result.Identity = "ready", i
+			if (a.Kind == "login" || a.Kind == "link") && validAddress(email) {
+				result.Email = email
+			}
+		}
+		return Grant{}, false, s.oidc.returns.FinishReturn(ctx, result, s.cfg.Clock.Now().UTC())
+	}
+	if err != nil {
+		return Grant{}, true, ErrUnauthorized
+	}
+	g, err := s.applyIdentity(ctx, a, i, email, name, time.Time{})
 	return g, true, err
 }
 
-func (s *Service) finishOIDC(ctx context.Context, id string, a OIDCAttempt, code string) (Grant, error) {
-	p := s.oidc.providers[id]
-	if code == "" || len(code) > 4096 || a.Provider != id || a.Config != p.binding || a.Issuer != p.Issuer || a.ClientID != p.ClientID || a.RedirectURI != p.RedirectURI || !p.usable(s.cfg.Clock.Now()) {
-		return Grant{}, ErrUnauthorized
-	}
-	i, email, name, err := p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock)
-	if err != nil {
-		return Grant{}, ErrUnauthorized
-	}
+func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, i Identity, email string, name *string, deadline time.Time) (Grant, error) {
 	if a.Kind == "link" || a.Kind == "deletion" || a.Kind == "credential" {
 		c, err := s.oidc.LinkTarget(ctx, a.AccountID)
 		if err != nil {
@@ -365,7 +426,7 @@ func (s *Service) finishOIDC(ctx context.Context, id string, a OIDCAttempt, code
 	if a.Kind != "login" {
 		return Grant{}, ErrUnauthorized
 	}
-	return s.identityLogin(ctx, i, email, name)
+	return s.identityLogin(ctx, i, email, name, deadline)
 }
 
 func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock) (Identity, string, *string, error) {
@@ -438,7 +499,7 @@ func providerDisplayName(token *oidc.IDToken) *string {
 	return &name
 }
 
-func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string) (Grant, error) {
+func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string, deadline time.Time) (Grant, error) {
 	c, err := s.oidc.Owner(ctx, i)
 	create := errors.Is(err, ErrUnauthorized)
 	if create {
@@ -469,12 +530,19 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string, n
 			digest, _ := session.Digest(challenge)
 			h = &digest
 		}
-		pending, err := s.oidc.LoginIdentity(ctx, c, i, s.cfg.Clock, h, g)
+		var pending bool
+		var err error
+		if deadline.IsZero() {
+			deadline = g.CreatedAt.Add(5 * time.Minute)
+			pending, err = s.oidc.LoginIdentity(ctx, c, i, s.cfg.Clock, h, g)
+		} else {
+			pending, err = s.oidc.returns.LoginReturnIdentity(ctx, c, i, s.cfg.Clock, h, g, deadline)
+		}
 		if err != nil {
 			return err
 		}
 		if pending {
-			return &ChallengeRequired{challenge, g.CreatedAt.Add(5 * time.Minute)}
+			return &ChallengeRequired{challenge, deadline}
 		}
 		return nil
 	})
@@ -483,7 +551,7 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string, n
 // StartCredentialOIDC requests fresh authentication from a linked identity.
 // CompleteOIDC returns a *CredentialChallenge on successful proof.
 func (s *Service) StartCredentialOIDC(ctx context.Context, id, token, csrf string, op CredentialOperation) (OIDCStart, error) {
-	start, _, err := s.startOIDC(ctx, id, token, &csrf, "credential", op, CredentialProof{})
+	start, _, err := s.startOIDC(ctx, id, token, &csrf, "credential", op, CredentialProof{}, nil)
 	return start, err
 }
 
@@ -501,4 +569,69 @@ func (s *Service) UnlinkOIDC(ctx context.Context, id, subject, token, csrf strin
 		return err
 	}
 	return factorError(s.oidc.UnlinkIdentity(ctx, c, h, s.cfg.Clock, Identity{s.oidc.providers[id].Issuer, subject}, s.firstFactors(), a))
+}
+
+// WithOIDCReturn enables browser redirects after WithOIDC. Include the
+// application's external mount prefix in the root-relative landing path.
+func (s *Service) WithOIDCReturn(landing string) (*Service, error) {
+	store, ok := s.cfg.Store.(OIDCReturnStore)
+	callback := strings.Contains(landing, "/v1/oidc/") && strings.HasSuffix(landing, "/callback")
+	if !ok || s.oidc == nil || callback || path.Clean(landing) != landing || !regexp.MustCompile("^/[a-zA-Z0-9._~/-]*$").MatchString(landing) {
+		return nil, ErrInvalid
+	}
+	out, o := *s, *s.oidc
+	o.returns, o.landing = store, landing
+	out.oidc = &o
+	return &out, nil
+}
+
+func (p *provider) returnBinding(landing string) [32]byte {
+	fields := []string{"return", p.ID, p.Issuer, p.ClientID, p.RedirectURI, landing}
+	return sha256.Sum256(append(p.binding[:], strings.Join(fields, "\x00")...))
+}
+
+var errStale = errors.New("stale OIDC result")
+
+func staleResult(err error) error {
+	if errors.Is(err, ErrUnauthorized) {
+		return errStale
+	}
+	return err
+}
+
+func (s *Service) takeResult(ctx context.Context, id uuid.UUID, browser, token, csrf string) (OIDCReturn, error) {
+	if !s.cfg.Allow(ctx, "oidc") {
+		return OIDCReturn{}, ErrLimited
+	}
+	b, ok := session.Digest(browser)
+	if !ok {
+		return OIDCReturn{}, errStale
+	}
+	o := s.oidc
+	r, err := o.returns.FindReturn(ctx, id, b, s.cfg.Clock.Now())
+	if err != nil {
+		return OIDCReturn{}, staleResult(err)
+	}
+	a := r.Attempt
+	p := o.providers[a.Provider]
+	if p == nil || r.Path != o.landing || a.Config != p.returnBinding(o.landing) || !p.usable(s.cfg.Clock.Now()) || r.Phase == "ready" && r.Identity.Issuer != p.Issuer {
+		return OIDCReturn{}, errStale
+	}
+	var h [32]byte
+	if token != "" {
+		h = sha256.Sum256([]byte(token))
+	}
+	if h != r.SessionHash {
+		return OIDCReturn{}, errStale
+	}
+	if a.Kind != "login" {
+		c, _, err := s.authorize(ctx, token, &csrf)
+		if err != nil {
+			return OIDCReturn{}, staleResult(err)
+		}
+		if c.ID != a.AccountID {
+			return OIDCReturn{}, errStale
+		}
+	}
+	return r, staleResult(o.returns.TakeReturn(ctx, r, s.cfg.Clock.Now()))
 }

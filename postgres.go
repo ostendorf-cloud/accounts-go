@@ -475,6 +475,9 @@ func disableAccount(ctx context.Context, q *db.Queries, id uuid.UUID, now time.T
 		return err
 	}
 	owner := pgtype.UUID{Bytes: id, Valid: true}
+	if err := q.EraseReturns(ctx, owner); err != nil {
+		return err
+	}
 	if err := q.EraseOidcAttempts(ctx, owner); err != nil {
 		return err
 	}
