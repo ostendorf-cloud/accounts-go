@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.3.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.2.0...v0.3.0) (2026-12-28)
+
+### Features
+
+- **oidc:** return browsers to a fixed application page ([#18](https://github.com/ostendorf-cloud/accounts-go/pull/18))
+- let people manage their display name and profile picture ([#16](https://github.com/ostendorf-cloud/accounts-go/pull/16))
+
 ## [v0.2.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.1.1...v0.2.0) (2026-12-28)
 
 ### Features
