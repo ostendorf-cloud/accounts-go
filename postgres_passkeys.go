@@ -233,9 +233,6 @@ func checkLoginBinding(ctx context.Context, q *db.Queries, c Credential, digest 
 		for _, k := range keys {
 			hash := keyDigest(k.CredentialID, k.PublicKey, k.CreatedAt)
 			if bytes.Equal(hash[:], digest) {
-				if policy.DisablePasswordLogin {
-					return ErrForbidden
-				}
 				return nil
 			}
 		}
