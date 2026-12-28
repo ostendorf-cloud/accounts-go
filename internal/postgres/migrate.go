@@ -54,15 +54,18 @@ func (s Schema) Migrate(ctx context.Context, pool *pgxpool.Pool, down bool) erro
 
 // Each released file refers only to its own backup, including catalog probes.
 var (
-	rollbackName = regexp.MustCompile(`\baccounts_go(?:_[a-z_]+)?_rollback\b`)
-	qualifier    = regexp.MustCompile(`\bpublic\.`)
+	rollbackDeclaration = regexp.MustCompile(`CREATE SCHEMA (accounts_go(?:_[a-z_]+)?_rollback);`)
+	qualifier           = regexp.MustCompile(`\bpublic\.`)
 )
 
 func (s Schema) render(version, stmt string) string {
 	if s == Public {
 		return stmt
 	}
-	stmt = rollbackName.ReplaceAllString(stmt, "ag_rb_"+string(s)+"_"+version)
+	if match := rollbackDeclaration.FindStringSubmatch(stmt); match != nil {
+		backup := regexp.MustCompile(`\b` + match[1] + `\b`)
+		stmt = backup.ReplaceAllString(stmt, "ag_rb_"+string(s)+"_"+version)
+	}
 	stmt = qualifier.ReplaceAllString(stmt, string(s)+".")
 	return strings.ReplaceAll(stmt, "SET SCHEMA public;", "SET SCHEMA "+string(s)+";")
 }

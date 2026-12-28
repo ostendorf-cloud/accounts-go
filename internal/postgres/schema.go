@@ -49,7 +49,7 @@ type qualified struct {
 
 // Only sqlc statements enter this adapter. Arguments stay bound.
 func (q qualified) sql(stmt string) string {
-	return strings.ReplaceAll(stmt, "public.", string(q.schema)+".")
+	return qualifier.ReplaceAllString(stmt, string(q.schema)+".")
 }
 
 func (q qualified) Exec(ctx context.Context, stmt string, args ...any) (pgconn.CommandTag, error) {
@@ -65,7 +65,7 @@ func (q qualified) QueryRow(ctx context.Context, stmt string, args ...any) pgx.R
 }
 
 // PostgreSQL 16 pg_get_keywords(), including non-reserved words, for offline validation.
-const keywords = " abort absent absolute access action add admin after aggregate all also alter always analyse analyze" +
+const keywords = " abort absent absolute access action add admin after aggregate all also alter always analyse analyze" + // spelling-ok: PostgreSQL accepts both keywords
 	" and any array as asc asensitive assertion assignment asymmetric at atomic attach attribute" +
 	" authorization backward before begin between bigint binary bit boolean both breadth by cache call" +
 	" called cascade cascaded case cast catalog chain char character characteristics check checkpoint" +

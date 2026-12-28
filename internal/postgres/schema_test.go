@@ -16,12 +16,12 @@ func TestSchema(t *testing.T) {
 			if err != nil || s != want {
 				t.Fatal(s, err)
 			}
-			const sql = "SELECT to_regclass('public.accounts'), public_key, republic.x; ALTER TABLE accounts_go_rollback.accounts SET SCHEMA public; REVOKE ALL ON SCHEMA accounts_go_rollback FROM PUBLIC;"
+			const sql = "SELECT to_regclass('public.accounts'), public_key, republic.x, accounts_go_other_rollback; CREATE SCHEMA accounts_go_rollback; ALTER TABLE accounts_go_rollback.accounts SET SCHEMA public; REVOKE ALL ON SCHEMA accounts_go_rollback FROM PUBLIC;"
 			backup := "ag_rb_" + string(s) + "_20261227083824"
 			if s == Public {
 				backup = "accounts_go_rollback"
 			}
-			expected := "SELECT to_regclass('" + string(s) + ".accounts'), public_key, republic.x; ALTER TABLE " + backup + ".accounts SET SCHEMA " + string(s) + "; REVOKE ALL ON SCHEMA " + backup + " FROM PUBLIC;"
+			expected := "SELECT to_regclass('" + string(s) + ".accounts'), public_key, republic.x, accounts_go_other_rollback; CREATE SCHEMA " + backup + "; ALTER TABLE " + backup + ".accounts SET SCHEMA " + string(s) + "; REVOKE ALL ON SCHEMA " + backup + " FROM PUBLIC;"
 			if got := s.render("20261227083824", sql); got != expected || len(backup) > 63 {
 				t.Fatal(got)
 			}
