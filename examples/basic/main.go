@@ -140,7 +140,7 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 			return err
 		}
 		s, err = s.WithOIDC(ctx, "__Host-oidc", accounts.OIDCProvider{
-			ID: "google", Issuer: "https://accounts.google.com",
+			ID: "google", DisplayName: "Google", Issuer: "https://accounts.google.com",
 			ClientID: os.Getenv("ACCOUNTS_GOOGLE_CLIENT_ID"), ClientSecret: strings.TrimSpace(string(data)),
 			AuthMethod: "client_secret_post", RedirectURI: "https://localhost:8443/v1/oidc/google/callback",
 		})
@@ -152,6 +152,13 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 	s, err = s.WithDeletion(accounts.DeletionConfig{Cleanup: func(ctx context.Context, _ uuid.UUID, _ time.Time) (bool, error) {
 		return true, ctx.Err()
 	}})
+	if err != nil {
+		return err
+	}
+	s, err = s.WithSignInPolicy(accounts.SignInPolicy{
+		DisablePasswordLogin: os.Getenv("ACCOUNTS_DISABLE_PASSWORD_LOGIN") == "true",
+		DisableSignup:        os.Getenv("ACCOUNTS_DISABLE_SIGNUP") == "true",
+	})
 	if err != nil {
 		return err
 	}

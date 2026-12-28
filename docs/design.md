@@ -39,6 +39,56 @@ user. Serve untrusted content on a separate hostname. Cookies span
 ports, so reserve every HTTPS port on the cookie hostname for trusted
 services. Use distinct `__Host-` names for the session and CSRF cookies.
 
+## Sign-in methods
+
+For a closed installation with one provider, configure WithOIDC first.
+Set OIDCProvider.DisplayName to a label such as Work. A blank label uses
+the provider ID. Call WithSignInPolicy with DisablePasswordLogin and
+DisableSignup set to true. Keep the returned service and call Handler on it.
+Configure WithPasskeys before applying the policy if you use passkeys.
+
+Both switches default to false. Disabling password login requires passkeys
+or a usable provider at startup. It also blocks pending password challenges.
+Either switch blocks password signup with 403. Closing signup also gives
+unknown provider identities the usual 401. Existing links still allow login
+and signed-in people can link more identities. Password changes, proof
+and mail recovery keep their own rules.
+
+SignInMethods and GET `/v1/sign-in-methods` ignore credentials. They list
+usable providers by ID and report signup independently of password login.
+Password reset requires mail with PasswordReset enabled. Admission and
+attempt limits still apply when you sign in.
+
+Call AccountSignInMethods or GET `/v1/accounts/current/sign-in-methods`
+with a live session. Each page shows whether a password hash exists and
+counts unused codes for the confirmed authenticator, even during replacement.
+Links follow attachment time, issuer and subject in ascending order.
+Choose a limit from 1 to 64. HTTP defaults to 64. Omit cursor at first,
+then pass next_cursor unchanged until it is empty. Restart if the cursor
+link disappears. Each page reflects one snapshot.
+
+The email records the valid provider claim at attachment. Missing, invalid
+and legacy claims give null. Later logins leave it unchanged. Unlink and
+account cleanup erase it. A removed provider gives null and prevents unlink.
+An expired provider still identifies the link. To unlink, send the configured
+provider ID and exact subject with fresh proof. Keep subjects out of logs
+and URLs. The removable flag considers all pages. The locked write returns
+409 if no enabled, usable password, passkey or other provider link remains.
+
+### Deploy the policy
+
+Stop traffic and reserve public.oidc_identity_emails and
+accounts_go_identity_emails_rollback. Run Migrate after the credential
+authorization migration. Keep traffic stopped through rollback and restore.
+Upgrade every replica before enforcing the same switches on all of them.
+
+For custom stores, implement Store.SignInSnapshot with a live session and
+active account check in one consistent read. Store the optional email in
+LinkIdentity and CreateIdentity. Check SignInPolicy under lock in
+FinishChallenge. Use FirstFactors in UnlinkIdentity and RemovePasskey.
+The latter replaces RemoveWithIdentities. Evaluate issuers after locking
+and check MethodSnapshot.Remains after removal.
+
 ## Authorize a credential change
 
 A full sign-in at 12:00 lets you create an API key through 12:10 by
@@ -148,14 +198,15 @@ Stop traffic before rollback. Each rollback moves one group of tables.
 
 | Step | Tables | Schema |
 | --- | --- | --- |
-| 1 | credential_authorizations | accounts_go_credential_authorizations_rollback |
-| 2 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
-| 3 | api_keys | accounts_go_api_keys_rollback |
-| 4 | account_mail_tokens | accounts_go_mail_rollback |
-| 5 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
-| 6 | Passkey tables | accounts_go_passkey_rollback |
-| 7 | TOTP tables | accounts_go_totp_rollback |
-| 8 | Foundation tables | accounts_go_rollback |
+| 1 | oidc_identity_emails | accounts_go_identity_emails_rollback |
+| 2 | credential_authorizations | accounts_go_credential_authorizations_rollback |
+| 3 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
+| 4 | api_keys | accounts_go_api_keys_rollback |
+| 5 | account_mail_tokens | accounts_go_mail_rollback |
+| 6 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
+| 7 | Passkey tables | accounts_go_passkey_rollback |
+| 8 | TOTP tables | accounts_go_totp_rollback |
+| 9 | Foundation tables | accounts_go_rollback |
 
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
@@ -186,8 +237,8 @@ serve enrolled accounts.
    JSON to FinishPasskeyLogin. Only 200 starts a session. If TOTP is active,
    verification at enrollment and in this assertion satisfies both factors.
    Otherwise an enrolled account receives 202. Use CompleteLogin as above.
-5. Call RemovePasskey with the ID and CSRF proof. A usable password, another passkey or an identity with a configured
-   provider must remain. Authenticator and recovery codes do not count.
+5. Call RemovePasskey with the ID and CSRF proof. Another enabled and usable
+   sign-in method must remain. Authenticator and recovery codes do not count.
    A 409 leaves the credential in place. Removal invalidates pending
    challenges for that key.
 
@@ -383,7 +434,8 @@ writes and coordinate app cleanup with in-flight work.
 6. Treat a successful return or final 202 as durable acceptance. The
    transaction disables the account, invalidates outstanding account
    proofs, revokes sessions and keys and queues cleanup by UUID. The
-   browser clears both cookies. A lost response leaves the request queued.
+   browser clears both cookies. End the browser flow here without polling.
+   A lost response leaves the request queued.
 
 Run RunPendingDeletions from trusted app code at startup and periodically.
 Each pass reads pages of 64 in request time and UUID order. Cleanup receives

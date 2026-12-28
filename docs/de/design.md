@@ -36,6 +36,67 @@ Das Beispiel liest den Base64-Text aus ACCOUNTS_TOTP_KEY oder der Datei
 ACCOUNTS_TOTP_KEY_FILE. Setze nur eine Variable. Ohne beide verwendet es
 New und verweigert die Anmeldung für Konten mit aktivem TOTP.
 
+## Anmeldemethoden
+
+Wenn du nur bestehende Konten über einen Anbieter zulassen willst, richte
+zuerst WithOIDC ein. Als OIDCProvider.DisplayName kannst du etwa Arbeit
+angeben. Ohne Namen erscheint die Anbieter-ID. Richte bei Bedarf auch
+WithPasskeys ein. Setze dann in WithSignInPolicy beide Schalter auf true
+und rufe Handler auf dem zurückgegebenen Dienst auf.
+
+DisablePasswordLogin und DisableSignup stehen anfangs auf false.
+Um die Anmeldung per Passwort abzuschalten, brauchst du beim Start Passkeys
+oder einen nutzbaren Anbieter. Auch offene Anmeldungen per Passwort kannst
+du danach nicht mehr abschließen. Jeder der beiden Schalter sperrt die
+Registrierung per Passwort mit 403. Bei geschlossener Registrierung erhalten
+unbekannte Identitäten beim Anbieter wie üblich 401. Bestehende Verknüpfungen
+funktionieren weiter und angemeldete Personen können weitere hinzufügen.
+Für Passwortänderungen, Nachweise und das Zurücksetzen per E-Mail gelten
+weiterhin die bisherigen Regeln.
+
+SignInMethods und GET `/v1/sign-in-methods` ignorieren Anmeldedaten.
+Sie zeigen nutzbare Anbieter nach ID und melden die Registrierung unabhängig
+von der Passwortanmeldung. Zum Zurücksetzen brauchst du den Mailversand
+mit aktivem PasswordReset. Bei der Anmeldung prüft die App weiterhin den
+Zugang und begrenzt die Versuche.
+
+Rufe AccountSignInMethods oder GET `/v1/accounts/current/sign-in-methods`
+mit einer gültigen Sitzung auf. Jede Seite zeigt, ob ein Passwort-Hash
+vorliegt. Auch beim Wechsel des Authenticators zählen die ungenutzten
+Codes des bestätigten Geräts. Die Liste ist nach Zeitpunkt der Verknüpfung,
+Issuer und Subject aufsteigend sortiert. Wähle für limit einen Wert von
+1 bis 64. Über HTTP gilt ohne Angabe 64. Lass cursor zuerst weg und
+übernimm danach next_cursor unverändert, bis der Wert leer ist. Jede Seite
+zeigt den Stand zum Zeitpunkt der Abfrage. Beginne von vorn, wenn die
+Verknüpfung zum Cursor fehlt.
+
+Die E-Mail-Adresse stammt vom Anbieter zum Zeitpunkt der Verknüpfung.
+Fehlt sie, ist sie ungültig oder stammt die Verknüpfung aus einer früheren
+Version, erhältst du null. Spätere Anmeldungen ändern sie nicht. Beim Lösen
+der Verknüpfung oder beim Aufräumen des Kontos entfällt die Adresse.
+Bei entfernten Anbietern ist provider null und die Verknüpfung bleibt
+gesperrt. Abgelaufene Anbieter bleiben erkennbar. Zum Lösen brauchst du
+die konfigurierte Anbieter-ID, den exakten Wert von subject und einen
+frischen Nachweis. Halte subject aus URLs und Protokollen heraus.
+Für removable zählen alle Seiten. Der Dienst prüft unter Sperre erneut,
+ob ein nutzbares und zugelassenes Passwort, ein Passkey oder eine weitere
+Anbieterverknüpfung bleibt. Sonst erhältst du 409.
+
+### Richtlinie einführen
+
+Stoppe den Datenverkehr und reserviere public.oidc_identity_emails und
+accounts_go_identity_emails_rollback. Führe Migrate nach der Migration für
+credential_authorizations aus. Lass auch während der Rücknahme und
+Wiederherstellung keine Anfragen zu. Aktualisiere alle Server, bevor du
+überall dieselben Schalter setzt.
+
+Prüfe in eigenen Speichern mit Store.SignInSnapshot die Sitzung und das
+aktive Konto im selben Datenstand. Sichere in LinkIdentity und CreateIdentity
+die optionale Adresse. Prüfe in FinishChallenge unter Sperre SignInPolicy.
+Verwende FirstFactors in UnlinkIdentity und RemovePasskey. Letzteres ersetzt
+RemoveWithIdentities. Ermittle nutzbare Anbieter erst nach dem Sperren und
+prüfe nach dem Entfernen MethodSnapshot.Remains.
+
 ## Änderungen an Anmeldedaten bestätigen
 
 Wenn du dich um 12:00 Uhr vollständig anmeldest, kannst du bis einschließlich
@@ -134,14 +195,15 @@ Tabellen einer Migration in das zugehörige Schema.
 
 | Schritt | Tabellen | Schema |
 | --- | --- | --- |
-| 1 | credential_authorizations | accounts_go_credential_authorizations_rollback |
-| 2 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
-| 3 | api_keys | accounts_go_api_keys_rollback |
-| 4 | account_mail_tokens | accounts_go_mail_rollback |
-| 5 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
-| 6 | Passkey-Tabellen | accounts_go_passkey_rollback |
-| 7 | TOTP-Tabellen | accounts_go_totp_rollback |
-| 8 | Basistabellen | accounts_go_rollback |
+| 1 | oidc_identity_emails | accounts_go_identity_emails_rollback |
+| 2 | credential_authorizations | accounts_go_credential_authorizations_rollback |
+| 3 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
+| 4 | api_keys | accounts_go_api_keys_rollback |
+| 5 | account_mail_tokens | accounts_go_mail_rollback |
+| 6 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
+| 7 | Passkey-Tabellen | accounts_go_passkey_rollback |
+| 8 | TOTP-Tabellen | accounts_go_totp_rollback |
+| 9 | Basistabellen | accounts_go_rollback |
 
 Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
@@ -179,7 +241,7 @@ mit aktivem TOTP bedienen.
    und jetzt verifiziert hat. Bei 202 schließt du die Anmeldung wie oben mit
    CompleteLogin ab.
 6. Entferne einen Passkey mit RemovePasskey, ID und CSRF-Nachweis. Ohne
-   Passwort oder weiteren Passkey bleibt er erhalten und du erhältst 409.
+   nutzbare Alternative bleibt er erhalten und du erhältst 409.
    TOTP und Wiederherstellungscodes zählen nicht. Nach dem Entfernen kannst
    du offene Anmeldungen mit diesem Passkey nicht mehr abschließen.
 
@@ -368,6 +430,7 @@ laufende Schreibzugriffe.
 6. Bei Erfolg meldet der letzte POST 202 und löscht beide Cookies. In einer
    Transaktion sperrt der Dienst das Konto, entwertet offene Nachweise,
    widerruft Sitzungen und Schlüssel und speichert den Auftrag mit der UUID.
+   Beende hier den Ablauf im Browser ohne weitere Abfrage.
    Der Auftrag bleibt erhalten, auch wenn die Antwort verloren geht.
 
 Rufe RunPendingDeletions beim Start und danach regelmäßig aus der App auf.
