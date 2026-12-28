@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.1.1](https://github.com/ostendorf-cloud/accounts-go/compare/v0.1.0...v0.1.1) (2026-12-28)
+
+### Bug Fixes
+
+- use SameSite=Lax and Max-Age for session and CSRF cookies ([#11](https://github.com/ostendorf-cloud/accounts-go/pull/11))
+
 ## v0.1.0 (2026-12-28)
 
 ### Breaking Changes
