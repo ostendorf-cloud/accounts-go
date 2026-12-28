@@ -195,10 +195,13 @@ func TestStorage(t *testing.T) {
 	if !indexed {
 		t.Fatal("missing pending deletion index")
 	}
+	_, err = pool.Exec(ctx, "INSERT INTO account_profiles VALUES ($1,$2,'Ada','jpeg',$3,$4,$4)", uuid.New(), c.ID, uuid.New(), now)
+	must(t, err)
 	snapshot := func() string {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM account_profiles p),
  (SELECT jsonb_agg(to_jsonb(l) ORDER BY id) FROM oidc_identity_emails l),
  (SELECT jsonb_agg(to_jsonb(z) ORDER BY id) FROM credential_authorizations z),
  (SELECT jsonb_agg(to_jsonb(d) ORDER BY account_id) FROM account_deletions d),
@@ -214,9 +217,9 @@ func TestStorage(t *testing.T) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	var indices int
@@ -226,33 +229,42 @@ func TestStorage(t *testing.T) {
 	}
 	before := snapshot()
 	must(t, Rollback(ctx, pool))
+	var hiddenProfile bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_profiles') IS NULL AND EXISTS(TABLE accounts_go_account_profiles_rollback.account_profiles)").Scan(&hiddenProfile))
+	must(t, Migrate(ctx, pool))
+	if !hiddenProfile || snapshot() != before {
+		t.Fatal("profile rollback changed storage")
+	}
+	for range 2 {
+		must(t, Rollback(ctx, pool))
+	}
 	var hiddenEmail bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.oidc_identity_emails') IS NULL AND EXISTS(TABLE accounts_go_identity_emails_rollback.oidc_identity_emails)").Scan(&hiddenEmail))
 	must(t, Migrate(ctx, pool))
 	if !hiddenEmail || before != snapshot() {
 		t.Fatal("identity email rollback changed storage")
 	}
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 3 {
+		must(t, Rollback(ctx, pool))
+	}
 	var hiddenAuth bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.credential_authorizations') IS NULL AND EXISTS(TABLE accounts_go_credential_authorizations_rollback.credential_authorizations) AND NOT EXISTS(TABLE passkey_ceremonies) AND NOT EXISTS(TABLE oidc_attempts)").Scan(&hiddenAuth))
 	must(t, Migrate(ctx, pool))
 	if !hiddenAuth || snapshot() != before {
 		t.Fatal("authorization rollback changed storage")
 	}
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 4 {
+		must(t, Rollback(ctx, pool))
+	}
 	var deletionHidden bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_deletions') IS NULL AND to_regclass('accounts_go_account_deletions_rollback.account_deletions') IS NOT NULL AND to_regclass('public.api_keys') IS NOT NULL").Scan(&deletionHidden))
 	must(t, Migrate(ctx, pool))
 	if !deletionHidden || before != snapshot() {
 		t.Fatal("deletion rollback changed storage")
 	}
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 5 {
+		must(t, Rollback(ctx, pool))
+	}
 	var keysHidden bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.account_mail_tokens') IS NOT NULL AND to_regclass('accounts_go_api_keys_rollback.api_keys') IS NOT NULL").Scan(&keysHidden))
 	must(t, Migrate(ctx, pool))
@@ -260,11 +272,9 @@ func TestStorage(t *testing.T) {
 	if !keysHidden || before != snapshot() {
 		t.Fatal("key rollback")
 	}
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 6 {
+		must(t, Rollback(ctx, pool))
+	}
 	var moved bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.account_mail_tokens') IS NULL AND to_regclass('public.oidc_identities') IS NOT NULL").Scan(&moved))
 	must(t, Migrate(ctx, pool))
@@ -273,12 +283,9 @@ func TestStorage(t *testing.T) {
 		t.Fatal("mail rollback")
 	}
 
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 7 {
+		must(t, Rollback(ctx, pool))
+	}
 	var hidden bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.oidc_identities') IS NULL AND to_regclass('public.oidc_attempts') IS NULL AND to_regclass('public.passkey_credentials') IS NOT NULL").Scan(&hidden))
 	if !hidden {
@@ -289,13 +296,9 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("OIDC restore")
 	}
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 8 {
+		must(t, Rollback(ctx, pool))
+	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("passkey rollback")
@@ -304,14 +307,9 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 9 {
+		must(t, Rollback(ctx, pool))
+	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("partial rollback")
@@ -320,15 +318,9 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 10 {
+		must(t, Rollback(ctx, pool))
+	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("tables still visible")
@@ -339,6 +331,16 @@ func TestStorage(t *testing.T) {
 		t.Fatal("round trip changed schema or data")
 	}
 	for _, stmt := range []string{
+		"UPDATE account_profiles SET display_name=''",
+		"UPDATE account_profiles SET display_name='　'",
+		"UPDATE account_profiles SET display_name=repeat('a',101)",
+		"UPDATE account_profiles SET display_name='a'||chr(133)",
+		"UPDATE account_profiles SET picture=NULL",
+		"UPDATE account_profiles SET picture_version=NULL",
+		"UPDATE account_profiles SET picture=''",
+		"UPDATE account_profiles SET picture=repeat('a',262145)::bytea",
+		"UPDATE account_profiles SET account_id=gen_random_uuid()",
+		"INSERT INTO account_profiles SELECT gen_random_uuid(),account_id,NULL,NULL,NULL,now(),now() FROM account_profiles",
 		"UPDATE credential_authorizations SET operation='other'",
 		"UPDATE credential_authorizations SET stage='challenge'",
 		"UPDATE credential_authorizations SET expires_at=created_at",
@@ -869,8 +871,9 @@ func TestAuthorizationUpgrade(t *testing.T) {
 	expectError(t, err, ErrFreshAuthenticationRequired)
 	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 3 {
+		must(t, Rollback(ctx, pool))
+	}
 	must(t, Migrate(ctx, pool))
 	_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
 	must(t, err)
@@ -916,4 +919,75 @@ func TestIdentityEmailUpgrade(t *testing.T) {
 	s.cfg.Clock.(*clock).now = g.ExpiresAt
 	_, err = s.AccountSignInMethods(ctx, g.Token, 64, "")
 	expectError(t, err, ErrUnauthorized)
+}
+
+func TestProfileUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261228002200)
+	base, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := base.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	for _, kind := range []string{"TABLE account_profiles", "SCHEMA accounts_go_account_profiles_rollback"} {
+		create := "CREATE " + kind
+		if kind[0] == 'T' {
+			create += "(id int)"
+		}
+		_, err = pool.Exec(ctx, create)
+		must(t, err)
+		if Migrate(ctx, pool) == nil {
+			t.Fatal("adopted existing object", kind)
+		}
+		_, err = pool.Exec(ctx, "DROP "+kind)
+		must(t, err)
+	}
+	must(t, Migrate(ctx, pool))
+	s, err := base.WithProfiles(selfOnly)
+	must(t, err)
+	p, err := s.Profile(ctx, g.Token)
+	must(t, err)
+	if p.DisplayName != nil || p.PictureVersion != nil || p.Label() != factorEmail {
+		t.Fatal("backfill")
+	}
+	name := "  Ada "
+	photo := testPNG(t)
+	results := make(chan error, 2)
+	go func() { _, err := s.SetDisplayName(ctx, g.Token, g.CSRF, &name); results <- err }()
+	go func() {
+		_, err := s.PutPicture(ctx, g.Token, g.CSRF, "image/png", bytes.NewReader(photo))
+		results <- err
+	}()
+	must(t, <-results)
+	must(t, <-results)
+	p, err = s.Profile(ctx, g.Token)
+	must(t, err)
+	if p.Label() != "Ada" || p.PictureVersion == nil || p.PictureVersion.Version() != 7 {
+		t.Fatal("lost edit")
+	}
+	data, err := s.Picture(ctx, g.Token, p.ID, *p.PictureVersion)
+	must(t, err)
+	upload := &logoutReader{Reader: bytes.NewReader(photo), logout: func() { must(t, s.Logout(ctx, g.Token, g.CSRF)) }}
+	_, err = s.PutPicture(ctx, g.Token, g.CSRF, "image/png", upload)
+	expectError(t, err, ErrUnauthorized)
+	export, err := s.ExportProfile(ctx, p.ID)
+	must(t, err)
+	if *export.DisplayName != "Ada" || !bytes.Equal(export.JPEG, data) {
+		t.Fatal("inconsistent export")
+	}
+	_, err = s.profiles.ReadPicture(ctx, p.ID, *p.PictureVersion)
+	must(t, err)
+}
+
+type logoutReader struct {
+	*bytes.Reader
+	logout func()
+}
+
+func (r *logoutReader) Read(b []byte) (int, error) {
+	if r.logout != nil {
+		r.logout()
+		r.logout = nil
+	}
+	return r.Reader.Read(b)
 }

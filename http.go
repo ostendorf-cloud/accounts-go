@@ -112,6 +112,9 @@ func localCookie(name string) bool {
 // Keep generated registrations so route errors have the same JSON shape.
 func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
 	method, path, _ := strings.Cut(pattern, " ")
+	if a.service.profiles == nil && (strings.Contains(path, "/profile") || strings.Contains(path, "/pictures/")) {
+		return
+	}
 	if a.service.deletion == nil && strings.Contains(path, "/deletion") {
 		return
 	}
@@ -133,6 +136,16 @@ func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.R
 func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	routes := a.routes[r.URL.Path]
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/accounts/"); ok {
+		if id, v, ok := strings.Cut(rest, "/pictures/"); ok && id != "" && v != "" && !strings.ContainsAny(id+v, "/") {
+			routes = a.routes["/v1/accounts/{account_id}/pictures/{picture_version}"]
+			r.SetPathValue("account_id", id)
+			r.SetPathValue("picture_version", v)
+			if len(r.Header.Values("If-None-Match")) > 1 {
+				r.Header.Set("If-None-Match", strings.Join(r.Header.Values("If-None-Match"), ","))
+			}
+		}
+	}
 	expectedOrigin := a.origin
 	if id, ok := strings.CutPrefix(r.URL.Path, "/v1/oidc/"); ok {
 		routes = nil
@@ -194,6 +207,12 @@ func problem(w http.ResponseWriter, status int, code api.ProblemCode) {
 
 func failure(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrPictureLarge):
+		problem(w, 413, "large")
+	case errors.Is(err, ErrPictureMedia):
+		problem(w, 415, "media")
+	case errors.Is(err, ErrPictureMissing):
+		problem(w, 404, "missing")
 	case errors.Is(err, ErrInvalid):
 		problem(w, 400, "invalid")
 	case errors.Is(err, ErrUnauthorized):

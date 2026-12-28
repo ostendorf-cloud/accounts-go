@@ -535,6 +535,14 @@ type Problem struct {
 // ProblemCode Example: unauthorized
 type ProblemCode string
 
+// Profile defines model for Profile.
+type Profile struct {
+	AccountId      openapi_types.UUID  `json:"account_id"`
+	DisplayName    *string             `json:"display_name"`
+	Email          string              `json:"email"`
+	PictureVersion *openapi_types.UUID `json:"picture_version"`
+}
+
 // ProviderChoice defines model for ProviderChoice.
 type ProviderChoice struct {
 	// Provider Example: google
@@ -782,6 +790,29 @@ type ChangePasswordParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// SetDisplayNameJSONBody defines body for SetDisplayName for application/json ContentType.
+type SetDisplayNameJSONBody struct {
+	DisplayName *string `json:"display_name"`
+}
+
+// SetDisplayNameParams defines parameters for SetDisplayName.
+type SetDisplayNameParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// DeletePictureParams defines parameters for DeletePicture.
+type DeletePictureParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// PutPictureParams defines parameters for PutPicture.
+type PutPictureParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // AccountSignInMethodsParams defines parameters for AccountSignInMethods.
 type AccountSignInMethodsParams struct {
 	// Limit Maximum number of identities to return.
@@ -813,6 +844,12 @@ type DisableTOTPParams struct {
 type RegenerateRecoveryCodesParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
+}
+
+// GetPictureParams defines parameters for GetPicture.
+type GetPictureParams struct {
+	// IfNoneMatch Revalidate a cached version.
+	IfNoneMatch *string `json:"If-None-Match,omitempty"`
 }
 
 // ConfirmEmailParams defines parameters for ConfirmEmail.
@@ -936,6 +973,9 @@ type RemovePasskeyJSONRequestBody = CredentialProof
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = Replacement
 
+// SetDisplayNameJSONRequestBody defines body for SetDisplayName for application/json ContentType.
+type SetDisplayNameJSONRequestBody SetDisplayNameJSONBody
+
 // BeginTOTPJSONRequestBody defines body for BeginTOTP for application/json ContentType.
 type BeginTOTPJSONRequestBody = CredentialProof
 
@@ -1031,6 +1071,18 @@ type ServerInterface interface {
 	// ChangePassword Replace the password
 	// (POST /v1/accounts/current/password)
 	ChangePassword(w http.ResponseWriter, r *http.Request, params ChangePasswordParams)
+	// GetProfile Read your profile
+	// (GET /v1/accounts/current/profile)
+	GetProfile(w http.ResponseWriter, r *http.Request)
+	// SetDisplayName Set or clear your name
+	// (PUT /v1/accounts/current/profile)
+	SetDisplayName(w http.ResponseWriter, r *http.Request, params SetDisplayNameParams)
+	// DeletePicture Remove your picture
+	// (DELETE /v1/accounts/current/profile/picture)
+	DeletePicture(w http.ResponseWriter, r *http.Request, params DeletePictureParams)
+	// PutPicture Replace your picture
+	// (PUT /v1/accounts/current/profile/picture)
+	PutPicture(w http.ResponseWriter, r *http.Request, params PutPictureParams)
 	// AccountSignInMethods Inspect your sign-in methods
 	// (GET /v1/accounts/current/sign-in-methods)
 	AccountSignInMethods(w http.ResponseWriter, r *http.Request, params AccountSignInMethodsParams)
@@ -1046,6 +1098,9 @@ type ServerInterface interface {
 	// RegenerateRecoveryCodes Replace recovery codes
 	// (POST /v1/accounts/current/totp/recovery-codes)
 	RegenerateRecoveryCodes(w http.ResponseWriter, r *http.Request, params RegenerateRecoveryCodesParams)
+	// GetPicture Read a profile picture
+	// (GET /v1/accounts/{account_id}/pictures/{picture_version})
+	GetPicture(w http.ResponseWriter, r *http.Request, accountId openapi_types.UUID, pictureVersion openapi_types.UUID, params GetPictureParams)
 	// ConfirmEmail Confirm a mailbox
 	// (POST /v1/email-confirmations/confirm)
 	ConfirmEmail(w http.ResponseWriter, r *http.Request, params ConfirmEmailParams)
@@ -1971,6 +2026,155 @@ func (siw *ServerInterfaceWrapper) ChangePassword(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// GetProfile operation middleware
+func (siw *ServerInterfaceWrapper) GetProfile(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetProfile(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetDisplayName operation middleware
+func (siw *ServerInterfaceWrapper) SetDisplayName(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SetDisplayNameParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetDisplayName(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeletePicture operation middleware
+func (siw *ServerInterfaceWrapper) DeletePicture(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeletePictureParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeletePicture(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutPicture operation middleware
+func (siw *ServerInterfaceWrapper) PutPicture(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutPictureParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutPicture(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // AccountSignInMethods operation middleware
 func (siw *ServerInterfaceWrapper) AccountSignInMethods(w http.ResponseWriter, r *http.Request) {
 
@@ -2188,6 +2392,65 @@ func (siw *ServerInterfaceWrapper) RegenerateRecoveryCodes(w http.ResponseWriter
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RegenerateRecoveryCodes(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetPicture operation middleware
+func (siw *ServerInterfaceWrapper) GetPicture(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "account_id" -------------
+	var accountId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "account_id", r.PathValue("account_id"), &accountId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "account_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "picture_version" -------------
+	var pictureVersion openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "picture_version", r.PathValue("picture_version"), &pictureVersion, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "picture_version", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetPictureParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-None-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-None-Match")]; found {
+		var IfNoneMatch string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-None-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-None-Match", valueList[0], &IfNoneMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-None-Match", Err: err})
+			return
+		}
+
+		params.IfNoneMatch = &IfNoneMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPicture(w, r, accountId, pictureVersion, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2872,6 +3135,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 		ErrorHandlerFunc:   options.ErrorHandlerFunc,
 	}
 
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/profile", wrapper.GetProfile)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/v1/accounts/current/profile", wrapper.SetDisplayName)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/profile/picture", wrapper.DeletePicture)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/v1/accounts/current/profile/picture", wrapper.PutPicture)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/{account_id}/pictures/{picture_version}", wrapper.GetPicture)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/sign-in-methods", wrapper.SignInMethods)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/sign-in-methods", wrapper.AccountSignInMethods)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion", wrapper.DeleteAccount)

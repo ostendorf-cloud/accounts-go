@@ -249,15 +249,16 @@ Tabellen einer Migration in das zugehörige Schema.
 
 | Schritt | Tabellen | Schema |
 | --- | --- | --- |
-| 1 | oidc_identity_emails | accounts_go_identity_emails_rollback |
-| 2 | credential_authorizations | accounts_go_credential_authorizations_rollback |
-| 3 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
-| 4 | api_keys | accounts_go_api_keys_rollback |
-| 5 | account_mail_tokens | accounts_go_mail_rollback |
-| 6 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
-| 7 | Passkey-Tabellen | accounts_go_passkey_rollback |
-| 8 | TOTP-Tabellen | accounts_go_totp_rollback |
-| 9 | Basistabellen | accounts_go_rollback |
+| 1 | account_profiles | accounts_go_account_profiles_rollback |
+| 2 | oidc_identity_emails | accounts_go_identity_emails_rollback |
+| 3 | credential_authorizations | accounts_go_credential_authorizations_rollback |
+| 4 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
+| 5 | api_keys | accounts_go_api_keys_rollback |
+| 6 | account_mail_tokens | accounts_go_mail_rollback |
+| 7 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
+| 8 | Passkey-Tabellen | accounts_go_passkey_rollback |
+| 9 | TOTP-Tabellen | accounts_go_totp_rollback |
+| 10 | Basistabellen | accounts_go_rollback |
 
 Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
@@ -510,3 +511,59 @@ deleted_at allein löst keinen Auftrag aus. Stoppe vor Rollback den Zugriff
 und die Verarbeitung. Rollback verschiebt Aufträge und laufende Nachweise
 in das geschützte Schema. Stelle sie mit Migrate wieder her, bevor du den
 Betrieb fortsetzt.
+
+## Profile aktivieren
+
+1. Reserviere public.account_profiles und accounts_go_account_profiles_rollback.
+   Rufe Migrate auf, bevor du Profile aktivierst. Bestehende Konten bleiben
+   unverändert. Stoppe vor der Rücknahme den Datenverkehr und die
+   Löschaufträge, bis die Tabellen wiederhergestellt sind.
+2. Verwende den Dienst, den WithProfiles zurückgibt. Prüfe für jeden
+   Bildabruf, ob der angemeldete Nutzer das Bild der Ziel-UUID sehen darf.
+   Im [Beispiel](../../examples/basic/main.go) sieht jeder nur sein eigenes
+   Bild. Bei der OIDC-Anmeldung fragt die Bibliothek zusätzlich den Scope
+   profile an, wenn der Anbieter ihn in der Discovery aufführt. Apple bleibt
+   ausgenommen. Der Anbieter kann dafür eine Zustimmung verlangen. Nur neue
+   Konten übernehmen einen gültigen Namen aus dem geprüften ID-Token.
+   Spätere Anmeldungen und Verknüpfungen ändern den Namen nicht.
+   Bilder des Anbieters ignoriert die Bibliothek.
+3. Rufe unter deinem Einhängepunkt `/v1/accounts/current/profile` mit dem
+   Sitzungscookie ab. Zeige den Namen als Text an. Fehlt er, zeigt
+   Profile.Label die vollständige E-Mail-Adresse samt Domain an.
+4. Sende `{"display_name":"Ada"}` als JSON per PUT an dieselbe Adresse.
+   Mit `{"display_name":null}` entfernst du den Namen. Sende bei jeder
+   Änderung den zugelassenen Origin, beide Cookies und den Wert des
+   CSRF-Cookies in `X-CSRF-Token`.
+5. Hänge `/picture` an die Profiladresse an. Sende die Bilddaten direkt
+   per PUT mit dem passenden Medientyp aus dem
+   [Vertrag](../../api/openapi.yaml). Mit DELETE entfernst du das Bild.
+   Jede Änderung liefert das Profil zurück. Fehlt picture_version, zeige
+   lokal die Initialen an. Sonst lade unter demselben Einhängepunkt
+   `/v1/accounts/{account_id}/pictures/{picture_version}`. Das JPEG enthält
+   nur den mittigen Ausschnitt auf Weiß. Prüfe mit If-None-Match, ob die
+   Version noch gilt. Nach dem Ersetzen oder Entfernen verfällt die alte URL.
+6. Prüfe die Berechtigung für den Export in der App. Rufe danach ExportProfile
+   mit der UUID auf und übernimm DisplayName und JPEG aus demselben Lesevorgang.
+   Gesperrte Konten sind sofort unsichtbar. Die abschließende Löschung
+   entfernt das Profil.
+
+Implementiere für eigene Speicher ProfileStore. Sperre zuerst das aktive
+Konto und dann die Sitzung. Prüfe unter der Sperre die Zuordnung, den
+Ablauf und den Widerruf. Ändere nur die angeforderten Felder und lies
+das Ergebnis in derselben Transaktion. Liefere Bilddaten nur für ein aktives
+Zielkonto und die aktuelle Version. Mit OIDC muss ProfileIdentityStore
+das neue Konto zusammen mit dem optionalen Namen, der Identität und der
+Sitzung in einer Transaktion speichern.
+
+Lass fehlende Namen beim Import leer. Prüfe vorhandene Namen mit
+ValidateDisplayName. Die Funktion weist Steuerzeichen zurück, entfernt
+äußere Leerzeichen und akzeptiert danach 1 bis 100 Unicode-Codepunkte.
+Binde in der Kontotransaktion eine neue UUIDv7, die Konto-UUID, den
+geprüften Namen und den Importzeitpunkt an diese Anweisung. Brich die
+Transaktion bei Fehlern ab.
+
+```sql
+INSERT INTO public.account_profiles
+    (id, account_id, display_name, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $4);
+```

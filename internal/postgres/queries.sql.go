@@ -528,6 +528,24 @@ func (q *Queries) EraseTotpRecoveryCodes(ctx context.Context, accountID uuid.UUI
 	return err
 }
 
+const exportProfile = `-- name: ExportProfile :one
+SELECT p.display_name,p.picture
+FROM public.accounts a LEFT JOIN public.account_profiles p ON a.id=p.account_id
+WHERE a.id=$1 AND a.deleted_at IS NULL
+`
+
+type ExportProfileRow struct {
+	DisplayName *string
+	Picture     []byte
+}
+
+func (q *Queries) ExportProfile(ctx context.Context, id uuid.UUID) (ExportProfileRow, error) {
+	row := q.db.QueryRow(ctx, exportProfile, id)
+	var i ExportProfileRow
+	err := row.Scan(&i.DisplayName, &i.Picture)
+	return i, err
+}
+
 const failFactor = `-- name: FailFactor :exec
 UPDATE public.totp_enrollments SET failed_attempts=$2,locked_until=$3,updated_at=$4 WHERE id=$1
 `
@@ -1461,6 +1479,48 @@ func (q *Queries) PruneOIDC(ctx context.Context, expiresAt time.Time) error {
 	return err
 }
 
+const readPicture = `-- name: ReadPicture :one
+SELECT p.picture FROM public.account_profiles p JOIN public.accounts a ON a.id=p.account_id
+WHERE a.id=$1 AND p.picture_version=$2 AND a.deleted_at IS NULL
+`
+
+type ReadPictureParams struct {
+	ID             uuid.UUID
+	PictureVersion pgtype.UUID
+}
+
+func (q *Queries) ReadPicture(ctx context.Context, arg ReadPictureParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, readPicture, arg.ID, arg.PictureVersion)
+	var picture []byte
+	err := row.Scan(&picture)
+	return picture, err
+}
+
+const readProfile = `-- name: ReadProfile :one
+SELECT a.id,a.email,p.display_name,p.picture_version
+FROM public.accounts a LEFT JOIN public.account_profiles p ON a.id=p.account_id
+WHERE a.id=$1 AND a.deleted_at IS NULL
+`
+
+type ReadProfileRow struct {
+	ID             uuid.UUID
+	Email          string
+	DisplayName    *string
+	PictureVersion pgtype.UUID
+}
+
+func (q *Queries) ReadProfile(ctx context.Context, id uuid.UUID) (ReadProfileRow, error) {
+	row := q.db.QueryRow(ctx, readProfile, id)
+	var i ReadProfileRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.DisplayName,
+		&i.PictureVersion,
+	)
+	return i, err
+}
+
 const recentSignIn = `-- name: RecentSignIn :one
 SELECT created_at,expires_at FROM public.credential_authorizations
 WHERE session_id=$1 AND account_id=$2 AND stage='session'
@@ -1739,6 +1799,29 @@ func (q *Queries) SaveDeletionChallenge(ctx context.Context, arg SaveDeletionCha
 	return err
 }
 
+const saveDisplayName = `-- name: SaveDisplayName :exec
+INSERT INTO public.account_profiles (id,account_id,display_name,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$4)
+ON CONFLICT (account_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=EXCLUDED.updated_at
+`
+
+type SaveDisplayNameParams struct {
+	ID          uuid.UUID
+	AccountID   uuid.UUID
+	DisplayName *string
+	CreatedAt   time.Time
+}
+
+func (q *Queries) SaveDisplayName(ctx context.Context, arg SaveDisplayNameParams) error {
+	_, err := q.db.Exec(ctx, saveDisplayName,
+		arg.ID,
+		arg.AccountID,
+		arg.DisplayName,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const saveIdentityEmail = `-- name: SaveIdentityEmail :exec
 INSERT INTO public.oidc_identity_emails (id,issuer,subject,email,created_at,updated_at)
 VALUES ($1,$2,$3,$4,$5,$5)
@@ -1871,6 +1954,31 @@ func (q *Queries) SaveOIDC(ctx context.Context, arg SaveOIDCParams) error {
 		arg.SessionID,
 		arg.CreatedAt,
 		arg.ExpiresAt,
+	)
+	return err
+}
+
+const savePicture = `-- name: SavePicture :exec
+INSERT INTO public.account_profiles (id,account_id,picture,picture_version,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$5)
+ON CONFLICT (account_id) DO UPDATE SET picture=EXCLUDED.picture,picture_version=EXCLUDED.picture_version,updated_at=EXCLUDED.updated_at
+`
+
+type SavePictureParams struct {
+	ID             uuid.UUID
+	AccountID      uuid.UUID
+	Picture        []byte
+	PictureVersion pgtype.UUID
+	CreatedAt      time.Time
+}
+
+func (q *Queries) SavePicture(ctx context.Context, arg SavePictureParams) error {
+	_, err := q.db.Exec(ctx, savePicture,
+		arg.ID,
+		arg.AccountID,
+		arg.Picture,
+		arg.PictureVersion,
+		arg.CreatedAt,
 	)
 	return err
 }

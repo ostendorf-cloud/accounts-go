@@ -373,3 +373,27 @@ FROM public.oidc_identities i LEFT JOIN public.oidc_identity_emails e
 ON e.issuer=i.issuer AND e.subject=i.subject
 WHERE i.account_id=sqlc.arg(account_id) AND (sqlc.arg(first_page)::boolean OR (i.created_at,i.issuer,i.subject)>(sqlc.arg(after_time)::timestamptz,sqlc.arg(after_issuer)::text,sqlc.arg(after_subject)::text))
 ORDER BY i.created_at,i.issuer,i.subject LIMIT sqlc.arg(page_size);
+
+-- name: ReadProfile :one
+SELECT a.id,a.email,p.display_name,p.picture_version
+FROM public.accounts a LEFT JOIN public.account_profiles p ON a.id=p.account_id
+WHERE a.id=$1 AND a.deleted_at IS NULL;
+
+-- name: ExportProfile :one
+SELECT p.display_name,p.picture
+FROM public.accounts a LEFT JOIN public.account_profiles p ON a.id=p.account_id
+WHERE a.id=$1 AND a.deleted_at IS NULL;
+
+-- name: ReadPicture :one
+SELECT p.picture FROM public.account_profiles p JOIN public.accounts a ON a.id=p.account_id
+WHERE a.id=$1 AND p.picture_version=$2 AND a.deleted_at IS NULL;
+
+-- name: SaveDisplayName :exec
+INSERT INTO public.account_profiles (id,account_id,display_name,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$4)
+ON CONFLICT (account_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=EXCLUDED.updated_at;
+
+-- name: SavePicture :exec
+INSERT INTO public.account_profiles (id,account_id,picture,picture_version,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$5)
+ON CONFLICT (account_id) DO UPDATE SET picture=EXCLUDED.picture,picture_version=EXCLUDED.picture_version,updated_at=EXCLUDED.updated_at;
