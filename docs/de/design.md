@@ -40,7 +40,7 @@ New und verweigert die Anmeldung für Konten mit aktivem TOTP.
 
 Dank SameSite=Lax sendet der Browser das Sitzungs- und das CSRF-Cookie
 schon beim ersten GET, wenn du einem externen Link im Hauptfenster folgst.
-Beide verwenden Secure und Path=/ ohne Domain. Nur das Sitzungscookie hat
+Beide verwenden Path=/ ohne Domain und bei HTTPS auch Secure. Nur das Sitzungscookie hat
 das Attribut HttpOnly. Expires nennt den festen Ablaufzeitpunkt in UTC,
 Max-Age die verbleibenden ganzen Sekunden. Eine erneute Anmeldung setzt
 neue Cookies. Lesen verlängert die Sitzung nicht. Der Server prüft Ablauf
@@ -59,6 +59,36 @@ mit denselben Ablaufregeln. Erst wenn Anbieter, state und Nachweis
 auch bei Ablehnung oder fehlgeschlagenem Codeaustausch. Für GET gelten
 SameSite=Lax und PKCE mit S256. Apple sendet ein Formular per POST mit
 der Origin `https://appleid.apple.com`. Nur dafür gilt SameSite=None.
+
+## Anmeldung mit Passwort auf localhost
+
+Wenn deine App unter `http://localhost:3000` läuft, rufst du
+`Handler("http://localhost:3000", "wishlist_session", "wishlist_csrf")`
+auf und bindest den Handler unter `http://localhost:8080` in die API ein.
+Bei kompatiblen Sitzungen kannst du die bisherigen Cookie-Namen behalten.
+Verwende HTTP ohne TLS nur auf der Loopback-Schnittstelle. Dort entfällt
+bei HTTP das Attribut Secure für das Sitzungscookie und das CSRF-Cookie.
+Wähle zwei verschiedene Namen, die in keiner Schreibweise mit `__Host-`,
+`__Secure-` oder `__Http-` beginnen. Verwende für beide Ports denselben
+Hostnamen. Da Cookies für alle Ports gelten, musst du jedem Dienst auf
+diesem Host vertrauen.
+
+Setze bei `fetch` die Option `credentials: "include"`. Kopiere bei
+Schreibzugriffen mit Sitzung den Wert des lesbaren CSRF-Cookies in
+`X-CSRF-Token`. Jeder Schreibzugriff braucht genau einen `Origin`-Header.
+Sein Wert muss der Origin der App entsprechen, wie der Browser sie sendet,
+mit kleingeschriebenem Hostnamen und dem Port der App. Mit dem Port der
+API schlägt die Prüfung fehl. Beantworte CORS-Preflights in der App,
+erlaube Anfragen mit Cookies nur für diese Origin und sende `Vary: Origin`.
+
+Für die integrierte OIDC-Anmeldung muss die HTTPS-Rückrufadresse unter
+der konfigurierten Browser-Origin liegen und das Pfadpräfix des Handlers
+enthalten. Leite den Rückruf bei Bedarf über einen Proxy auf der Origin
+der App an den Handler weiter. Apple verlangt eine registrierte Domain
+und ein Cookie mit Secure und SameSite=None für den Browsernachweis.
+`WithPasskeys` verlangt auch auf localhost HTTPS. Trage in `Origins` die
+genaue Origin der Seite mit Port ein, etwa `https://localhost:3000`.
+Als RP-ID gibst du `localhost` ohne Port an.
 
 ## Anmeldemethoden
 
