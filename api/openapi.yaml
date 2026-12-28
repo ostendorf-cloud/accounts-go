@@ -1453,7 +1453,7 @@ paths:
             type: string
         - name: code
           in: query
-          description: Authorization response code.
+          description: Authorization response code of at most 4096 bytes.
           required: false
           schema:
             type: string
@@ -1469,6 +1469,8 @@ paths:
           headers:
             Set-Cookie:
               description: Clear the OIDC proof with Max-Age=0 and past Expires.
+              schema:
+                type: string
         '200':
           description: Browser proof cleared and session started.
           headers:
@@ -1485,6 +1487,8 @@ paths:
           headers:
             Set-Cookie:
               description: Clear the OIDC proof with Max-Age=0 and past Expires.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -1533,6 +1537,8 @@ paths:
           headers:
             Set-Cookie:
               description: Clear the OIDC proof with Max-Age=0 and past Expires.
+              schema:
+                type: string
         '200':
           description: Browser proof cleared and session started.
           headers:
@@ -1549,6 +1555,8 @@ paths:
           headers:
             Set-Cookie:
               description: Clear the OIDC proof with Max-Age=0 and past Expires.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -1609,6 +1617,14 @@ components:
         400 invalid input, 401 invalid credentials or session, 403 forbidden,
         404 unknown route, 405 wrong method, 409 duplicate, enrollment or last sign-in method conflict, 413 too large,
         415 wrong content type, 429 throttled, 500 internal failure.
+      headers:
+        Set-Cookie:
+          description: |
+            An OIDC callback clears the proof with Max-Age=0 and past Expires
+            only if it consumed the matching attempt. A passkey finish clears
+            the ceremony cookie after the Origin check succeeds.
+          schema:
+            type: string
       content:
         application/problem+json:
           schema:
