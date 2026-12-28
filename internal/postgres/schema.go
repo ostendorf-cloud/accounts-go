@@ -55,9 +55,11 @@ func (q qualified) sql(stmt string) string {
 func (q qualified) Exec(ctx context.Context, stmt string, args ...any) (pgconn.CommandTag, error) {
 	return q.db.Exec(ctx, q.sql(stmt), args...)
 }
+
 func (q qualified) Query(ctx context.Context, stmt string, args ...any) (pgx.Rows, error) {
 	return q.db.Query(ctx, q.sql(stmt), args...)
 }
+
 func (q qualified) QueryRow(ctx context.Context, stmt string, args ...any) pgx.Row {
 	return q.db.QueryRow(ctx, q.sql(stmt), args...)
 }

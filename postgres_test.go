@@ -1127,3 +1127,219 @@ func TestInvalidSchema(t *testing.T) {
 		})
 	}
 }
+
+func servingPool(t *testing.T, owner *pgxpool.Pool, schema string) *pgxpool.Pool {
+	t.Helper()
+	ctx := t.Context()
+	role := "app_" + uuid.NewString()[:8]
+	grants, err := os.ReadFile("docs/serve.sql")
+	must(t, err)
+	_, err = owner.Exec(ctx, "CREATE ROLE "+role)
+	must(t, err)
+	t.Cleanup(func() {
+		_, err := owner.Exec(context.Background(), "DROP OWNED BY "+role+"; DROP ROLE "+role)
+		must(t, err)
+	})
+	_, err = owner.Exec(ctx, strings.NewReplacer("accounts_app", role, "accounts_go.", schema+".", "SCHEMA accounts_go", "SCHEMA "+schema).Replace(string(grants)))
+	must(t, err)
+	cfg := owner.Config()
+	cfg.ConnConfig.RuntimeParams["search_path"] = "pg_catalog, public"
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		_, err := c.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	must(t, err)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func denied(t *testing.T, pool *pgxpool.Pool, stmt string) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), stmt)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Fatalf("expected insufficient privilege for %s, got %v", stmt, err)
+	}
+}
+
+func TestCoexistence(t *testing.T) {
+	ctx := t.Context()
+	pool := emptyDatabase(t)
+	_, err := pool.Exec(ctx, "CREATE TABLE public.accounts(balance int); INSERT INTO public.accounts VALUES(7)")
+	must(t, err)
+	cfg := PostgresConfig{}
+	other := PostgresConfig{Schema: "tenant_2"}
+	for _, c := range []PostgresConfig{cfg, other, cfg, other} {
+		must(t, c.Migrate(ctx, pool))
+	}
+	app := servingPool(t, pool, "accounts_go")
+	var role string
+	must(t, app.QueryRow(ctx, "SELECT current_user").Scan(&role))
+	_, err = pool.Exec(ctx, "GRANT SELECT, UPDATE ON public.accounts TO "+pgx.Identifier{role}.Sanitize())
+	must(t, err)
+	denied(t, app, "CREATE TABLE accounts_go.extra(id int)")
+	denied(t, app, "TABLE accounts_go.accounts_go_version")
+	store, err := cfg.NewPostgres(app)
+	must(t, err)
+	base, err := New(config(store))
+	must(t, err)
+	s, err := base.WithAPIKeys(keyPolicy())
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	_, err = s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	current, err := s.Current(ctx, g.Token)
+	must(t, err)
+	if current != g.Account {
+		t.Fatal("wrong session")
+	}
+	second, err := other.NewPostgres(pool)
+	must(t, err)
+	_, err = second.Find(ctx, factorEmail)
+	expectError(t, err, ErrUnauthorized)
+	service, err := New(config(second))
+	must(t, err)
+	independent, err := service.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	if independent.Account.ID == current.ID {
+		t.Fatal("shared signup")
+	}
+	k, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
+	must(t, err)
+	for _, commit := range []bool{false, true} {
+		tx, err := app.Begin(ctx)
+		must(t, err)
+		_, err = tx.Exec(ctx, "UPDATE accounts SET balance=8")
+		must(t, err)
+		must(t, cfg.RevokeAccountAPIKeys(ctx, tx, current.ID, s.cfg.Clock.Now()))
+		var path string
+		must(t, tx.QueryRow(ctx, "SHOW search_path").Scan(&path))
+		if path != "pg_catalog, public" {
+			t.Fatal(path)
+		}
+		want := 7
+		if commit {
+			must(t, tx.Commit(ctx))
+			want = 8
+		} else {
+			must(t, tx.Rollback(ctx))
+		}
+		var balance int
+		must(t, pool.QueryRow(ctx, "SELECT balance FROM public.accounts").Scan(&balance))
+		if balance != want {
+			t.Fatal(balance)
+		}
+		_, err = s.VerifyAPIKey(ctx, k.Secret(), "mcp", "read")
+		if commit {
+			expectError(t, err, ErrUnauthorized)
+		} else {
+			must(t, err)
+		}
+	}
+	_, err = pool.Exec(ctx, "CREATE SCHEMA ag_rb_accounts_go_20261228135800")
+	must(t, err)
+	if cfg.Rollback(ctx, pool) == nil {
+		t.Fatal("accepted rollback collision")
+	}
+	_, err = pool.Exec(ctx, "DROP SCHEMA ag_rb_accounts_go_20261228135800")
+	must(t, err)
+	must(t, cfg.Rollback(ctx, pool))
+	denied(t, app, "TABLE ag_rb_accounts_go_20261228135800.oidc_returns")
+	must(t, other.Rollback(ctx, pool))
+	must(t, cfg.Migrate(ctx, pool))
+	var isolated bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('tenant_2.oidc_returns') IS NULL AND to_regclass('ag_rb_tenant_2_20261228135800.oidc_returns') IS NOT NULL").Scan(&isolated))
+	if !isolated {
+		t.Fatal("restored another installation")
+	}
+	must(t, other.Migrate(ctx, pool))
+	_, err = service.Current(ctx, independent.Token)
+	must(t, err)
+}
+
+func TestMove(t *testing.T) {
+	ctx := t.Context()
+	script, err := os.ReadFile("docs/move.sql")
+	must(t, err)
+	pool := database(t)
+	public := PostgresConfig{Schema: "public"}
+	must(t, public.Rollback(ctx, pool))
+	must(t, Migrate(ctx, pool))
+	must(t, public.Migrate(ctx, pool))
+	legacy, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := legacy.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	explicit, err := public.NewPostgres(pool)
+	must(t, err)
+	_, err = explicit.Find(ctx, factorEmail)
+	must(t, err)
+	must(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return public.RevokeAccountAPIKeys(ctx, tx, g.Account.ID, legacy.cfg.Clock.Now())
+	}))
+	_, err = pool.Exec(ctx, "CREATE TABLE public.app_ref(id uuid REFERENCES public.accounts); INSERT INTO public.app_ref SELECT id FROM public.accounts")
+	must(t, err)
+	app := servingPool(t, pool, "public")
+	snapshot := func(name string) string {
+		t.Helper()
+		var result string
+		must(t, pool.QueryRow(ctx, strings.ReplaceAll(`SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(v) ORDER BY id) FROM lib.accounts_go_version v),
+ (SELECT jsonb_agg(oid ORDER BY oid) FROM pg_class WHERE relnamespace='lib'::regnamespace AND relname NOT LIKE 'app_ref%'),
+ (SELECT jsonb_agg(jsonb_build_array(oid,conrelid,confrelid) ORDER BY oid) FROM pg_constraint WHERE contype='f'))::text`, "lib", name)).Scan(&result))
+		return result
+	}
+	before := snapshot("public")
+	_, err = pool.Exec(ctx, string(script))
+	must(t, err)
+	cfg := PostgresConfig{}
+	must(t, cfg.Migrate(ctx, pool))
+	if snapshot("accounts_go") != before {
+		t.Fatal("history, indexes or dependencies changed")
+	}
+	var role string
+	must(t, app.QueryRow(ctx, "SELECT current_user").Scan(&role))
+	_, err = pool.Exec(ctx, "GRANT USAGE ON SCHEMA accounts_go TO "+pgx.Identifier{role}.Sanitize())
+	must(t, err)
+	denied(t, app, "TABLE accounts_go.accounts_go_version")
+	denied(t, app, "CREATE TABLE accounts_go.extra(id int)")
+	store, err := cfg.NewPostgres(app)
+	must(t, err)
+	s, err := New(config(store))
+	must(t, err)
+	current, err := s.Current(ctx, g.Token)
+	must(t, err)
+	fresh, err := s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	if current != g.Account || fresh.Account != g.Account {
+		t.Fatal("changed identity")
+	}
+}
+
+func TestMoveRefusesConflict(t *testing.T) {
+	for _, setup := range []string{"CREATE SCHEMA accounts_go", "ALTER TABLE public.accounts RENAME TO original; CREATE TABLE public.accounts(balance int)"} {
+		t.Run(setup, func(t *testing.T) {
+			pool := database(t)
+			ctx := t.Context()
+			script, err := os.ReadFile("docs/move.sql")
+			must(t, err)
+			conn, err := pool.Acquire(ctx)
+			must(t, err)
+			defer conn.Release()
+			_, err = conn.Exec(ctx, setup)
+			must(t, err)
+			if _, err = conn.Exec(ctx, string(script)); err == nil {
+				t.Fatal("accepted conflict")
+			}
+			_, err = conn.Exec(ctx, "ROLLBACK")
+			must(t, err)
+			var intact bool
+			must(t, conn.QueryRow(ctx, "SELECT to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.accounts_go_version') IS NOT NULL AND to_regclass('accounts_go.sessions') IS NULL").Scan(&intact))
+			if !intact {
+				t.Fatal("partial move")
+			}
+		})
+	}
+}

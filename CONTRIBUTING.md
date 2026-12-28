@@ -23,7 +23,7 @@ The rules are the skills `commit` and `pull-request`: Conventional Commit, signe
 ## Go and PostgreSQL
 
 Use a disposable PostgreSQL cluster. Set `ACCOUNTS_TEST_DATABASE` to a pgx
-connection string for a role allowed to create databases. Each test creates
+connection string for a role allowed to create databases and test roles. Each test creates
 and drops its own database. If unset, pgx uses the standard PG environment.
 Run `task generate` after changing the API, SQL queries or migrations.
 Commit generated files. Use `task fmt` before `task check`. The latter runs

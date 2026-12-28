@@ -5,11 +5,11 @@ package postgres
 import (
 	"context"
 	"embed"
-	"github.com/jackc/pgx/v5"
 	"regexp"
 	"strings"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -53,8 +53,10 @@ func (s Schema) Migrate(ctx context.Context, pool *pgxpool.Pool, down bool) erro
 }
 
 // Each released file refers only to its own backup, including catalog probes.
-var rollbackName = regexp.MustCompile(`\baccounts_go(?:_[a-z_]+)?_rollback\b`)
-var qualifier = regexp.MustCompile(`\bpublic\.`)
+var (
+	rollbackName = regexp.MustCompile(`\baccounts_go(?:_[a-z_]+)?_rollback\b`)
+	qualifier    = regexp.MustCompile(`\bpublic\.`)
+)
 
 func (s Schema) render(version, stmt string) string {
 	if s == Public {
