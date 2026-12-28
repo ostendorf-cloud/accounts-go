@@ -441,3 +441,25 @@ DELETE FROM public.oidc_returns WHERE expires_at<=$1;
 
 -- name: EraseReturns :exec
 DELETE FROM public.oidc_returns WHERE account_id=$1;
+
+-- name: MicrosoftImport :one
+SELECT id,account_id FROM public.microsoft_identity_imports WHERE client_id=$1 AND subject=$2;
+
+-- name: LockMicrosoftImport :one
+SELECT * FROM public.microsoft_identity_imports WHERE id=$1 AND account_id=$2 FOR UPDATE;
+
+-- name: PendingMicrosoftImport :one
+SELECT * FROM public.microsoft_identity_imports WHERE challenge_id=$1 AND account_id=$2 FOR UPDATE;
+
+-- name: ReserveMicrosoftImport :exec
+UPDATE public.microsoft_identity_imports SET issuer=$2,challenge_id=$3,updated_at=$4 WHERE id=$1;
+
+-- name: ClearMicrosoftChallenges :exec
+UPDATE public.microsoft_identity_imports SET issuer=NULL,challenge_id=NULL,updated_at=now()
+WHERE account_id=$1 AND challenge_id IS NOT NULL;
+
+-- name: ConsumeMicrosoftImport :exec
+DELETE FROM public.microsoft_identity_imports WHERE id=$1;
+
+-- name: IdentityExists :one
+SELECT EXISTS(SELECT 1 FROM public.oidc_identities WHERE issuer=$1 AND subject=$2);

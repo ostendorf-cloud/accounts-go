@@ -248,6 +248,16 @@ func (q *Queries) ClearAuthorizations(ctx context.Context, accountID uuid.UUID) 
 	return err
 }
 
+const clearMicrosoftChallenges = `-- name: ClearMicrosoftChallenges :exec
+UPDATE public.microsoft_identity_imports SET issuer=NULL,challenge_id=NULL,updated_at=now()
+WHERE account_id=$1 AND challenge_id IS NOT NULL
+`
+
+func (q *Queries) ClearMicrosoftChallenges(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearMicrosoftChallenges, accountID)
+	return err
+}
+
 const consumeAuthorization = `-- name: ConsumeAuthorization :exec
 DELETE FROM public.credential_authorizations WHERE id=$1
 `
@@ -268,6 +278,15 @@ type ConsumeChallengeParams struct {
 
 func (q *Queries) ConsumeChallenge(ctx context.Context, arg ConsumeChallengeParams) error {
 	_, err := q.db.Exec(ctx, consumeChallenge, arg.ID, arg.AtTime)
+	return err
+}
+
+const consumeMicrosoftImport = `-- name: ConsumeMicrosoftImport :exec
+DELETE FROM public.microsoft_identity_imports WHERE id=$1
+`
+
+func (q *Queries) ConsumeMicrosoftImport(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, consumeMicrosoftImport, id)
 	return err
 }
 
@@ -864,6 +883,22 @@ func (q *Queries) IdentityCursor(ctx context.Context, arg IdentityCursorParams) 
 	return i, err
 }
 
+const identityExists = `-- name: IdentityExists :one
+SELECT EXISTS(SELECT 1 FROM public.oidc_identities WHERE issuer=$1 AND subject=$2)
+`
+
+type IdentityExistsParams struct {
+	Issuer  string
+	Subject string
+}
+
+func (q *Queries) IdentityExists(ctx context.Context, arg IdentityExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, identityExists, arg.Issuer, arg.Subject)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const identityOwner = `-- name: IdentityOwner :one
 SELECT a.id,a.email,a.email_key,a.password_hash,i.created_at FROM public.accounts a
 JOIN public.oidc_identities i ON i.account_id=a.id WHERE i.issuer=$1 AND i.subject=$2 AND a.deleted_at IS NULL
@@ -1435,6 +1470,33 @@ func (q *Queries) LockMail(ctx context.Context, arg LockMailParams) (time.Time, 
 	return expires_at, err
 }
 
+const lockMicrosoftImport = `-- name: LockMicrosoftImport :one
+SELECT id, account_id, client_id, subject, email, linked_at, created_at, updated_at, issuer, challenge_id FROM public.microsoft_identity_imports WHERE id=$1 AND account_id=$2 FOR UPDATE
+`
+
+type LockMicrosoftImportParams struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+}
+
+func (q *Queries) LockMicrosoftImport(ctx context.Context, arg LockMicrosoftImportParams) (MicrosoftIdentityImport, error) {
+	row := q.db.QueryRow(ctx, lockMicrosoftImport, arg.ID, arg.AccountID)
+	var i MicrosoftIdentityImport
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.ClientID,
+		&i.Subject,
+		&i.Email,
+		&i.LinkedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Issuer,
+		&i.ChallengeID,
+	)
+	return i, err
+}
+
 const mailAddress = `-- name: MailAddress :one
 SELECT email,(email_verified_at IS NOT NULL)::boolean AS verified
 FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
@@ -1503,6 +1565,27 @@ func (q *Queries) MarkCompleted(ctx context.Context, arg MarkCompletedParams) (i
 	return result.RowsAffected(), nil
 }
 
+const microsoftImport = `-- name: MicrosoftImport :one
+SELECT id,account_id FROM public.microsoft_identity_imports WHERE client_id=$1 AND subject=$2
+`
+
+type MicrosoftImportParams struct {
+	ClientID string
+	Subject  string
+}
+
+type MicrosoftImportRow struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+}
+
+func (q *Queries) MicrosoftImport(ctx context.Context, arg MicrosoftImportParams) (MicrosoftImportRow, error) {
+	row := q.db.QueryRow(ctx, microsoftImport, arg.ClientID, arg.Subject)
+	var i MicrosoftImportRow
+	err := row.Scan(&i.ID, &i.AccountID)
+	return i, err
+}
+
 const passkeyOwner = `-- name: PasskeyOwner :one
 SELECT a.id,a.email,a.email_key,a.password_hash FROM public.accounts a
 JOIN public.passkey_credentials k ON k.account_id=a.id WHERE k.credential_id=$1 AND a.deleted_at IS NULL
@@ -1568,6 +1651,33 @@ func (q *Queries) PendingDeletions(ctx context.Context, arg PendingDeletionsPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const pendingMicrosoftImport = `-- name: PendingMicrosoftImport :one
+SELECT id, account_id, client_id, subject, email, linked_at, created_at, updated_at, issuer, challenge_id FROM public.microsoft_identity_imports WHERE challenge_id=$1 AND account_id=$2 FOR UPDATE
+`
+
+type PendingMicrosoftImportParams struct {
+	ChallengeID pgtype.UUID
+	AccountID   uuid.UUID
+}
+
+func (q *Queries) PendingMicrosoftImport(ctx context.Context, arg PendingMicrosoftImportParams) (MicrosoftIdentityImport, error) {
+	row := q.db.QueryRow(ctx, pendingMicrosoftImport, arg.ChallengeID, arg.AccountID)
+	var i MicrosoftIdentityImport
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.ClientID,
+		&i.Subject,
+		&i.Email,
+		&i.LinkedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Issuer,
+		&i.ChallengeID,
+	)
+	return i, err
 }
 
 const pruneAuthorizations = `-- name: PruneAuthorizations :exec
@@ -1725,6 +1835,27 @@ type RequestDeletionParams struct {
 
 func (q *Queries) RequestDeletion(ctx context.Context, arg RequestDeletionParams) error {
 	_, err := q.db.Exec(ctx, requestDeletion, arg.AccountID, arg.RequestedAt)
+	return err
+}
+
+const reserveMicrosoftImport = `-- name: ReserveMicrosoftImport :exec
+UPDATE public.microsoft_identity_imports SET issuer=$2,challenge_id=$3,updated_at=$4 WHERE id=$1
+`
+
+type ReserveMicrosoftImportParams struct {
+	ID          uuid.UUID
+	Issuer      *string
+	ChallengeID pgtype.UUID
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) ReserveMicrosoftImport(ctx context.Context, arg ReserveMicrosoftImportParams) error {
+	_, err := q.db.Exec(ctx, reserveMicrosoftImport,
+		arg.ID,
+		arg.Issuer,
+		arg.ChallengeID,
+		arg.UpdatedAt,
+	)
 	return err
 }
 
