@@ -246,11 +246,16 @@ type CeremonyAccess struct {
 	Authorization Authorization
 }
 
+// TenantStore promises to evaluate FirstFactors.UsableIssuer on every stored
+// issuer in snapshots and under lock when removing links or passkeys.
+type TenantStore interface{ SupportsTenantIssuers() }
+
 // FirstFactors describes the installation. Evaluate Issuers at snapshot time
 // or after locking for removal. A nil callback means no usable issuers.
 type FirstFactors struct {
 	Password, Passkey bool
 	Issuers           func(time.Time) []string
+	UsableIssuer      func(string, time.Time) bool
 }
 
 // IdentityLink holds the original attachment metadata.
@@ -320,4 +325,16 @@ type OIDCReturnStore interface {
 	FindReturn(context.Context, uuid.UUID, [32]byte, time.Time) (OIDCReturn, error)
 	TakeReturn(context.Context, OIDCReturn, time.Time) error
 	LoginReturnIdentity(context.Context, Credential, Identity, Clock, *[32]byte, Session, time.Time) (bool, error)
+}
+
+// MicrosoftImportStore supports trusted client and subject reservations.
+// A zero import ID means no reservation. Recheck the reservation and absence
+// of a concrete owner under the active account lock. Only the latest challenge
+// may consume it, together with the original metadata and a new session.
+// FinishMicrosoftChallenge also handles ordinary challenges like FinishChallenge.
+// Its predicate checks the current client and concrete issuer.
+type MicrosoftImportStore interface {
+	MicrosoftReservation(context.Context, string, string) (importID, accountID uuid.UUID, err error)
+	LoginMicrosoftImport(context.Context, Credential, uuid.UUID, string, Identity, Clock, *[32]byte, Session, time.Time) (bool, error)
+	FinishMicrosoftChallenge(context.Context, Credential, [32]byte, Clock, FactorVerifier, Session, SignInPolicy, func(string, string) bool) error
 }

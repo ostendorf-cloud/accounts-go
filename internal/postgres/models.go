@@ -87,6 +87,19 @@ type DeletionChallenge struct {
 	ExpiresAt        time.Time
 }
 
+type MicrosoftIdentityImport struct {
+	ID          uuid.UUID
+	AccountID   uuid.UUID
+	ClientID    string
+	Subject     string
+	Email       *string
+	LinkedAt    time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Issuer      *string
+	ChallengeID pgtype.UUID
+}
+
 type OidcAttempt struct {
 	StateHash   []byte
 	BrowserHash []byte

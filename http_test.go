@@ -653,7 +653,7 @@ func TestPasskeyHTTP(t *testing.T) {
 }
 
 func TestOIDCHTTP(t *testing.T) {
-	for _, issuer := range []string{"https://accounts.google.com", appleIssuer} {
+	for _, issuer := range []string{"https://accounts.google.com", appleIssuer, tenantIssuer("common")} {
 		t.Run(issuer, func(t *testing.T) {
 			ctx := t.Context()
 			base, err := NewWithTOTP(config(NewPostgres(database(t))), testKeys())
@@ -814,7 +814,24 @@ func TestOIDCHTTP(t *testing.T) {
 			if account.ID != returned.Id || !strings.EqualFold(account.Email, "new@example.org") {
 				t.Fatal("wrong provider account")
 			}
-			call("POST", "/v1/accounts/current/oidc/unlink", appOrigin, `{"provider":"demo","subject":"person"}`, 409)
+			if issuer == tenantIssuer("common") {
+				const unlink = "/v1/accounts/current/oidc/unlink"
+				call("POST", unlink, appOrigin, `{"provider":"demo","subject":"person"}`, 400)
+				call("POST", unlink, appOrigin, `{"provider":"demo","subject":"person","issuer":"wrong"}`, 400)
+				f.claims["tid"], f.claims["iss"] = personalTenant, tenantIssuer(personalTenant)
+				finish(start(link)+"&code=approved", 204)
+				page, err := s.AccountSignInMethods(ctx, current.Token, 1, "")
+				must(t, err)
+				item := page.Identities.Items[0]
+				if !item.Removable || item.Issuer == nil || page.Identities.NextCursor == "" {
+					t.Fatal("missing tenant alternative")
+				}
+				call("POST", unlink, appOrigin, `{"provider":"demo","subject":"person","issuer":"`+tenantIssuer(personalTenant)+`"}`, 204)
+				call("POST", unlink, appOrigin, `{"provider":"demo","subject":"person","issuer":"`+tenantIssuer(tenantID)+`"}`, 409)
+				f.claims["tid"], f.claims["iss"] = tenantID, tenantIssuer(tenantID)
+			} else {
+				call("POST", "/v1/accounts/current/oidc/unlink", appOrigin, `{"provider":"demo","subject":"person"}`, 409)
+			}
 			f.claims["sub"] = "second"
 			state = start(link)
 			finish(state+"&code=approved", 204)

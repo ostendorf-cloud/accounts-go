@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -153,15 +154,25 @@ func remaining(ctx context.Context, q *db.Queries, c Credential, now time.Time, 
 	return nil
 }
 
+func (postgresStore) SupportsTenantIssuers() {}
+
 func available(ctx context.Context, q *db.Queries, id uuid.UUID, hash *string, f FirstFactors, now time.Time) (MethodSnapshot, error) {
 	state := MethodSnapshot{PasswordSet: hash != nil, OtherMethod: f.Password && password.Usable(hash)}
-	if f.Issuers != nil {
-		state.Issuers = f.Issuers(now)
-		count, err := q.CountIdentities(ctx, db.CountIdentitiesParams{AccountID: id, Issuers: state.Issuers})
+	if f.UsableIssuer != nil || f.Issuers != nil {
+		var fixed []string
+		if f.Issuers != nil {
+			fixed = f.Issuers(now)
+		}
+		rows, err := q.IdentityCounts(ctx, id)
 		if err != nil {
 			return state, err
 		}
-		state.UsableLinks = count
+		for _, r := range rows {
+			if f.UsableIssuer != nil && f.UsableIssuer(r.Issuer, now) || f.UsableIssuer == nil && slices.Contains(fixed, r.Issuer) {
+				state.Issuers = append(state.Issuers, r.Issuer)
+				state.UsableLinks += r.Total
+			}
+		}
 	}
 	if state.OtherMethod || !f.Passkey {
 		return state, nil

@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -188,6 +189,11 @@ func checkStorage(t *testing.T, name string) {
 	_, err = pool.Exec(ctx, `INSERT INTO totp_challenges(id,enrollment_id,challenge_hash,password_digest,expires_at,created_at,updated_at)
  SELECT gen_random_uuid(),id,$1,$1,pending_expires_at,created_at,created_at FROM totp_enrollments`, make([]byte, 32))
 	must(t, err)
+	importID, err := uuid.NewV7()
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO microsoft_identity_imports(id,account_id,client_id,subject,email,issuer,challenge_id,linked_at,created_at,updated_at)
+ SELECT $1,$2,'client','subject','a@example.org',$3,id,$4,$4,$4 FROM totp_challenges`, importID, c.ID, tenantIssuer(tenantID), now)
+	must(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO passkey_credentials VALUES ('id',$1,'key',4294967295,'{usb}',$2,true,false,true,'none',$3,$3)`, c.ID, make([]byte, 16), now)
 	must(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO passkey_ceremonies VALUES ($1,'credential','example.org','https://example.org',$2,$3,'{}',$4,$5)`, make([]byte, 32), c.ID, s.ID, now, now.Add(5*time.Minute))
@@ -231,6 +237,7 @@ func checkStorage(t *testing.T, name string) {
  (SELECT jsonb_agg(to_jsonb(m)) FROM account_mail_tokens m),
  (SELECT jsonb_agg(to_jsonb(i)) FROM oidc_identities i),
  (SELECT jsonb_agg(to_jsonb(o)) FROM oidc_attempts o),
+ (SELECT jsonb_agg(to_jsonb(r)) FROM microsoft_identity_imports r),
  (SELECT jsonb_agg(to_jsonb(r)) FROM oidc_returns r),
  (SELECT jsonb_agg(to_jsonb(k) ORDER BY credential_id) FROM passkey_credentials k),
  (SELECT jsonb_agg(to_jsonb(p) ORDER BY browser_hash) FROM passkey_ceremonies p),
@@ -240,9 +247,9 @@ func checkStorage(t *testing.T, name string) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema=current_schema() AND table_name IN ('oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname=current_schema() AND tablename IN ('oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('oidc_returns'::regclass,'account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema=current_schema() AND table_name IN ('microsoft_identity_imports','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname=current_schema() AND tablename IN ('microsoft_identity_imports','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('microsoft_identity_imports'::regclass,'oidc_returns'::regclass,'account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	var indices int
@@ -254,9 +261,13 @@ func checkStorage(t *testing.T, name string) {
 	if indices != 5 {
 		t.Fatal("missing return index")
 	}
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND tablename='microsoft_identity_imports'").Scan(&indices))
+	if indices != 4 {
+		t.Fatal("missing import index")
+	}
 	before := snapshot()
 	if name != "public" {
-		for depth := 1; depth <= 11; depth++ {
+		for depth := 1; depth <= 12; depth++ {
 			for range depth {
 				must(t, cfg.Rollback(ctx, pool))
 			}
@@ -277,6 +288,14 @@ func checkStorage(t *testing.T, name string) {
 		return
 	}
 	must(t, Rollback(ctx, pool))
+	var hiddenImport bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.microsoft_identity_imports') IS NULL AND EXISTS(TABLE accounts_go_microsoft_identity_imports_rollback.microsoft_identity_imports)").Scan(&hiddenImport))
+	must(t, Migrate(ctx, pool))
+	if !hiddenImport || before != snapshot() {
+		t.Fatal("import rollback changed storage")
+	}
+	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenReturn bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.oidc_returns') IS NULL AND EXISTS(TABLE accounts_go_oidc_returns_rollback.oidc_returns)").Scan(&hiddenReturn))
 	must(t, Migrate(ctx, pool))
@@ -285,13 +304,14 @@ func checkStorage(t *testing.T, name string) {
 	}
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenProfile bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_profiles') IS NULL AND EXISTS(TABLE accounts_go_account_profiles_rollback.account_profiles)").Scan(&hiddenProfile))
 	must(t, Migrate(ctx, pool))
 	if !hiddenProfile || snapshot() != before {
 		t.Fatal("profile rollback changed storage")
 	}
-	for range 3 {
+	for range 4 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenEmail bool
@@ -300,7 +320,7 @@ func checkStorage(t *testing.T, name string) {
 	if !hiddenEmail || before != snapshot() {
 		t.Fatal("identity email rollback changed storage")
 	}
-	for range 4 {
+	for range 5 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenAuth bool
@@ -309,7 +329,7 @@ func checkStorage(t *testing.T, name string) {
 	if !hiddenAuth || snapshot() != before {
 		t.Fatal("authorization rollback changed storage")
 	}
-	for range 5 {
+	for range 6 {
 		must(t, Rollback(ctx, pool))
 	}
 	var deletionHidden bool
@@ -318,7 +338,7 @@ func checkStorage(t *testing.T, name string) {
 	if !deletionHidden || before != snapshot() {
 		t.Fatal("deletion rollback changed storage")
 	}
-	for range 6 {
+	for range 7 {
 		must(t, Rollback(ctx, pool))
 	}
 	var keysHidden bool
@@ -328,7 +348,7 @@ func checkStorage(t *testing.T, name string) {
 	if !keysHidden || before != snapshot() {
 		t.Fatal("key rollback")
 	}
-	for range 7 {
+	for range 8 {
 		must(t, Rollback(ctx, pool))
 	}
 	var moved bool
@@ -339,7 +359,7 @@ func checkStorage(t *testing.T, name string) {
 		t.Fatal("mail rollback")
 	}
 
-	for range 8 {
+	for range 9 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hidden bool
@@ -352,7 +372,7 @@ func checkStorage(t *testing.T, name string) {
 	if before != snapshot() {
 		t.Fatal("OIDC restore")
 	}
-	for range 9 {
+	for range 10 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
@@ -363,7 +383,7 @@ func checkStorage(t *testing.T, name string) {
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
-	for range 10 {
+	for range 11 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
@@ -374,7 +394,7 @@ func checkStorage(t *testing.T, name string) {
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
-	for range 11 {
+	for range 12 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
@@ -387,6 +407,7 @@ func checkStorage(t *testing.T, name string) {
 		t.Fatal("round trip changed schema or data")
 	}
 	for _, stmt := range []string{
+		"UPDATE microsoft_identity_imports SET subject=' '", "UPDATE microsoft_identity_imports SET client_id=''", "UPDATE microsoft_identity_imports SET email=''", "UPDATE microsoft_identity_imports SET issuer=NULL", "UPDATE microsoft_identity_imports SET issuer='wrong'", "UPDATE microsoft_identity_imports SET challenge_id=NULL", "UPDATE microsoft_identity_imports SET account_id=gen_random_uuid()",
 		"UPDATE account_profiles SET display_name=''",
 		"UPDATE account_profiles SET display_name='　'",
 		"UPDATE account_profiles SET display_name=repeat('a',101)",
@@ -973,7 +994,7 @@ func TestAuthorizationUpgrade(t *testing.T) {
 	expectError(t, err, ErrFreshAuthenticationRequired)
 	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
-	for range 4 {
+	for range 5 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1098,7 +1119,7 @@ func TestReturnUpgrade(t *testing.T) {
 	ctx := t.Context()
 	pool := databaseAt(t, 20261228134532)
 	var err error
-	for _, kind := range []string{"TABLE oidc_returns", "TABLE oidc_returns_expiry_idx", "SCHEMA accounts_go_oidc_returns_rollback"} {
+	for _, kind := range []string{"TABLE oidc_returns", "TABLE oidc_returns_expiry_idx", "SCHEMA accounts_go_oidc_returns_rollback", "TABLE microsoft_identity_imports", "TABLE microsoft_identity_imports_account_idx", "SCHEMA accounts_go_microsoft_identity_imports_rollback"} {
 		create := "CREATE " + kind
 		if kind[0] == 'T' {
 			create += "(id int)"
@@ -1196,6 +1217,16 @@ func TestCoexistence(t *testing.T) {
 		t.Fatal("wrong session")
 	}
 	checkServingFlows(t, store, g)
+	importID, err := uuid.NewV7()
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO accounts_go.microsoft_identity_imports(id,account_id,client_id,subject,linked_at,created_at,updated_at) VALUES($1,$2,'app','person',now(),now(),now())`, importID, g.Account.ID)
+	must(t, err)
+	ms, f := testProvider(t, base, tenantIssuer("common"))
+	imported, err := f.login(t, ms)
+	must(t, err)
+	if imported.Account.ID != g.Account.ID {
+		t.Fatal("wrong schema for imported identity")
+	}
 	second, err := other.NewPostgres(pool)
 	must(t, err)
 	_, err = second.Find(ctx, factorEmail)
@@ -1239,19 +1270,19 @@ func TestCoexistence(t *testing.T) {
 			must(t, err)
 		}
 	}
-	_, err = pool.Exec(ctx, "CREATE SCHEMA ag_rb_accounts_go_20261228135800")
+	_, err = pool.Exec(ctx, "CREATE SCHEMA ag_rb_accounts_go_20261228154000")
 	must(t, err)
 	if cfg.Rollback(ctx, pool) == nil {
 		t.Fatal("accepted rollback collision")
 	}
-	_, err = pool.Exec(ctx, "DROP SCHEMA ag_rb_accounts_go_20261228135800")
+	_, err = pool.Exec(ctx, "DROP SCHEMA ag_rb_accounts_go_20261228154000")
 	must(t, err)
 	must(t, cfg.Rollback(ctx, pool))
-	denied(t, app, "TABLE ag_rb_accounts_go_20261228135800.oidc_returns")
+	denied(t, app, "TABLE ag_rb_accounts_go_20261228154000.microsoft_identity_imports")
 	must(t, other.Rollback(ctx, pool))
 	must(t, cfg.Migrate(ctx, pool))
 	var isolated bool
-	must(t, pool.QueryRow(ctx, "SELECT to_regclass('tenant_2.oidc_returns') IS NULL AND to_regclass('ag_rb_tenant_2_20261228135800.oidc_returns') IS NOT NULL").Scan(&isolated))
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('tenant_2.microsoft_identity_imports') IS NULL AND to_regclass('ag_rb_tenant_2_20261228154000.microsoft_identity_imports') IS NOT NULL").Scan(&isolated))
 	if !isolated {
 		t.Fatal("restored another installation")
 	}
@@ -1429,4 +1460,114 @@ func TestMoveMixedCaseOwner(t *testing.T) {
 	must(t, err)
 	_, err = owner.Exec(ctx, string(script))
 	must(t, err)
+}
+
+func TestMicrosoftImport(t *testing.T) {
+	for _, factor := range []bool{false, true} {
+		t.Run(fmt.Sprintf("factor=%t", factor), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := database(t)
+			base, err := NewWithTOTP(config(NewPostgres(pool)), testKeys())
+			must(t, err)
+			original, err := base.Signup(ctx, factorEmail, factorPassword)
+			must(t, err)
+			s, f := testProvider(t, deleting(t, base), tenantIssuer("common"))
+			s, err = s.WithSignInPolicy(SignInPolicy{DisableSignup: true})
+			must(t, err)
+			linked := s.cfg.Clock.Now().Add(-time.Hour)
+			reserve := func(client, sub string) {
+				t.Helper()
+				id, err := uuid.NewV7()
+				must(t, err)
+				_, err = pool.Exec(ctx, `INSERT INTO microsoft_identity_imports(id,account_id,client_id,subject,email,linked_at,created_at,updated_at)
+ VALUES ($1,$2,$3,$4,'original@example.org',$5,$6,$6)`, id, original.Account.ID, client, sub, linked, s.cfg.Clock.Now())
+				must(t, err)
+			}
+			reserve("APP", "person")
+			_, err = f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+			reserve("app", "person")
+			link, err := s.StartOIDCLink(ctx, "demo", original.Token, original.CSRF, CredentialProof{})
+			must(t, err)
+			f.prepare(t, link.URL)
+			_, err = s.CompleteOIDC(ctx, "demo", link.Browser, f.params.Get("state"), "approved")
+			expectError(t, err, ErrUnauthorized)
+			delete(f.claims, "email")
+			var g Grant
+			deletion := DeletionProof{Password: factorPassword}
+			if factor {
+				codes := confirmForDeletion(t, s, original)
+				deletion.Factor = Proof{RecoveryCode: codes.Codes[1]}
+				challenge := func() string {
+					t.Helper()
+					_, err := f.login(t, s)
+					var required *ChallengeRequired
+					if !errors.As(err, &required) {
+						t.Fatal("expected factor", err)
+					}
+					return required.Challenge
+				}
+				proof := Proof{RecoveryCode: codes.Codes[0]}
+				expired := challenge()
+				s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(5 * time.Minute)
+				_, err = s.CompleteLogin(ctx, expired, proof)
+				expectError(t, err, ErrUnauthorized)
+				f.claims["tid"], f.claims["iss"] = personalTenant, tenantIssuer(personalTenant)
+				old := challenge()
+				f.claims["tid"], f.claims["iss"] = tenantID, tenantIssuer(tenantID)
+				current := challenge()
+				_, err = s.CompleteLogin(ctx, old, proof)
+				expectError(t, err, ErrUnauthorized)
+				_, err = base.CompleteLogin(ctx, current, proof)
+				expectError(t, err, ErrUnauthorized)
+				_, err = s.CompleteLogin(ctx, current, Proof{TOTPCode: "000000"})
+				expectError(t, err, ErrUnauthorized)
+				var before uuid.UUID
+				must(t, pool.QueryRow(ctx, `SELECT account_id FROM microsoft_identity_imports WHERE challenge_id IS NOT NULL AND NOT EXISTS(TABLE oidc_identities)`).Scan(&before))
+				if before != original.Account.ID {
+					t.Fatal("wrong pending owner")
+				}
+				g, err = s.CompleteLogin(ctx, current, proof)
+			} else {
+				g, err = f.login(t, s)
+			}
+			must(t, err)
+			if g.Account != original.Account {
+				t.Fatal("changed owner")
+			}
+			var count, pending int
+			must(t, pool.QueryRow(ctx, `SELECT count(*),(SELECT count(*) FROM microsoft_identity_imports WHERE client_id='app')
+ FROM oidc_identities JOIN oidc_identity_emails USING(issuer,subject)
+ WHERE account_id=$1 AND issuer=$2 AND subject='person' AND oidc_identities.created_at=$3 AND email='original@example.org'`, original.Account.ID, tenantIssuer(tenantID), linked).Scan(&count, &pending))
+			if count != 1 || pending != 0 {
+				t.Fatal("incomplete conversion", count, pending)
+			}
+			t.Logf("before %s after %s concrete links %d pending %d", original.Account.ID, g.Account.ID, count, pending)
+			f.claims["tid"], f.claims["iss"] = personalTenant, tenantIssuer(personalTenant)
+			_, err = f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+			f.claims["tid"], f.claims["iss"] = tenantID, tenantIssuer(tenantID)
+			reserve("app", "person")
+			_, err = f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+			f.claims["sub"] = "pending"
+			reserve("app", "pending")
+			if factor {
+				_, err = f.login(t, s)
+				var required *ChallengeRequired
+				if !errors.As(err, &required) {
+					t.Fatal(err)
+				}
+			}
+			must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, deletion))
+			_, err = f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+			must(t, s.RunPendingDeletions(ctx))
+			must(t, pool.QueryRow(ctx, "SELECT count(*) FROM microsoft_identity_imports").Scan(&pending))
+			if pending != 0 {
+				t.Fatal("retained imports")
+			}
+		})
+	}
 }

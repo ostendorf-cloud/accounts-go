@@ -684,7 +684,7 @@ paths:
       tags: [Accounts]
       operationId: UnlinkOIDC
       summary: Unlink a provider identity
-      description: Keep at least one usable sign-in method.
+      description: Keep at least one usable sign-in method. Missing or invalid tenant selectors return 400.
       security:
         - Session: []
           CSRF: []
@@ -1986,6 +1986,11 @@ components:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/SignInProvider'
+        issuer:
+          type: string
+          minLength: 1
+          description: Concrete issuer for Microsoft aliases. Required with the exact subject when unlinking an alias.
+          example: https://login.microsoftonline.com/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/v2.0
         subject:
           type: string
           description: Supply this exact value and the configured provider ID to unlink.
@@ -2498,6 +2503,11 @@ components:
         provider:
           type: string
           example: google
+        issuer:
+          type: string
+          minLength: 1
+          description: Concrete issuer for Microsoft aliases. Required with the exact subject when unlinking an alias.
+          example: https://login.microsoftonline.com/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/v2.0
         subject:
           type: string
           minLength: 1

@@ -258,6 +258,7 @@ func (s *Service) firstFactors() FirstFactors {
 	f := FirstFactors{Password: !s.policy.DisablePasswordLogin, Passkey: s.passkeys != nil}
 	if s.oidc != nil {
 		f.Issuers = s.oidc.usableIssuers
+		f.UsableIssuer = s.oidc.usableIssuer
 	}
 	return f
 }
@@ -313,15 +314,12 @@ func (s *Service) AccountSignInMethods(ctx context.Context, token string, limit 
 	out.RecoveryCodesRemaining = m.RecoveryCodesRemaining
 	out.Identities.NextCursor = hex.EncodeToString(m.Next)
 	out.Identities.Items = make([]api.LinkedIdentity, 0, len(m.Links))
-	byIssuer := make(map[string]*provider)
-	if s.oidc != nil {
-		for _, p := range s.oidc.providers {
-			byIssuer[p.Issuer] = p
-		}
-	}
 	for _, link := range m.Links {
 		item := api.LinkedIdentity{Subject: link.Subject, Email: link.Email, LinkedAt: link.LinkedAt.UTC()}
-		if p := byIssuer[link.Issuer]; p != nil {
+		if p := s.oidc.providerFor(link.Issuer); p != nil {
+			if p.alias() {
+				item.Issuer = &link.Issuer
+			}
 			label := p.label()
 			item.Provider = &label
 			item.Removable = m.Remains(slices.Contains(m.Issuers, link.Issuer))

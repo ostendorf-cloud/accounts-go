@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -35,6 +36,7 @@ const (
 // client_secret_basic or client_secret_post. For Apple supply the public
 // key for the ES256 client secret. Never log the secret.
 type OIDCProvider struct {
+	MicrosoftTenants                              []string // Optional canonical tenant UUIDs for Microsoft v2.0.
 	DisplayName                                   string
 	ID, Issuer, ClientID, RedirectURI, AuthMethod string
 	ClientSecret                                  string `json:"-"`
@@ -102,20 +104,30 @@ func (s *Service) WithOIDC(ctx context.Context, cookie string, providers ...OIDC
 		client.Transport = supplied.Transport
 	}
 	registry := &oidcService{OIDCStore: store, providers: make(map[string]*provider), cookie: cookie, client: client}
-	seen := make(map[string]bool)
+
 	for _, c := range providers {
 		if strings.TrimSpace(c.DisplayName) == "" {
 			c.DisplayName = c.ID
 		}
-		if registry.providers[c.ID] != nil || seen[c.Issuer] {
+		if registry.providers[c.ID] != nil {
 			return nil, ErrInvalid
 		}
 		p, err := discover(oidc.ClientContext(ctx, client), c, s.cfg.Clock)
 		if err != nil {
 			return nil, err
 		}
+		if p.alias() {
+			if _, ok := store.(TenantStore); !ok {
+				return nil, ErrInvalid
+			}
+		}
+		for _, other := range registry.providers {
+			if p.overlaps(other) {
+				return nil, ErrInvalid
+			}
+		}
 		registry.providers[c.ID] = p
-		seen[c.Issuer] = true
+
 	}
 	copyService := *s
 	copyService.oidc = registry
@@ -140,18 +152,22 @@ func discover(ctx context.Context, c OIDCProvider, clock Clock) (*provider, erro
 			return nil, ErrInvalid
 		}
 	case "login.microsoftonline.com":
-		tenant := strings.TrimSuffix(strings.TrimPrefix(c.Issuer, microsoftBase), "/v2.0")
-		id, err := uuid.Parse(tenant)
-		if err != nil || id == uuid.Nil || c.Issuer != microsoftBase+id.String()+"/v2.0" {
-			return nil, ErrInvalid
+		if err := p.configureTenant(); err != nil {
+			return nil, err
 		}
-		p.tenant = tenant
+		if p.alias() {
+			ctx = oidc.InsecureIssuerURLContext(ctx, p.metadataIssuer())
+		}
+	}
+	if p.tenant == "" && c.MicrosoftTenants != nil {
+		return nil, ErrInvalid
 	}
 	d, err := oidc.NewProvider(ctx, c.Issuer)
 	if err != nil {
 		return nil, ErrInvalid
 	}
 	var meta struct {
+		Issuer     string
 		Scopes     json.RawMessage `json:"scopes_supported"`
 		Keys       string          `json:"jwks_uri"`
 		Methods    []string        `json:"code_challenge_methods_supported"`
@@ -159,7 +175,7 @@ func discover(ctx context.Context, c OIDCProvider, clock Clock) (*provider, erro
 		Algorithms []string        `json:"id_token_signing_alg_values_supported"`
 	}
 	ep := d.Endpoint()
-	if d.Claims(&meta) != nil || !secureURL(meta.Keys) || !secureURL(ep.AuthURL) || !secureURL(ep.TokenURL) {
+	if d.Claims(&meta) != nil || meta.Issuer != p.metadataIssuer() || !secureURL(meta.Keys) || !secureURL(ep.AuthURL) || !secureURL(ep.TokenURL) {
 		return nil, ErrInvalid
 	}
 	if c.Issuer != appleIssuer && meta.Methods != nil && !slices.Contains(meta.Methods, "S256") ||
@@ -171,17 +187,23 @@ func discover(ctx context.Context, c OIDCProvider, clock Clock) (*provider, erro
 	p.profileScope = c.Issuer != appleIssuer && json.Unmarshal(meta.Scopes, &scopes) == nil && slices.Contains(scopes, "profile")
 	ep.AuthStyle = style
 	p.oauth = oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, RedirectURL: c.RedirectURI, Endpoint: ep, Scopes: []string{"openid", "email"}}
-	p.binding = sha256.Sum256([]byte(strings.Join([]string{ep.AuthURL, ep.TokenURL, meta.Keys, c.AuthMethod}, "\x00")))
+	fields := []string{ep.AuthURL, ep.TokenURL, meta.Keys, c.AuthMethod}
+	if p.MicrosoftTenants != nil {
+		fields = append(fields, p.MicrosoftTenants...)
+	}
+	p.binding = sha256.Sum256([]byte(strings.Join(fields, "\x00")))
 	cfg := &oidc.Config{ClientID: c.ClientID, Now: clock.Now, SupportedSigningAlgs: []string{oidc.RS256}}
 	p.verifier = d.VerifierContext(ctx, cfg)
 	if p.tenant != "" {
-		p.verifier = oidc.NewVerifier(c.Issuer, tenantKeys{meta.Keys, c.Issuer}, cfg)
+		// Alias discovery names a template. Check the signed issuer against tid and policy below.
+		cfg.SkipIssuerCheck = p.alias()
+		p.verifier = oidc.NewVerifier(c.Issuer, tenantKeys{meta.Keys}, cfg)
 	}
 	return p, nil
 }
 
 // Only keys scoped to this tenant or the Microsoft tenant template qualify.
-type tenantKeys struct{ endpoint, issuer string }
+type tenantKeys struct{ endpoint string }
 
 func (k tenantKeys) VerifySignature(ctx context.Context, raw string) ([]byte, error) {
 	signed, err := jose.ParseSignedCompact(raw, []jose.SignatureAlgorithm{jose.RS256})
@@ -202,15 +224,24 @@ func (k tenantKeys) VerifySignature(ctx context.Context, raw string) ([]byte, er
 	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&doc) != nil {
 		return nil, ErrUnauthorized
 	}
-	keys := new(oidc.StaticKeySet)
+
 	for _, data := range doc.Keys {
-		var scope struct{ Issuer string }
+		var scope struct {
+			Issuer string `json:"issuer"`
+		}
 		var key jose.JSONWebKey
-		if json.Unmarshal(data, &scope) == nil && (scope.Issuer == k.issuer || scope.Issuer == microsoftBase+"{tenantid}/v2.0") && json.Unmarshal(data, &key) == nil && key.KeyID == signed.Signatures[0].Header.KeyID && key.IsPublic() && (key.Use == "" || key.Use == "sig") && (key.Algorithm == "" || key.Algorithm == "RS256") {
-			keys.PublicKeys = append(keys.PublicKeys, key.Key)
+		if jsonv2.Unmarshal(data, &scope) == nil && json.Unmarshal(data, &key) == nil && key.KeyID == signed.Signatures[0].Header.KeyID && key.IsPublic() && (key.Use == "" || key.Use == "sig") && (key.Algorithm == "" || key.Algorithm == "RS256") {
+			payload, err := signed.Verify(key.Key)
+			var claims struct {
+				Issuer string `json:"iss"`
+				Tenant string `json:"tid"`
+			}
+			if err == nil && jsonv2.Unmarshal(payload, &claims) == nil && claims.Issuer == tenantIssuer(claims.Tenant) && (scope.Issuer == tenantTemplate || scope.Issuer == claims.Issuer) {
+				return payload, nil
+			}
 		}
 	}
-	return keys.VerifySignature(ctx, raw)
+	return nil, ErrUnauthorized
 }
 
 // OIDCStart carries the redirect and the private browser cookie value.
@@ -421,6 +452,13 @@ func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, i Identity, 
 		if !validAddress(email) {
 			email = ""
 		}
+		_, reserved, _, err := s.microsoftReservation(ctx, i)
+		if err != nil {
+			return Grant{}, err
+		}
+		if reserved != uuid.Nil {
+			return Grant{}, ErrUnauthorized
+		}
 		return Grant{}, s.oidc.LinkIdentity(ctx, c, a, i, email, s.cfg.Clock)
 	}
 	if a.Kind != "login" {
@@ -446,7 +484,7 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 	}
 	raw, _ := t.Extra("id_token").(string)
 	token, err := p.verifier.Verify(ctx, raw)
-	if err != nil || token.Issuer != p.Issuer || !clock.Now().Before(token.Expiry) || strings.TrimSpace(token.Subject) == "" || strings.ContainsRune(token.Subject, 0) || sha256.Sum256([]byte(token.Nonce)) != a.Nonce {
+	if err != nil || !p.accepts(token.Issuer) || !clock.Now().Before(token.Expiry) || strings.TrimSpace(token.Subject) == "" || strings.ContainsRune(token.Subject, 0) || sha256.Sum256([]byte(token.Nonce)) != a.Nonce {
 		return Identity{}, "", nil, ErrUnauthorized
 	}
 	var claims struct {
@@ -454,8 +492,19 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 		Tenant string          `json:"tid"`
 		Email  json.RawMessage `json:"email"`
 	}
-	if token.Claims(&claims) != nil || p.tenant != "" && claims.Tenant != p.tenant {
+	if token.Claims(&claims) != nil || p.tenant != "" && tenantIssuer(claims.Tenant) != token.Issuer {
 		return Identity{}, "", nil, ErrUnauthorized
+	}
+	if p.tenant != "" {
+		// The OIDC decoder can also match differently capitalized field names.
+		var rawClaims json.RawMessage
+		var exact struct {
+			Subject string `json:"sub"`
+			Issuer  string `json:"iss"`
+		}
+		if token.Claims(&rawClaims) != nil || jsonv2.Unmarshal(rawClaims, &exact) != nil || exact.Subject != token.Subject || exact.Issuer != token.Issuer {
+			return Identity{}, "", nil, ErrUnauthorized
+		}
 	}
 	if a.Kind == "deletion" || a.Kind == "credential" {
 		var auth struct {
@@ -478,7 +527,7 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 	if a.Kind == "login" {
 		name = providerDisplayName(token)
 	}
-	return Identity{p.Issuer, token.Subject}, strings.TrimSpace(email), name, nil
+	return Identity{token.Issuer, token.Subject}, strings.TrimSpace(email), name, nil
 }
 
 func providerDisplayName(token *oidc.IDToken) *string {
@@ -499,8 +548,30 @@ func providerDisplayName(token *oidc.IDToken) *string {
 	return &name
 }
 
+func (s *Service) microsoftReservation(ctx context.Context, i Identity) (MicrosoftImportStore, uuid.UUID, uuid.UUID, error) {
+	store, ok := s.cfg.Store.(MicrosoftImportStore)
+	p := s.oidc.providerFor(i.Issuer)
+	if !ok || p == nil || p.tenant == "" {
+		return nil, uuid.Nil, uuid.Nil, nil
+	}
+	id, account, err := store.MicrosoftReservation(ctx, p.ClientID, i.Subject)
+	return store, id, account, err
+}
+
 func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string, deadline time.Time) (Grant, error) {
-	c, err := s.oidc.Owner(ctx, i)
+	store, reserved, account, err := s.microsoftReservation(ctx, i)
+	if err != nil {
+		return Grant{}, err
+	}
+	var c Credential
+	if reserved != uuid.Nil {
+		c, err = s.oidc.LinkTarget(ctx, account)
+		if err != nil {
+			return Grant{}, err
+		}
+	} else {
+		c, err = s.oidc.Owner(ctx, i)
+	}
 	create := errors.Is(err, ErrUnauthorized)
 	if create {
 		if s.policy.DisableSignup || !validAddress(email) {
@@ -532,8 +603,13 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string, n
 		}
 		var pending bool
 		var err error
-		if deadline.IsZero() {
+		direct := deadline.IsZero()
+		if direct {
 			deadline = g.CreatedAt.Add(5 * time.Minute)
+		}
+		if reserved != uuid.Nil {
+			pending, err = store.LoginMicrosoftImport(ctx, c, reserved, s.oidc.providerFor(i.Issuer).ClientID, i, s.cfg.Clock, h, g, deadline)
+		} else if direct {
 			pending, err = s.oidc.LoginIdentity(ctx, c, i, s.cfg.Clock, h, g)
 		} else {
 			pending, err = s.oidc.returns.LoginReturnIdentity(ctx, c, i, s.cfg.Clock, h, g, deadline)
@@ -557,7 +633,20 @@ func (s *Service) StartCredentialOIDC(ctx context.Context, id, token, csrf strin
 
 // UnlinkOIDC removes one exact identity if another sign-in method remains.
 func (s *Service) UnlinkOIDC(ctx context.Context, id, subject, token, csrf string, proof CredentialProof) error {
+	return s.UnlinkOIDCIdentity(ctx, id, Identity{Subject: subject}, token, csrf, proof)
+}
+
+// UnlinkOIDCIdentity requires a concrete issuer for Microsoft aliases.
+func (s *Service) UnlinkOIDCIdentity(ctx context.Context, id string, i Identity, token, csrf string, proof CredentialProof) error {
+	subject := i.Subject
 	if s.oidc == nil || s.oidc.providers[id] == nil || strings.TrimSpace(subject) == "" || strings.ContainsRune(subject, 0) {
+		return ErrInvalid
+	}
+	p := s.oidc.providers[id]
+	if i.Issuer == "" && !p.alias() {
+		i.Issuer = p.Issuer
+	}
+	if !p.accepts(i.Issuer) {
 		return ErrInvalid
 	}
 	c, h, err := s.authorize(ctx, token, &csrf)
@@ -568,7 +657,7 @@ func (s *Service) UnlinkOIDC(ctx context.Context, id, subject, token, csrf strin
 	if err != nil {
 		return err
 	}
-	return factorError(s.oidc.UnlinkIdentity(ctx, c, h, s.cfg.Clock, Identity{s.oidc.providers[id].Issuer, subject}, s.firstFactors(), a))
+	return factorError(s.oidc.UnlinkIdentity(ctx, c, h, s.cfg.Clock, i, s.firstFactors(), a))
 }
 
 // WithOIDCReturn enables browser redirects after WithOIDC. Include the
@@ -614,7 +703,7 @@ func (s *Service) takeResult(ctx context.Context, id uuid.UUID, browser, token, 
 	}
 	a := r.Attempt
 	p := o.providers[a.Provider]
-	if p == nil || r.Path != o.landing || a.Config != p.returnBinding(o.landing) || !p.usable(s.cfg.Clock.Now()) || r.Phase == "ready" && r.Identity.Issuer != p.Issuer {
+	if p == nil || r.Path != o.landing || a.Config != p.returnBinding(o.landing) || !p.usable(s.cfg.Clock.Now()) || r.Phase == "ready" && !p.accepts(r.Identity.Issuer) {
 		return OIDCReturn{}, errStale
 	}
 	var h [32]byte

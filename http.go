@@ -937,10 +937,18 @@ func optionalProof(w http.ResponseWriter, r *http.Request) (CredentialProof, boo
 
 func (a *adapter) UnlinkOIDC(w http.ResponseWriter, r *http.Request, _ api.UnlinkOIDCParams) {
 	var v api.UnlinkInput
-	if !readBody(w, r, &v, "provider", "subject", "current_password", "challenge", "totp_code", "recovery_code") {
+	if !readBody(w, r, &v, "provider", "issuer", "subject", "current_password", "challenge", "totp_code", "recovery_code") {
 		return
 	}
-	if err := a.service.UnlinkOIDC(r.Context(), v.Provider, v.Subject, cookie(r, a.token), a.proof(r), credentialInput(v.CurrentPassword, v.Challenge, v.TotpCode, v.RecoveryCode)); err != nil {
+	i := Identity{Subject: v.Subject}
+	if v.Issuer != nil {
+		if *v.Issuer == "" {
+			failure(w, ErrInvalid)
+			return
+		}
+		i.Issuer = *v.Issuer
+	}
+	if err := a.service.UnlinkOIDCIdentity(r.Context(), v.Provider, i, cookie(r, a.token), a.proof(r), credentialInput(v.CurrentPassword, v.Challenge, v.TotpCode, v.RecoveryCode)); err != nil {
 		failure(w, err)
 		return
 	}

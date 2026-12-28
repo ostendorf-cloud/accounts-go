@@ -383,7 +383,7 @@ func TestOIDCConfig(t *testing.T) {
 	enabled, f := testProvider(t, s, "https://accounts.google.com")
 	for name, change := range map[string]func(*OIDCProvider){
 		"issuer":   func(p *OIDCProvider) { p.Issuer = "http://example.org" },
-		"tenant":   func(p *OIDCProvider) { p.Issuer = microsoftBase + "common/v2.0" },
+		"tenant":   func(p *OIDCProvider) { p.Issuer = microsoftBase + "unknown/v2.0" },
 		"callback": func(p *OIDCProvider) { p.RedirectURI += "?return=other" },
 		"provider": func(p *OIDCProvider) { p.ID = "../demo" },
 		"secret":   func(p *OIDCProvider) { p.ClientSecret = "" },

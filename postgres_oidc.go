@@ -300,3 +300,74 @@ func (p postgresStore) TakeReturn(ctx context.Context, r OIDCReturn, now time.Ti
 	_, err := p.schema.Queries(p.pool).TakeReturn(ctx, db.TakeReturnParams{ID: r.ID, StateHash: a.State[:], BrowserHash: a.Browser[:], ConfigHash: a.Config[:], ExpiresAt: now})
 	return lookupError(err)
 }
+
+func (p postgresStore) MicrosoftReservation(ctx context.Context, client, subject string) (uuid.UUID, uuid.UUID, error) {
+	row, err := p.schema.Queries(p.pool).MicrosoftImport(ctx, db.MicrosoftImportParams{ClientID: client, Subject: subject})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, uuid.Nil, nil
+	}
+	return row.ID, row.AccountID, err
+}
+
+func importDigest(r db.MicrosoftIdentityImport, issuer string) [32]byte {
+	return sha256.Sum256([]byte("microsoft-import\x00" + r.ID.String() + "\x00" + r.ClientID + "\x00" + issuer + "\x00" + r.Subject))
+}
+
+func convertImport(ctx context.Context, q *db.Queries, r db.MicrosoftIdentityImport, issuer string) error {
+	var email string
+	if r.Email != nil {
+		email = *r.Email
+	}
+	if err := attach(ctx, q, r.AccountID, Identity{issuer, r.Subject}, email, r.LinkedAt); err != nil {
+		return err
+	}
+	return q.ConsumeMicrosoftImport(ctx, r.ID)
+}
+
+func (p postgresStore) LoginMicrosoftImport(ctx context.Context, c Credential, importID uuid.UUID, client string, i Identity, clock Clock, h *[32]byte, s Session, expiry time.Time) (bool, error) {
+	pending := false
+	err := p.locked(ctx, c, func(q *db.Queries) error {
+		r, err := q.LockMicrosoftImport(ctx, db.LockMicrosoftImportParams{ID: importID, AccountID: c.ID})
+		if err != nil {
+			return lookupError(err)
+		}
+		if r.ClientID != client || r.Subject != i.Subject {
+			return ErrUnauthorized
+		}
+		taken, err := q.IdentityExists(ctx, db.IdentityExistsParams{Issuer: i.Issuer, Subject: i.Subject})
+		if err != nil {
+			return err
+		}
+		if taken {
+			return ErrUnauthorized
+		}
+		e, err := q.LockFactor(ctx, c.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		now := clock.Now().UTC()
+		if !now.Before(expiry) || !now.Before(s.ExpiresAt) {
+			return ErrUnauthorized
+		}
+		if !e.ConfirmedAt.Valid {
+			if err := convertImport(ctx, q, r, i.Issuer); err != nil {
+				return err
+			}
+			return insert(ctx, q, c.ID, s)
+		}
+		if h == nil {
+			return ErrUnauthorized
+		}
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		digest := importDigest(r, i.Issuer)
+		if err = q.StartChallenge(ctx, db.StartChallengeParams{ID: id, EnrollmentID: e.ID, ChallengeHash: h[:], PasswordDigest: digest[:], CreatedAt: now, ExpiresAt: expiry}); err != nil {
+			return err
+		}
+		pending = true
+		return q.ReserveMicrosoftImport(ctx, db.ReserveMicrosoftImportParams{ID: r.ID, Issuer: &i.Issuer, ChallengeID: pgtype.UUID{Bytes: id, Valid: true}, UpdatedAt: now})
+	})
+	return pending, err
+}
