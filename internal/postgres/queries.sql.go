@@ -2097,6 +2097,17 @@ func (q *Queries) PendingMicrosoftImport(ctx context.Context, arg PendingMicroso
 	return i, err
 }
 
+const previousEmailProof = `-- name: PreviousEmailProof :one
+SELECT token_hash FROM public.email_sign_ins WHERE email_key=$1
+`
+
+func (q *Queries) PreviousEmailProof(ctx context.Context, emailKey string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, previousEmailProof, emailKey)
+	var token_hash []byte
+	err := row.Scan(&token_hash)
+	return token_hash, err
+}
+
 const pruneAuthorizations = `-- name: PruneAuthorizations :exec
 WITH retained AS (
     UPDATE public.credential_authorizations

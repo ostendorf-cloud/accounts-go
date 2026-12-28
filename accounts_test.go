@@ -1234,18 +1234,18 @@ func TestSignupAddressCaseMapping(t *testing.T) {
 
 func TestInvitedEmailPruning(t *testing.T) {
 	ctx := t.Context()
-	s, pool, _ := invitationSetup(t)
+	s, pool, g := invitationSetup(t)
 	b := new(mailbox)
 	s = emailService(t, s, b)
 	const address = "expired@example.org"
-	must(t, s.RequestEmailSignIn(ctx, address))
+	must(t, s.RequestEmailSignInInvited(ctx, address, handLink(t, s, g, invitationInput(s))))
 	b.take(t, EmailSignIn, address)
 	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(15 * time.Minute)
 
 	// A missing invitation rolls back issuance but must leave cleanup committed.
 	must(t, s.RequestEmailSignInInvited(ctx, "other@example.org", InvitedSignup{Token: session.New()}))
 	var count int
-	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM email_sign_ins").Scan(&count))
+	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM email_sign_ins) + (SELECT count(*) FROM invitation_flows)").Scan(&count))
 	if count != 0 || len(b.messages) != 0 {
 		t.Fatal("expected expired proof removed and new issuance rolled back")
 	}
@@ -1273,6 +1273,11 @@ func TestInvitedEmailSignIn(t *testing.T) {
 	}
 	old := request()
 	fresh := request()
+	var flows int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM invitation_flows WHERE kind='email'").Scan(&flows))
+	if flows != 1 {
+		t.Fatalf("got %d bindings after replacement, want one", flows)
+	}
 	_, err = s.ConfirmEmailSignIn(ctx, old)
 	expectError(t, err, ErrInvalid)
 	closed, err := s.WithSignInPolicy(SignInPolicy{SignupMode: SignupClosed})

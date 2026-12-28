@@ -43,16 +43,11 @@ func lockEmailTarget(ctx context.Context, q *db.Queries, t EmailSignInTarget) (t
 	return a.EmailVerifiedAt.Time, nil
 }
 
-// Prune outside the owner transaction so cleanup never holds a proof
-// lock while waiting for an account. Older jobs expire no later.
-func (p postgresStore) pruneEmailSignIns(ctx context.Context, now time.Time) error {
-	return p.schema.Queries(p.pool).PruneEmailSignIns(ctx, now)
-}
-
 func (p postgresStore) IssueEmailSignIn(ctx context.Context, t EmailSignInTarget, id uuid.UUID, l MailLink, clock Clock) error {
 	// Invited requests already pruned before opening the outer transaction.
-	if _, bound := p.pool.(invitationTx); !bound {
-		if err := p.pruneEmailSignIns(ctx, clock.Now()); err != nil {
+	bound, invited := p.pool.(*invitationTx)
+	if !invited {
+		if err := p.pruneLogin(ctx, "email", clock.Now()); err != nil {
 			return err
 		}
 	}
@@ -71,6 +66,11 @@ func (p postgresStore) IssueEmailSignIn(ctx context.Context, t EmailSignInTarget
 		} else {
 			param.AccountID = owner
 		}
+		// The account or proposal lock serializes replacements for this address.
+		previous, err := q.PreviousEmailProof(ctx, t.EmailKey)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		n, err := q.SaveEmailSignIn(ctx, param)
 		if err != nil {
 			return err
@@ -88,7 +88,12 @@ func (p postgresStore) IssueEmailSignIn(ctx context.Context, t EmailSignInTarget
 				return err
 			}
 		}
-		return q.PruneBindings(ctx, clock.Now())
+		if invited {
+			bound.replacedEmailProof = previous
+		} else if previous != nil {
+			return q.ForgetBinding(ctx, previous)
+		}
+		return nil
 	})
 }
 

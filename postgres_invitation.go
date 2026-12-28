@@ -17,7 +17,10 @@ import (
 
 // Nested store operations use savepoints. Only the outer commit publishes
 // the account, authentication result and application writes.
-type invitationTx struct{ pgx.Tx }
+type invitationTx struct {
+	pgx.Tx
+	replacedEmailProof []byte
+}
 
 func (t invitationTx) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	if opts.IsoLevel != pgx.ReadCommitted || opts.AccessMode != "" {
@@ -28,7 +31,15 @@ func (t invitationTx) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, 
 
 func (p postgresStore) InvitationTransaction(ctx context.Context, run func(pgx.Tx, Store, string) error) error {
 	return pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return run(tx, postgresStore{invitationTx{tx}, p.schema}, string(p.schema))
+		bound := &invitationTx{Tx: tx}
+		if err := run(tx, postgresStore{bound, p.schema}, string(p.schema)); err != nil {
+			return err
+		}
+		// Take the old flow lock only after locking the invitation, as deletion does.
+		if bound.replacedEmailProof != nil {
+			return p.schema.Queries(tx).ForgetBinding(ctx, bound.replacedEmailProof)
+		}
+		return nil
 	})
 }
 
@@ -355,12 +366,29 @@ func (w invitationWork) bind(ctx context.Context, r invitationState, kind string
 	return w.BindInvitation(ctx, db.BindInvitationParams{ID: id, InvitationID: r.ID, Kind: kind, BindingHash: d[:], ProofHash: r.proof, CreatedAt: now, ExpiresAt: expiry})
 }
 
-func (s *Service) bindLogin(ctx context.Context, ref invitationRef, kind, key string, d [32]byte, expiry time.Time, save func(Store) error) error {
-	return s.invitationWork(ctx, func(w invitationWork) error {
-		if err := save(w.store); err != nil {
+// Commit global cleanup before waiting for an account or invitation lock.
+func (p postgresStore) pruneLogin(ctx context.Context, kind string, now time.Time) error {
+	q := p.schema.Queries(p.pool)
+	if kind == "oidc" {
+		if err := pruneProvider(ctx, q, now); err != nil {
 			return err
 		}
-		if err := w.PruneBindings(ctx, s.cfg.Clock.Now()); err != nil {
+	} else if err := q.PruneEmailSignIns(ctx, now); err != nil {
+		return err
+	}
+	return q.PruneBindings(ctx, now)
+}
+
+func (s *Service) bindLogin(ctx context.Context, ref invitationRef, kind, key string, d [32]byte, expiry time.Time, save func(Store) error) error {
+	if cleaner, ok := s.cfg.Store.(interface {
+		pruneLogin(context.Context, string, time.Time) error
+	}); ok {
+		if err := cleaner.pruneLogin(ctx, kind, s.cfg.Clock.Now()); err != nil {
+			return err
+		}
+	}
+	return s.invitationWork(ctx, func(w invitationWork) error {
+		if err := save(w.store); err != nil {
 			return err
 		}
 		r, err := w.resolve(ctx, ref, true)

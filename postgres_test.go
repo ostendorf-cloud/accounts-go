@@ -244,7 +244,6 @@ func checkStorage(t *testing.T, name string) {
  (SELECT jsonb_agg(to_jsonb(r)) FROM invitation_acceptances r),
  (SELECT jsonb_agg(to_jsonb(r)) FROM invitation_flows r),
  (SELECT jsonb_agg(to_jsonb(r)) FROM microsoft_identity_imports r),
-
  (SELECT jsonb_agg(to_jsonb(r)) FROM oidc_returns r),
  (SELECT jsonb_agg(to_jsonb(k) ORDER BY credential_id) FROM passkey_credentials k),
  (SELECT jsonb_agg(to_jsonb(p) ORDER BY browser_hash) FROM passkey_ceremonies p),

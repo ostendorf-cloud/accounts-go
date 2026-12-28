@@ -476,6 +476,9 @@ SELECT id,email,email_verified_at,deleted_at FROM public.accounts WHERE email_ke
 -- name: PruneEmailSignIns :exec
 DELETE FROM public.email_sign_ins WHERE expires_at <= $1;
 
+-- name: PreviousEmailProof :one
+SELECT token_hash FROM public.email_sign_ins WHERE email_key=$1;
+
 -- name: SaveEmailSignIn :execrows
 INSERT INTO public.email_sign_ins AS old
 (id,email_key,email,account_id,proposed_id,token_hash,created_at,updated_at,expires_at)

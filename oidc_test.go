@@ -827,6 +827,33 @@ func TestMicrosoftPolicyChange(t *testing.T) {
 	must(t, open.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}))
 }
 
+func TestInvitedProviderPruning(t *testing.T) {
+	ctx := t.Context()
+	base, pool, g := invitationSetup(t)
+	s, _ := testProvider(t, base, "https://accounts.google.com")
+	s, err := s.WithOIDCReturn("/resume")
+	must(t, err)
+	start := func(input InvitedSignup) error {
+		var id uuid.UUID
+		_, _, err := s.startProvider(ctx, "demo", "", nil, "login", "", CredentialProof{}, &id, &input)
+		return err
+	}
+	check := func(want int) {
+		t.Helper()
+		var attempts, returns, flows int
+		must(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM oidc_attempts),
+			(SELECT count(*) FROM oidc_returns), (SELECT count(*) FROM invitation_flows)`).Scan(&attempts, &returns, &flows))
+		if attempts != want || returns != want || flows != want {
+			t.Fatalf("got %d attempts, %d returns and %d flows, want %d each", attempts, returns, flows, want)
+		}
+	}
+	must(t, start(handLink(t, s, g, invitationInput(s))))
+	check(1)
+	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(5 * time.Minute)
+	expectError(t, start(InvitedSignup{Token: session.New()}), ErrInvitationInvalid)
+	check(0)
+}
+
 func TestInvitedProvider(t *testing.T) {
 	ctx := t.Context()
 	base, pool, g := invitationSetup(t)
