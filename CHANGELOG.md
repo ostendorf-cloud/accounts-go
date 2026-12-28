@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.4.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.3.0...v0.4.0) (2026-12-28)
+
+### Features
+
+- add invitations by link and email ([#24](https://github.com/ostendorf-cloud/accounts-go/pull/24))
+- add email link sign-in ([#23](https://github.com/ostendorf-cloud/accounts-go/pull/23))
+- **oidc:** support Microsoft accounts across tenants ([#22](https://github.com/ostendorf-cloud/accounts-go/pull/22))
+- **postgres:** isolate account storage by schema ([#20](https://github.com/ostendorf-cloud/accounts-go/pull/20))
+
 ## [v0.3.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.2.0...v0.3.0) (2026-12-28)
 
 ### Features
