@@ -587,6 +587,8 @@ grants before resuming.
 2. In Authorize, check the admitted issuer and operation. Check the proposed
    labels, address and payload on create. Only approve public labels. List
    checks the issuer with a nil object and each stored invitation separately.
+   List omits denied rows. Follow next_cursor even on an empty page until
+   the cursor is empty. It tracks the last row examined.
    Revoke checks the stored object. Only the issuer manages an invitation.
 3. In Apply, use the supplied pgx transaction for app SQL. Use Acceptance.ID
    as a unique grant ID. Treat Payload as untrusted JSON. Never commit, roll
@@ -600,6 +602,11 @@ grants before resuming.
    enabled methods independently. The `signup` flag permits ordinary signup.
    Rate limit each invitation operation by client and purpose in Allow.
    Limit delivery separately by normalized address.
+
+   During a transaction, the service calls Authorize for revocation,
+   Admit for redemption and Allow for the confirmation address. These
+   callbacks must never acquire another connection from the same pool.
+   Log any Apply failure safely in the app. The service hides its cause.
 
 For the [basic example](../examples/basic/main.go), create an account
 first. Create this app table and grant the app access to it.
@@ -635,7 +642,9 @@ Supply the app page at `https://localhost:8443/join` separately.
    immediately. POST the token to `/v1/invitations/preview`. Render
    inviter and purpose as text. Stop for invalid, expired, exhausted or
    revoked links. Show the current account and allow switching on mismatch.
-   Preview and opening the page never spend a use.
+   With a token, a stale session or denied admission gives the same preview
+   as an anonymous request. Resuming without a token requires a live,
+   admitted session. Preview and opening the page never spend a use.
 3. A forwarded mailed link still proves the bound address. An unaddressed
    hand link verifies nothing. An addressed hand link needs a verified
    matching account, matching email sign-in or independent proof. For

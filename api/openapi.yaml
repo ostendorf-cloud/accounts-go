@@ -43,7 +43,7 @@ paths:
       tags: [Accounts]
       operationId: ListInvitations
       summary: List your invitations
-      description: List invitations from the admitted issuer in ascending UUID order. Pass next_cursor as cursor. An empty next_cursor ends the list. A partially used open link appears in both lists.
+      description: List invitations from the admitted issuer in ascending UUID order. Pass next_cursor as cursor even when authorization filters out every item. An empty next_cursor ends the list. A partially used open link appears in both lists.
       security:
         - Session: []
       parameters:
@@ -67,7 +67,7 @@ paths:
           description: The nonempty next_cursor from the previous page.
           schema:
             type: string
-          example: 54e54171-64ac-4739-a5b1-bb88ee9a78a3
+          example: 019524ab-64ac-7739-a5b1-bb88ee9a78a3
       responses:
         '200':
           description: List your invitations.
@@ -182,7 +182,7 @@ paths:
       tags: [Accounts]
       operationId: PreviewInvitation
       summary: Check an invitation
-      description: Read without spending. Supply the session to check the current address or resume after login.
+      description: Read without spending. Supply the session to check the current address or resume after login. With a token, an invalid or unadmitted session gives anonymous preview.
       security: []
       parameters:
         - $ref: '#/components/parameters/Origin'

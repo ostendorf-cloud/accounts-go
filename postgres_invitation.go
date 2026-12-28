@@ -64,9 +64,6 @@ func (s *Service) withActor(ctx context.Context, c Credential, h [32]byte, run f
 		if !s.cfg.Clock.Now().Before(auth.ExpiresAt) {
 			return ErrUnauthorized
 		}
-		if !s.cfg.Admit(ctx, c.Account) {
-			return ErrForbidden
-		}
 		w.actor = auth
 		if err = run(w); err != nil {
 			return err
@@ -87,10 +84,10 @@ func proposal(r db.Invitation) *ManagedInvitation {
 }
 
 func (s *Service) saveInvitation(ctx context.Context, c Credential, h [32]byte, m InvitationMetadata, v InvitationInput, d [32]byte) error {
+	if !s.invitations.Authorize(ctx, c.Account, "create", &ManagedInvitation{m, v.Email, v.Payload}) {
+		return ErrForbidden
+	}
 	return s.withActor(ctx, c, h, func(w invitationWork) error {
-		if !s.invitations.Authorize(ctx, c.Account, "create", &ManagedInvitation{m, v.Email, v.Payload}) {
-			return ErrForbidden
-		}
 		if !s.cfg.Clock.Now().Before(m.ExpiresAt) {
 			return ErrInvalid
 		}
@@ -99,29 +96,27 @@ func (s *Service) saveInvitation(ctx context.Context, c Credential, h [32]byte, 
 }
 
 func (s *Service) invitationPage(ctx context.Context, c Credential, h [32]byte, used bool, limit int32, after uuid.UUID) (InvitationPage, error) {
-	page := InvitationPage{Items: []InvitationMetadata{}}
+	if !s.invitations.Authorize(ctx, c.Account, "list", nil) {
+		return InvitationPage{}, ErrForbidden
+	}
+	var rows []db.Invitation
 	err := s.withActor(ctx, c, h, func(w invitationWork) error {
-		if !s.invitations.Authorize(ctx, c.Account, "list", nil) {
-			return ErrForbidden
-		}
-		rows, err := w.InvitationPage(ctx, db.InvitationPageParams{IssuerID: c.ID, ID: after, Used: used, AtTime: s.cfg.Clock.Now(), PageSize: limit + 1})
-		if err != nil {
-			return err
-		}
-		if len(rows) > int(limit) {
-			rows = rows[:limit]
-			page.NextCursor = rows[limit-1].ID.String()
-		}
-		for _, r := range rows {
-			if !s.invitations.Authorize(ctx, c.Account, "list", proposal(r)) {
-				return ErrForbidden
-			}
-			page.Items = append(page.Items, metadata(r))
-		}
-		return nil
+		var err error
+		rows, err = w.InvitationPage(ctx, db.InvitationPageParams{IssuerID: c.ID, ID: after, Used: used, AtTime: s.cfg.Clock.Now(), PageSize: limit + 1})
+		return err
 	})
 	if err != nil {
 		return InvitationPage{}, err
+	}
+	page := InvitationPage{Items: []InvitationMetadata{}}
+	if len(rows) > int(limit) {
+		rows = rows[:limit]
+		page.NextCursor = rows[limit-1].ID.String()
+	}
+	for _, r := range rows {
+		if s.invitations.Authorize(ctx, c.Account, "list", proposal(r)) {
+			page.Items = append(page.Items, metadata(r))
+		}
 	}
 	return page, nil
 }

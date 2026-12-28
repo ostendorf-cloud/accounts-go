@@ -74,6 +74,8 @@ type ManagedInvitation struct {
 
 // InvitationConfig fixes the destination and app policy. Authorize receives
 // create, list or revoke. List uses a nil input for the issuer-wide check.
+// Revoke calls Authorize inside the transaction. It must not acquire another
+// connection from the same pool.
 // Apply must use only tx and must never commit it or cause external effects.
 type InvitationConfig struct {
 	Destination string
@@ -270,7 +272,10 @@ func (s *Service) PreviewInvitation(ctx context.Context, token string, v Invited
 	if token != "" {
 		c, h, err = s.authorize(ctx, token, nil)
 		if err != nil {
-			return InvitationPreview{}, err
+			if v.Token == "" || !(errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden)) {
+				return InvitationPreview{}, err
+			}
+			c, h = Credential{}, [32]byte{}
 		}
 	}
 	ref, err := continuation(v, h)

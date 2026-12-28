@@ -356,6 +356,44 @@ func TestInvitationDeliveryFailure(t *testing.T) {
 	}
 }
 
+func TestInvitationFilteredPage(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	checkPool := func() {
+		t.Helper()
+		if pool.Stat().AcquiredConns() != 0 {
+			t.Fatal("management policy holds a connection")
+		}
+	}
+	s.cfg.Admit = func(context.Context, Account) bool {
+		checkPool()
+		return true
+	}
+	s.invitations.Authorize = func(_ context.Context, _ Account, op string, v *ManagedInvitation) bool {
+		if op != "revoke" {
+			checkPool()
+		}
+		return op != "list" || v == nil || v.Purpose != "Hidden"
+	}
+	v := invitationInput(s)
+	v.Purpose = "Hidden"
+	hidden, err := s.CreateInvitation(ctx, g.Token, g.CSRF, v)
+	must(t, err)
+	visible, err := s.CreateInvitation(ctx, g.Token, g.CSRF, invitationInput(s))
+	must(t, err)
+	page, err := s.ListInvitations(ctx, g.Token, "open", 1, "")
+	must(t, err)
+	if len(page.Items) != 0 || page.NextCursor != hidden.Invitation.Id.String() {
+		t.Fatal("filtered page did not advance")
+	}
+	page, err = s.ListInvitations(ctx, g.Token, "open", 1, page.NextCursor)
+	must(t, err)
+	if len(page.Items) != 1 || page.Items[0].Id != visible.Invitation.Id || page.NextCursor != "" {
+		t.Fatal("missing authorized invitation")
+	}
+	must(t, s.RevokeInvitation(ctx, g.Token, g.CSRF, visible.Invitation.Id))
+}
+
 func TestInvitationHTTP(t *testing.T) {
 	base, _, g := invitationSetup(t)
 	b := new(mailbox)
@@ -395,7 +433,19 @@ func TestInvitationHTTP(t *testing.T) {
 		t.Fatal("repeated hand link")
 	}
 	proof := `{"token":"` + token + `"}`
-	call("POST", "invitations/preview", proof, Grant{}, 200)
+	anonymous := call("POST", "invitations/preview", proof, Grant{}, 200)
+	stale := Grant{Token: session.New()}
+	if call("POST", "invitations/preview", proof, stale, 200) != anonymous {
+		t.Fatal("stale session changed preview")
+	}
+	call("POST", "invitations/preview", "{}", stale, 401)
+	admit := s.cfg.Admit
+	s.cfg.Admit = func(context.Context, Account) bool { return false }
+	if call("POST", "invitations/preview", proof, g, 200) != anonymous {
+		t.Fatal("denied session changed preview")
+	}
+	call("POST", "invitations/preview", "{}", g, 403)
+	s.cfg.Admit = admit
 	call("POST", "invitations/accept", proof, g, 204)
 	call("POST", "invitations/accept", proof, g, 204)
 	call("DELETE", "invitations/"+hand.Invitation.Id.String(), "", g, 204)

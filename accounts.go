@@ -29,8 +29,14 @@ type Clock interface{ Now() time.Time }
 // the normalized email key before expensive work. Passkey login charges
 // "passkey" at begin and finish. OIDC charges "oidc" at start and callback.
 // Mail requests charge the address key. Redemption charges "confirmation",
-// "password_reset" or "email_sign_in". Include client identity in the limit. With mail,
+// "password_reset" or "email_sign_in". Invitations charge "invitation_create",
+// "invitation_list", "invitation_revoke", "invitation_preview", "invitation_accept",
+// "invitation_redeem" and "invitation_confirmation".
+// Include client identity in the limit. With mail,
 // Admit must also work in a background context without a browser session.
+// Invitation writes call Admit at redemption and Allow for the confirmation
+// address inside a transaction. Neither may take another connection from
+// the same pool during those calls.
 type Config struct {
 	// FreshAuthMaxAge defaults to ten minutes. Negative values are invalid.
 	FreshAuthMaxAge time.Duration
