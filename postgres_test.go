@@ -1821,3 +1821,72 @@ func TestInvitationUpgrade(t *testing.T) {
 		t.Fatal("lost upgraded invitation")
 	}
 }
+
+func TestInvitationWriteFailures(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	s, f := testProvider(t, s, "https://accounts.google.com")
+	input := handLink(t, s, g, invitationInput(s))
+	for _, tc := range []struct{ name, refuse, restore string }{
+		{"account", "ALTER TABLE accounts ADD CONSTRAINT refuse CHECK (false) NOT VALID", "ALTER TABLE accounts DROP CONSTRAINT refuse"},
+		{"identity", "ALTER TABLE oidc_identities ADD CONSTRAINT refuse CHECK (false) NOT VALID", "ALTER TABLE oidc_identities DROP CONSTRAINT refuse"},
+		{"session", "ALTER TABLE sessions ADD CONSTRAINT refuse CHECK (false) NOT VALID", "ALTER TABLE sessions DROP CONSTRAINT refuse"},
+		{"grant", "ALTER TABLE grants ADD CONSTRAINT refuse CHECK (false) NOT VALID", "ALTER TABLE grants DROP CONSTRAINT refuse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := pool.Exec(ctx, tc.refuse)
+			must(t, err)
+			start, err := s.StartOIDCInvited(ctx, "demo", input)
+			must(t, err)
+			f.prepare(t, start.URL)
+			grant, err := s.CompleteOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved")
+			if err == nil || grant.Token != "" {
+				t.Fatal("failed write issued a session")
+			}
+			_, err = pool.Exec(ctx, tc.restore)
+			must(t, err)
+			var clean bool
+			must(t, pool.QueryRow(ctx, `SELECT uses=0 AND (SELECT count(*) FROM accounts)=1 AND (SELECT count(*) FROM sessions)=1
+ AND NOT EXISTS(TABLE oidc_identities) AND NOT EXISTS(TABLE invitation_acceptances) AND NOT EXISTS(TABLE grants) FROM invitations`).Scan(&clean))
+			if !clean {
+				t.Fatal("partial invited signup")
+			}
+		})
+	}
+}
+
+func TestInvitationWithdrawalRace(t *testing.T) {
+	for _, op := range []string{"revoke", "delete"} {
+		t.Run(op, func(t *testing.T) {
+			ctx := t.Context()
+			base, pool, g := invitationSetup(t)
+			s := deleting(t, base)
+			member, err := s.Signup(ctx, "member@example.org", factorPassword)
+			must(t, err)
+			input := handLink(t, s, g, invitationInput(s))
+			list, err := s.ListInvitations(ctx, g.Token, "open", 1, "")
+			must(t, err)
+			id := list.Items[0].Id
+			ready := make(chan struct{})
+			result := make(chan error, 1)
+			go func() {
+				<-ready
+				result <- s.AcceptInvitation(ctx, member.Token, member.CSRF, input)
+			}()
+			close(ready)
+			if op == "revoke" {
+				must(t, s.RevokeInvitation(ctx, g.Token, g.CSRF, id))
+			} else {
+				must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+			}
+			accepted := <-result
+			var n int
+			must(t, pool.QueryRow(ctx, `SELECT uses FROM invitations WHERE revoked_at IS NOT NULL AND uses=(SELECT count(*) FROM grants) AND uses=(SELECT count(*) FROM invitation_acceptances)`).Scan(&n))
+			if n == 0 {
+				expectError(t, accepted, ErrInvitationRevoked)
+			} else {
+				must(t, accepted)
+			}
+		})
+	}
+}
