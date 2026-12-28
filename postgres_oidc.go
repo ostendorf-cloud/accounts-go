@@ -15,23 +15,55 @@ import (
 )
 
 func (p postgresStore) SaveAttempt(ctx context.Context, a OIDCAttempt, c Credential, h [32]byte, clock Clock, op CredentialOperation, auth Authorization) error {
+	return p.saveAttempt(ctx, a, c, h, clock, op, auth, nil)
+}
+
+func (p postgresStore) SaveReturn(ctx context.Context, r OIDCReturn, c Credential, clock Clock, op CredentialOperation, auth Authorization) error {
+	return p.saveAttempt(ctx, r.Attempt, c, r.SessionHash, clock, op, auth, &r)
+}
+
+func (p postgresStore) saveAttempt(ctx context.Context, a OIDCAttempt, c Credential, h [32]byte, clock Clock, op CredentialOperation, auth Authorization, r *OIDCReturn) error {
 	q := db.New(p.pool)
 	if err := q.PruneOIDC(ctx, a.CreatedAt); err != nil {
 		return err
 	}
 	params := db.SaveOIDCParams{StateHash: a.State[:], BrowserHash: a.Browser[:], NonceHash: a.Nonce[:], ConfigHash: a.Config[:], ProviderID: a.Provider, Issuer: a.Issuer, ClientID: a.ClientID, RedirectUri: a.RedirectURI, Kind: a.Kind, Method: a.Method, Verifier: a.Verifier, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt}
-	if a.Kind == "login" {
-		return q.SaveOIDC(ctx, params)
+	if err := q.PruneReturns(ctx, a.CreatedAt); err != nil {
+		return err
 	}
-	return p.start(ctx, c, h, clock, a.Kind, op, auth, a.State, a.ExpiresAt, func(q *db.Queries, id uuid.UUID) error {
-		params.AccountID = pgtype.UUID{Bytes: c.ID, Valid: true}
-		params.SessionID = pgtype.UUID{Bytes: id, Valid: true}
-		return q.SaveOIDC(ctx, params)
-	})
+	save := func(q *db.Queries, id uuid.UUID) error {
+		if a.Kind != "login" {
+			params.AccountID = pgtype.UUID{Bytes: c.ID, Valid: true}
+			params.SessionID = pgtype.UUID{Bytes: id, Valid: true}
+		}
+		if err := q.SaveOIDC(ctx, params); err != nil || r == nil {
+			return err
+		}
+		v := db.SaveReturnParams{ID: r.ID, StateHash: a.State[:], BrowserHash: a.Browser[:], ConfigHash: a.Config[:], ProviderID: a.Provider, LandingPath: r.Path, Kind: a.Kind, AccountID: params.AccountID, SessionID: params.SessionID, CreatedAt: a.CreatedAt, Deadline: a.ExpiresAt}
+		if h != ([32]byte{}) {
+			v.SessionHash = h[:]
+		}
+		if a.Kind == "credential" {
+			operation := string(op)
+			v.Operation = &operation
+		}
+		return q.SaveReturn(ctx, v)
+	}
+	if a.Kind == "login" {
+		if r == nil {
+			return save(q, uuid.Nil)
+		}
+		return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error { return save(db.New(tx), uuid.Nil) })
+	}
+	return p.start(ctx, c, h, clock, a.Kind, op, auth, a.State, a.ExpiresAt, save)
 }
 
 func (p postgresStore) TakeAttempt(ctx context.Context, id string, state, browser [32]byte, now time.Time) (OIDCAttempt, error) {
-	r, err := db.New(p.pool).ConsumeOIDC(ctx, db.ConsumeOIDCParams{StateHash: state[:], BrowserHash: browser[:], ProviderID: id, ExpiresAt: now})
+	return consumeAttempt(ctx, db.New(p.pool), id, state, browser, now, false)
+}
+
+func consumeAttempt(ctx context.Context, q *db.Queries, id string, state, browser [32]byte, now time.Time, redirect bool) (OIDCAttempt, error) {
+	r, err := q.ConsumeOIDC(ctx, db.ConsumeOIDCParams{StateHash: state[:], BrowserHash: browser[:], ProviderID: id, ExpiresAt: now, IsReturn: redirect})
 	if err != nil {
 		return OIDCAttempt{}, lookupError(err)
 	}
@@ -112,6 +144,10 @@ func identityDigest(i Identity, at time.Time) [32]byte {
 }
 
 func (p postgresStore) LoginIdentity(ctx context.Context, c Credential, i Identity, clock Clock, h *[32]byte, s Session) (bool, error) {
+	return p.LoginReturnIdentity(ctx, c, i, clock, h, s, s.CreatedAt.Add(5*time.Minute))
+}
+
+func (p postgresStore) LoginReturnIdentity(ctx context.Context, c Credential, i Identity, clock Clock, h *[32]byte, s Session, expiry time.Time) (bool, error) {
 	pending := false
 	err := p.locked(ctx, c, func(q *db.Queries) error {
 		owner, err := q.IdentityOwner(ctx, db.IdentityOwnerParams{Issuer: i.Issuer, Subject: i.Subject})
@@ -129,7 +165,6 @@ func (p postgresStore) LoginIdentity(ctx context.Context, c Credential, i Identi
 			return insert(ctx, q, c.ID, s)
 		}
 		now := clock.Now()
-		expiry := s.CreatedAt.Add(5 * time.Minute)
 		if h == nil || !now.Before(expiry) {
 			return ErrUnauthorized
 		}
@@ -205,4 +240,63 @@ func (p postgresStore) SignInSnapshot(ctx context.Context, id uuid.UUID, h [32]b
 		return nil
 	})
 	return m, err
+}
+
+func (p postgresStore) ClaimReturn(ctx context.Context, id string, state, browser [32]byte, now time.Time) (OIDCReturn, error) {
+	var result OIDCReturn
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		a, err := consumeAttempt(ctx, q, id, state, browser, now, true)
+		if err != nil {
+			return err
+		}
+		r, err := q.ClaimReturn(ctx, db.ClaimReturnParams{StateHash: state[:], UpdatedAt: now})
+		if err != nil {
+			return lookupError(err)
+		}
+		result = OIDCReturn{Attempt: a, ID: r.ID, Path: r.LandingPath, Phase: "verifying"}
+		return nil
+	})
+	return result, err
+}
+
+func (p postgresStore) FinishReturn(ctx context.Context, r OIDCReturn, now time.Time) error {
+	v := db.FinishReturnParams{ID: r.ID, Phase: r.Phase, UpdatedAt: now, RetrieveUntil: now.Add(time.Minute)}
+	if r.Phase == "ready" {
+		v.Issuer, v.Subject = &r.Identity.Issuer, &r.Identity.Subject
+		if r.Email != "" {
+			v.Email = &r.Email
+		}
+	}
+	n, err := db.New(p.pool).FinishReturn(ctx, v)
+	if err == nil && n != 1 {
+		return ErrUnauthorized
+	}
+	return err
+}
+
+func (p postgresStore) FindReturn(ctx context.Context, id uuid.UUID, browser [32]byte, now time.Time) (OIDCReturn, error) {
+	v, err := db.New(p.pool).FindReturn(ctx, db.FindReturnParams{ID: id, BrowserHash: browser[:], ExpiresAt: now})
+	if err != nil {
+		return OIDCReturn{}, lookupError(err)
+	}
+	a := OIDCAttempt{State: [32]byte(v.StateHash), Browser: browser, Config: [32]byte(v.ConfigHash), Provider: v.ProviderID, Kind: v.Kind, AccountID: v.AccountID.Bytes, SessionID: v.SessionID.Bytes, CreatedAt: v.CreatedAt, ExpiresAt: v.Deadline}
+	r := OIDCReturn{ID: id, Attempt: a, Path: v.LandingPath, Phase: v.Phase}
+	copy(r.SessionHash[:], v.SessionHash)
+	if v.Operation != nil {
+		r.Operation = CredentialOperation(*v.Operation)
+	}
+	if v.Issuer != nil {
+		r.Identity = Identity{*v.Issuer, *v.Subject}
+	}
+	if v.Email != nil {
+		r.Email = *v.Email
+	}
+	return r, nil
+}
+
+func (p postgresStore) TakeReturn(ctx context.Context, r OIDCReturn, now time.Time) error {
+	a := r.Attempt
+	_, err := db.New(p.pool).TakeReturn(ctx, db.TakeReturnParams{ID: r.ID, StateHash: a.State[:], BrowserHash: a.Browser[:], ConfigHash: a.Config[:], ExpiresAt: now})
+	return lookupError(err)
 }

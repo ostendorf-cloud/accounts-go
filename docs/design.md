@@ -24,7 +24,7 @@ against the session for authenticated changes. The only GET that changes
 state is `/v1/oidc/{provider}/callback`. It can sign in, link an identity
 or issue a credential or deletion challenge. Links and proofs depend on
 the original session. The Secure HttpOnly host proof at / uses the same
-expiry rules with a five-minute deadline. Only a match on provider, state
+expiry rules with a five-minute deadline. In direct mode only a match on provider, state
 and browser proof consumes the attempt and clears the cookie, even on
 denial or exchange failure.
 
@@ -162,7 +162,9 @@ even for the session you keep.
    Use the same browser steps as for deletion under
    `/v1/accounts/current/credential-changes`. The provider must sign
    auth_time within the flow. CompleteOIDC returns a *CredentialChallenge
-   error. HTTP returns 202. Send the challenge in CredentialProof.Challenge
+   error. In direct mode the callback returns 202 with the challenge.
+   In redirect mode the callback returns 303 and the result POST returns
+   202 with the challenge. Send it in CredentialProof.Challenge
    or JSON `challenge` in the same session before five minutes elapse
    from the start. Deletion always needs its own proof.
 4. If enrolled, add a fresh code in CredentialProof.Factor or JSON
@@ -245,16 +247,17 @@ Stop traffic before rollback. Each rollback moves one group of tables.
 
 | Step | Tables | Schema |
 | --- | --- | --- |
-| 1 | account_profiles | accounts_go_account_profiles_rollback |
-| 2 | oidc_identity_emails | accounts_go_identity_emails_rollback |
-| 3 | credential_authorizations | accounts_go_credential_authorizations_rollback |
-| 4 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
-| 5 | api_keys | accounts_go_api_keys_rollback |
-| 6 | account_mail_tokens | accounts_go_mail_rollback |
-| 7 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
-| 8 | Passkey tables | accounts_go_passkey_rollback |
-| 9 | TOTP tables | accounts_go_totp_rollback |
-| 10 | Foundation tables | accounts_go_rollback |
+| 1 | oidc_returns | accounts_go_oidc_returns_rollback |
+| 2 | account_profiles | accounts_go_account_profiles_rollback |
+| 3 | oidc_identity_emails | accounts_go_identity_emails_rollback |
+| 4 | credential_authorizations | accounts_go_credential_authorizations_rollback |
+| 5 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
+| 6 | api_keys | accounts_go_api_keys_rollback |
+| 7 | account_mail_tokens | accounts_go_mail_rollback |
+| 8 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
+| 9 | Passkey tables | accounts_go_passkey_rollback |
+| 10 | TOTP tables | accounts_go_totp_rollback |
+| 11 | Foundation tables | accounts_go_rollback |
 
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
@@ -353,6 +356,56 @@ Rotate within six months (at most 180 days here) and rebuild the service.
 Apple uses form_post with its own Origin and a SameSite=None browser
 proof. This flow has no PKCE for Apple. All other providers must enforce
 S256 and return by GET with a SameSite=Lax proof.
+
+### Return to the app after provider sign-in
+
+Reserve public.oidc_returns and accounts_go_oidc_returns_rollback. Run
+Migrate and upgrade every replica before enabling redirects. Stop traffic
+before rollback. The first step moves pending and completed results to
+the restricted schema. Restore with Migrate before resuming traffic.
+
+1. After WithOIDC, keep the service returned by
+   `WithOIDCReturn("/app/resume")`. Use the same path on every replica.
+   Include the app mount prefix. Keep the registered callback under
+   `/auth` in the example above. Serve the landing page on the HTTPS
+   origin passed to Handler. Use a clean absolute path with no query,
+   fragment or escapes. Without this option the result route is disabled.
+2. Add `"redirect": true` to the provider start for login, signup, linking,
+   credential confirmation or deletion. Omit it for direct JSON. Keep
+   attempt_id with the operation in this tab only. Navigate to
+   authorization_url. A later start replaces the shared browser cookie,
+   even for another provider. The callback and result leave it to expire.
+3. Follow the callback's 303 with GET, including after Apple POST.
+   The callback records the outcome without changing the account.
+   From the landing page POST `{"attempt_id":"…"}` as JSON to
+   `/auth/v1/oidc/results` with the exact app Origin and cookies.
+   Keep the same session state as at start. For authenticated operations
+   include the original session and copy the CSRF cookie to X-CSRF-Token.
+   Redeem within one minute of verification and before five minutes
+   from start. Both deadlines are exclusive.
+4. Clear the tab context. A 200 returns the account and sets session
+   cookies. A 204 confirms linking. For 202 check kind, challenge and
+   expires_at. Continue login with CompleteLogin. For credential, match
+   operation to the intended change. For credential and deletion, submit
+   the proof with the separate action before the original deadline.
+5. Handle 403 oidc_refused as cancellation, 502 oidc_failed as provider
+   failure and 410 oidc_stale as an unavailable result. Restart after
+   a lost redirect. If redemption loses its response, check the current
+   session or linked identities first. Never replay a proof or result.
+
+Keep protocol parameters on the registered callback. Never forward them
+to the app page or browser storage. Exclude callback queries, bodies,
+authorization URLs, cookies and responses from app and proxy logs and
+telemetry. Rate limit starts, callbacks and redemption.
+
+Custom stores need OIDCReturnStore only for redirects. Save the attempt
+and binding together. Exclude redirects from TakeAttempt. Claim once
+before exchange and finish once with a verified identity or failure.
+Keep only digests of browser and session credentials. Match the ID,
+browser, configuration and expiry when spending the result atomically
+before account work. Recheck session ownership and operation. Limit
+login challenges to the original deadline. Prune expired rows and remove
+account data during cleanup.
 
 ## Account mail
 
@@ -469,8 +522,10 @@ writes and coordinate app cleanup with in-flight work.
 4. For a linked provider, use StartDeletionOIDC or POST the provider ID
    as JSON to `/oidc/start` under the deletion path. Navigate to the
    authorization URL. CompleteOIDC returns a *DeletionChallenge error
-   on successful verification. The browser callback returns 202 with
-   the challenge. The issuer and subject must match. The signed auth_time
+   on successful verification. In direct mode the callback returns
+   202 with the challenge. In redirect mode the callback returns 303
+   and the result POST returns 202 with the challenge.
+   The issuer and subject must match. The signed auth_time
    must fall between the start of the flow and verification. Providers
    that cannot establish freshness cannot authorize deletion.
 5. Call DeleteAccount or POST JSON to the deletion path itself. For a
@@ -512,7 +567,8 @@ them before resuming traffic and cleanup.
 2. Keep the service returned by WithProfiles. Pass a policy that checks the
    viewer against the target UUID on every picture request. The
    [example](../examples/basic/main.go) allows only the owner.
-   With OIDC, login also requests the profile scope when discovery lists it,
+   Redirect login skips the profile scope and leaves the name unset.
+   Direct OIDC login requests the profile scope when discovery lists it,
    except for Apple. This can prompt for consent. Only a new account takes
    a valid name from the verified ID token. Later logins and links leave
    the name alone. The library ignores provider pictures.

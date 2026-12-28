@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -657,6 +659,8 @@ func TestOIDCHTTP(t *testing.T) {
 			base, err := NewWithTOTP(config(NewPostgres(database(t))), testKeys())
 			must(t, err)
 			s, f := testProvider(t, base, issuer)
+			s, err = deleting(t, s).WithOIDCReturn("/app/resume")
+			must(t, err)
 			_, err = s.Handler(appOrigin, "__Host-oidc", "__Host-proof")
 			expectError(t, err, ErrInvalid)
 			h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
@@ -665,6 +669,9 @@ func TestOIDCHTTP(t *testing.T) {
 			const link = "/v1/accounts/current/oidc/start"
 			const path = "/v1/oidc/demo/callback"
 			const choice = `{"provider":"demo"}`
+			const results = "/v1/oidc/results"
+			var redirect bool
+			var body string
 			var current Grant
 			var browser *http.Cookie
 			var pair []*http.Cookie
@@ -689,7 +696,10 @@ func TestOIDCHTTP(t *testing.T) {
 						}
 					}
 				}
-				if strings.HasPrefix(target, "/v1/accounts/current/") && current.Token != "" {
+				if target == results && browser != nil {
+					r.AddCookie(browser)
+				}
+				if (target == results || target == login || strings.HasPrefix(target, "/v1/accounts/current/")) && current.Token != "" {
 					r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: current.Token})
 					r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: current.CSRF})
 					r.Header.Set("X-CSRF-Token", current.CSRF)
@@ -719,9 +729,18 @@ func TestOIDCHTTP(t *testing.T) {
 				if strings.Contains(target, "credential-changes") {
 					input = `{"provider":"demo","operation":"link_oidc"}`
 				}
+				if redirect {
+					input = strings.TrimSuffix(input, "}") + `,"redirect":true}`
+				}
 				res := call("POST", target, appOrigin, input, 200)
 				var data api.Authorization
 				must(t, json.NewDecoder(res.Body).Decode(&data))
+				if redirect != (data.AttemptId != nil) {
+					t.Fatal("wrong callback mode")
+				}
+				if redirect {
+					body = `{"attempt_id":"` + data.AttemptId.String() + `"}`
+				}
 				f.prepare(t, data.AuthorizationUrl)
 				if len(res.Cookies()) != 1 {
 					t.Fatal("start cookie")
@@ -799,14 +818,73 @@ func TestOIDCHTTP(t *testing.T) {
 			f.claims["sub"] = "second"
 			state = start(link)
 			finish(state+"&code=approved", 204)
+			redirect = true
+			f.claims["sub"] = "linked"
+			delayed := start(link)
+			old := body
+			state = start(link)
+			callback(delayed+"&code=approved", 401, false)
+			callback(state+"&code=approved", 303, false)
+			callback(state+"&code=approved", 401, false)
+			take := func(want int) *http.Response {
+				t.Helper()
+				res := call("POST", results, appOrigin, body, want)
+				if len(res.Cookies()) != 0 {
+					t.Fatal("unexpected cookie on redemption")
+				}
+				return res
+			}
+			call("POST", results, appOrigin, old, 410)
+			latest := browser
+			browser = nil
+			take(410)
+			browser = latest
+			valid := current.CSRF
+			current.CSRF = session.New()
+			take(403)
+			current.CSRF = valid
+			take(204)
+			take(410)
 			setup, err := s.BeginTOTP(ctx, current.Token, current.CSRF, CredentialProof{})
 			must(t, err)
+			f.claims["sub"] = "pending-link"
+			callback(start(link)+"&code=approved", 303, false)
 			codes, err := s.ConfirmTOTP(ctx, current.Token, current.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
 			must(t, err)
+			_, err = s.Current(ctx, current.Token)
+			must(t, err)
+			var stale api.Problem
+			must(t, json.NewDecoder(take(410).Body).Decode(&stale))
+			if stale.Code != "oidc_stale" {
+				t.Fatalf("invalidated link returned %s", stale.Code)
+			}
+			f.claims["sub"] = "second"
+			redirect = false
 			finish(start(login)+"&code=approved", 202)
 			call("POST", link, appOrigin, choice, 403)
 			const reauth = "/v1/accounts/current/credential-changes/oidc/start"
 			f.claims["auth_time"] = s.cfg.Clock.Now().Unix()
+			redirect = true
+			const deletion = "/v1/accounts/current/deletion/oidc/start"
+			for _, tc := range []struct{ target, kind string }{{login, "login"}, {reauth, "credential"}, {deletion, "deletion"}} {
+				callback(start(tc.target)+"&code=approved", 303, false)
+				token := current.Token
+				current.Token = session.New()
+				take(410)
+				current.Token = token
+				var challenge api.ReturnChallenge
+				must(t, json.NewDecoder(take(202).Body).Decode(&challenge))
+				if challenge.Challenge == "" || string(challenge.Kind) != tc.kind || !challenge.ExpiresAt.Equal(s.cfg.Clock.Now().Add(5*time.Minute)) || (tc.kind == "credential") != (challenge.Operation != nil) || challenge.Operation != nil && string(*challenge.Operation) != "link_oidc" {
+					t.Fatal("wrong result challenge")
+				}
+				take(410)
+			}
+			callback(start(login)+"&code=approved", 303, false)
+			c := s.cfg.Clock.(*clock)
+			c.now = c.now.Add(time.Minute)
+			take(410)
+			f.claims["auth_time"] = c.now.Unix()
+			redirect = false
 			res := finish(start(reauth)+"&code=approved", 202)
 			var auth api.Challenge
 			must(t, json.NewDecoder(res.Body).Decode(&auth))
@@ -815,12 +893,17 @@ func TestOIDCHTTP(t *testing.T) {
 			}
 			call("POST", link, appOrigin, `{"provider":"demo","challenge":"`+auth.Challenge+`"}`, 401)
 			linkChoice = `{"provider":"demo","challenge":"` + auth.Challenge + `","recovery_code":"` + codes.Codes[0] + `"}`
+			redirect = true
+			callback(start(deletion)+"&code=approved", 303, false)
+			staleBrowser, staleBody := browser, body
+			redirect = false
 			state = start(link)
 			must(t, s.Logout(ctx, current.Token, current.CSRF))
 			f.claims["sub"] = "third"
 			finish(state+"&code=approved", 401)
+			browser, body = staleBrowser, staleBody
+			take(410)
 			state = start(login)
-			c := s.cfg.Clock.(*clock)
 			c.now = c.now.Add(5 * time.Minute)
 			callback(state+"&code=approved", 401, false)
 		})
@@ -1365,6 +1448,8 @@ func TestHTTPRouteGuards(t *testing.T) {
 	must(t, err)
 	s = deleting(t, s)
 	s, issuer := testProvider(t, s, appleIssuer)
+	s, err = s.WithOIDCReturn("/app/resume")
+	must(t, err)
 	start, err := s.StartOIDC(ctx, "demo")
 	must(t, err)
 	issuer.prepare(t, start.URL)
@@ -1682,4 +1767,239 @@ func TestProfileHTTP(t *testing.T) {
 	request(owner, "GET", current, nil, 404)
 	delete(f.users, a)
 	request(owner, "GET", current, nil, 401)
+}
+
+// Exercise the browser contract independently of the PostgreSQL implementation.
+type singleReturnStore struct {
+	ProfileStore
+	OIDCReturnStore
+	trip    OIDCReturn
+	created bool
+}
+
+func (s *singleReturnStore) SaveReturn(_ context.Context, r OIDCReturn, _ Credential, _ Clock, _ CredentialOperation, _ Authorization) error {
+	s.trip = r
+	return nil
+}
+
+func (s *singleReturnStore) ClaimReturn(_ context.Context, id string, state, browser [32]byte, now time.Time) (OIDCReturn, error) {
+	a := s.trip.Attempt
+	if s.trip.Phase != "pending" || a.Provider != id || a.State != state || a.Browser != browser || !now.Before(a.ExpiresAt) {
+		return OIDCReturn{}, ErrUnauthorized
+	}
+	s.trip.Phase = "verifying"
+	return s.trip, nil
+}
+
+func (s *singleReturnStore) FinishReturn(_ context.Context, r OIDCReturn, _ time.Time) error {
+	if s.trip.Phase != "verifying" {
+		return ErrUnauthorized
+	}
+	s.trip = r
+	return nil
+}
+
+func (s *singleReturnStore) FindReturn(_ context.Context, id uuid.UUID, b [32]byte, _ time.Time) (OIDCReturn, error) {
+	if id != s.trip.ID || b != s.trip.Attempt.Browser {
+		return OIDCReturn{}, ErrUnauthorized
+	}
+	return s.trip, nil
+}
+
+func (s *singleReturnStore) TakeReturn(_ context.Context, r OIDCReturn, _ time.Time) error {
+	if s.trip.ID != r.ID {
+		return ErrUnauthorized
+	}
+	s.trip = OIDCReturn{}
+	return nil
+}
+
+func (s *singleReturnStore) Owner(context.Context, Identity) (Credential, error) {
+	return Credential{}, ErrUnauthorized
+}
+
+func (s *singleReturnStore) CreateIdentity(_ context.Context, c Credential, i Identity, email string, _ Session) error {
+	if i.Subject != "person" || c.Email != email || email != "New@example.org" {
+		return ErrInvalid
+	}
+	s.created = true
+	return nil
+}
+
+func (s *singleReturnStore) CreateIdentityWithProfile(ctx context.Context, c Credential, i Identity, email string, session Session, name *string) error {
+	if name != nil {
+		return ErrInvalid
+	}
+	return s.CreateIdentity(ctx, c, i, email, session)
+}
+
+func TestOIDCReturnHTTP(t *testing.T) {
+	for _, issuer := range []string{"https://accounts.google.com", appleIssuer} {
+		t.Run(issuer, func(t *testing.T) {
+			store := new(singleReturnStore)
+			base, err := New(config(store))
+			must(t, err)
+			_, err = base.WithOIDCReturn("/app/resume")
+			expectError(t, err, ErrInvalid)
+			direct, f := testProvider(t, base, issuer)
+			legacy := *direct
+			legacy.cfg.Store = struct{ OIDCStore }{store}
+			_, err = legacy.WithOIDCReturn("/app/resume")
+			expectError(t, err, ErrInvalid)
+			for _, bad := range []string{"", "relative", "//example.org", "https://user@example.org", "/a?b", "/a#b", "/a\\b", "/%2f", "/a/../b", "/a//b", "/mount/v1/oidc/demo/callback"} {
+				_, err = direct.WithOIDCReturn(bad)
+				expectError(t, err, ErrInvalid)
+			}
+			const landing = "/app/resume"
+			const results = "/v1/oidc/results"
+			const start = "/v1/sessions/oidc/start"
+			const input = `{"provider":"demo","redirect":true}`
+			h, err := direct.Handler(appOrigin, "__Host-sid", "__Host-proof")
+			must(t, err)
+			var proof *http.Cookie
+			call := func(method, target, body string, want int) *httptest.ResponseRecorder {
+				t.Helper()
+				r := httptest.NewRequest(method, appOrigin+target, strings.NewReader(body))
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("Origin", appOrigin)
+				if method == "POST" && strings.HasSuffix(target, "callback") {
+					r.Header.Set("Origin", issuer)
+					r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				}
+				if proof != nil {
+					r.AddCookie(proof)
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("expected %d got %d", want, w.Code)
+				}
+				return w
+			}
+			call("POST", results, "{}", 404)
+			call("POST", start, input, 400)
+			s, err := direct.WithOIDCReturn(landing)
+			must(t, err)
+			s, err = s.WithProfiles(selfOnly)
+			must(t, err)
+			h, err = s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+			must(t, err)
+			call("GET", results, "", 405)
+			call("POST", results, "{}", 400)
+			call("POST", start, `{"provider":"demo","redirect":"true"}`, 400)
+			for _, tc := range []struct {
+				query  string
+				status int
+				code   string
+			}{
+				{"error=access_denied&error_description=private", 403, "oidc_refused"},
+				{"error=server_error", 502, "oidc_failed"},
+				{"code=bad", 502, "oidc_failed"},
+				{"code=approved", 200, ""},
+			} {
+				w := call("POST", start, input, 200)
+				var v api.Authorization
+				must(t, json.Unmarshal(w.Body.Bytes(), &v))
+				if v.AttemptId == nil || v.AttemptId.Version() != 7 {
+					t.Fatal("missing attempt")
+				}
+				proof = w.Result().Cookies()[0]
+				mode := http.SameSiteLaxMode
+				if issuer == appleIssuer {
+					mode = http.SameSiteNoneMode
+				}
+				checkCookie(t, proof, "__Host-oidc", mode, 5*time.Minute, s.cfg.Clock.Now(), true, true)
+				f.prepare(t, v.AuthorizationUrl)
+				data := "state=" + f.params.Get("state") + "&" + tc.query
+				const callback = "/v1/oidc/demo/callback"
+				if issuer == appleIssuer {
+					w = call("POST", callback, data, 303)
+				} else {
+					w = call("GET", callback+"?"+data, "", 303)
+				}
+				if w.Header().Get("Location") != landing || w.Header().Get("Referrer-Policy") != "no-referrer" || w.Body.Len() != 0 || len(w.Header().Values("Set-Cookie")) != 0 || store.created {
+					t.Fatal("unexpected callback effect")
+				}
+				next, err := w.Result().Location()
+				must(t, err)
+				get := httptest.NewRequest("GET", appOrigin+next.String(), nil)
+				page := httptest.NewRecorder()
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == "GET" && r.URL.Path == landing && r.URL.RawQuery == "" {
+						w.WriteHeader(200)
+						return
+					}
+					w.WriteHeader(404)
+				}).ServeHTTP(page, get)
+				if page.Code != 200 {
+					t.Fatal("unexpected navigation")
+				}
+				body := `{"attempt_id":"` + v.AttemptId.String() + `"}`
+				original := s.oidc.providers["demo"].ClientID
+				s.oidc.providers["demo"].ClientID = "different"
+				call("POST", results, body, 410)
+				s.oidc.providers["demo"].ClientID = original
+				w = call("POST", results, body, tc.status)
+				if tc.status == 200 {
+					if !store.created || len(w.Result().Cookies()) != 2 {
+						t.Fatal("missing session")
+					}
+				} else if !strings.Contains(w.Body.String(), tc.code) || strings.Contains(w.Body.String(), "private") || len(w.Result().Cookies()) != 0 {
+					t.Fatal("unexpected provider problem")
+				}
+				call("POST", results, body, 410)
+			}
+		})
+	}
+}
+
+func TestOIDCReturnTabs(t *testing.T) {
+	base, err := New(config(NewPostgres(database(t))))
+	must(t, err)
+	s, _ := testProvider(t, base, "https://accounts.google.com")
+	other, _ := namedProvider(t, base, "https://id.example.org/realms/work", "work")
+	s.oidc.providers["work"] = other.oidc.providers["work"]
+	s, err = s.WithOIDCReturn("/app/resume")
+	must(t, err)
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	jar, err := cookiejar.New(nil)
+	must(t, err)
+	call := func(method, path, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, appOrigin+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", appOrigin)
+		for _, c := range jar.Cookies(req.URL) {
+			req.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("expected %d got %d", want, w.Code)
+		}
+		jar.SetCookies(req.URL, w.Result().Cookies())
+		return w
+	}
+	start := func(id string) (string, string) {
+		t.Helper()
+		w := call("POST", "/v1/sessions/oidc/start", `{"redirect":true,"provider":"`+id+`"}`, 200)
+		var v api.Authorization
+		must(t, json.Unmarshal(w.Body.Bytes(), &v))
+		u, err := url.Parse(v.AuthorizationUrl)
+		must(t, err)
+		return "/v1/oidc/" + id + "/callback?error=access_denied&state=" + u.Query().Get("state"), `{"attempt_id":"` + v.AttemptId.String() + `"}`
+	}
+	older, first := start("demo")
+	newer, second := start("work")
+	if first == second {
+		t.Fatal("tabs share an attempt ID")
+	}
+	call("GET", older, "", 401)
+	call("GET", newer, "", 303)
+	call("GET", older, "", 401)
+	const results = "/v1/oidc/results"
+	call("POST", results, first, 410)
+	call("POST", results, second, 403)
+	call("POST", results, second, 410)
 }

@@ -50,13 +50,15 @@ Datum. Das gilt auch bei weniger als einer Sekunde Restlaufzeit.
 
 Schreibzugriffe verlangen genau eine passende Origin, Änderungen mit
 Sitzung zusätzlich das zugehörige CSRF-Cookie und den CSRF-Header.
-Nur `GET /v1/oidc/{provider}/callback` darf Daten ändern. Der Rückruf
-meldet dich an, verknüpft eine Identität oder liefert eine Challenge für
+Nur `GET /v1/oidc/{provider}/callback` darf Daten ändern. Im direkten Modus
+meldet dich der Rückruf an, verknüpft eine Identität oder liefert eine Challenge für
 eine Änderung oder Löschung. Verknüpfungen und Nachweise bleiben an die
 ursprüngliche Sitzung gebunden. Der Browsernachweis gilt fünf Minuten
-mit denselben Ablaufregeln. Erst wenn Anbieter, state und Nachweis
-übereinstimmen, verbraucht der Server den Versuch und löscht das Cookie,
-auch bei Ablehnung oder fehlgeschlagenem Codeaustausch. Für GET gelten
+mit denselben Ablaufregeln. Stimmen Anbieter, state und Nachweis
+überein, verbraucht der Server den Versuch. Im direkten Modus löscht
+er dabei das Cookie, auch bei Ablehnung oder fehlgeschlagenem
+Codeaustausch. Bei einer Weiterleitung speichert der Server das Ergebnis
+und antwortet mit 303. Das Cookie läuft von selbst ab. Für GET gelten
 SameSite=Lax und PKCE mit S256. Apple sendet ein Formular per POST mit
 der Origin `https://appleid.apple.com`. Nur dafür gilt SameSite=None.
 
@@ -179,7 +181,10 @@ die Frist auch für die verbleibende Sitzung.
    Löschen vor und verwende `/v1/accounts/current/credential-changes`.
    Der Anbieter muss den Anmeldezeitpunkt innerhalb des Vorgangs mit
    auth_time signieren. CompleteOIDC liefert *CredentialChallenge als
-   Fehler, der Browser erhält HTTP 202. Übergib die Challenge vor Ablauf
+   Fehler. Im direkten Modus liefert der Rückruf die Challenge mit
+   Status 202. Bei einer Weiterleitung antwortet der Rückruf mit 303
+   und der POST an `/v1/oidc/results` mit 202 und der Challenge.
+   Übergib die Challenge vor Ablauf
    von fünf Minuten ab Beginn in derselben Sitzung als
    CredentialProof.Challenge oder `challenge`. Zum Löschen brauchst du
    immer einen eigenen Nachweis.
@@ -249,16 +254,17 @@ Tabellen einer Migration in das zugehörige Schema.
 
 | Schritt | Tabellen | Schema |
 | --- | --- | --- |
-| 1 | account_profiles | accounts_go_account_profiles_rollback |
-| 2 | oidc_identity_emails | accounts_go_identity_emails_rollback |
-| 3 | credential_authorizations | accounts_go_credential_authorizations_rollback |
-| 4 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
-| 5 | api_keys | accounts_go_api_keys_rollback |
-| 6 | account_mail_tokens | accounts_go_mail_rollback |
-| 7 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
-| 8 | Passkey-Tabellen | accounts_go_passkey_rollback |
-| 9 | TOTP-Tabellen | accounts_go_totp_rollback |
-| 10 | Basistabellen | accounts_go_rollback |
+| 1 | oidc_returns | accounts_go_oidc_returns_rollback |
+| 2 | account_profiles | accounts_go_account_profiles_rollback |
+| 3 | oidc_identity_emails | accounts_go_identity_emails_rollback |
+| 4 | credential_authorizations | accounts_go_credential_authorizations_rollback |
+| 5 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
+| 6 | api_keys | accounts_go_api_keys_rollback |
+| 7 | account_mail_tokens | accounts_go_mail_rollback |
+| 8 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
+| 9 | Passkey-Tabellen | accounts_go_passkey_rollback |
+| 10 | TOTP-Tabellen | accounts_go_totp_rollback |
+| 11 | Basistabellen | accounts_go_rollback |
 
 Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
@@ -316,6 +322,63 @@ der Einrichtung. Der Zähler muss steigen oder bei null bleiben. Sperre das
 Konto, prüfe den aktuellen Schlüssel und speichere Zähler und Backup-Status
 mit der Sitzung oder Challenge. Prüfe vor dem zweiten Faktor, ob die Bindung
 in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
+
+## Nach der Anmeldung beim Anbieter zur App zurückkehren
+
+Reserviere public.oidc_returns und accounts_go_oidc_returns_rollback.
+Führe Migrate aus und aktualisiere alle Server, bevor du die Weiterleitung
+einschaltest. Stoppe vor der Rücknahme den Datenverkehr. Der erste Schritt
+verschiebt die laufenden Vorgänge und Ergebnisse in das geschützte Schema.
+Stelle sie mit Migrate wieder her, bevor du Anfragen zulässt.
+
+1. Verwende nach WithOIDC den Dienst aus `WithOIDCReturn("/app/resume")`.
+   Wähle auf allen Servern denselben Pfad einschließlich des Präfixes der
+   App. Die Zielseite liegt unter der HTTPS-Origin von Handler. Verwende
+   weder Abfrageparameter noch Fragmente oder kodierte Zeichen. Bei einer
+   API unter `/auth` bleibt zum Beispiel `/auth/v1/oidc/work/callback`
+   beim Anbieter registriert. Ohne WithOIDCReturn bleibt der Endpunkt für
+   Ergebnisse ausgeschaltet.
+2. Sende beim Start der Anmeldung, Registrierung, Verknüpfung oder
+   Bestätigung einer Änderung oder Löschung zusätzlich `"redirect": true`.
+   Sonst erhältst du direkt JSON. Merke dir attempt_id und den Vorgang nur
+   im aktuellen Tab und öffne authorization_url. Jeder neue Start ersetzt
+   das gemeinsame Browser-Cookie, auch bei einem anderen Anbieter.
+   Beim Rückruf und beim Abruf bleibt es bis zum Ablauf erhalten.
+3. Folge der Antwort 303 mit GET, auch nach dem POST von Apple. Der
+   Rückruf speichert das Ergebnis und lässt das Konto unverändert.
+   Sende von der Zielseite `{"attempt_id":"…"}` als JSON per POST an
+   `/auth/v1/oidc/results` mit der exakten Origin der App und den Cookies.
+   Der Sitzungszustand muss dem beim Start entsprechen. Für angemeldete
+   Aktionen brauchst du die ursprüngliche Sitzung und den Wert des
+   CSRF-Cookies in X-CSRF-Token. Eine Minute nach der Prüfung oder fünf
+   Minuten nach dem Start verfällt das Ergebnis, je nachdem, was zuerst
+   eintritt.
+4. Lösche die Angaben im Tab. Bei 200 erhältst du das Konto und die
+   Sitzungscookies. 204 bestätigt die Verknüpfung. Prüfe bei 202 kind,
+   challenge und expires_at. Für login folgt CompleteLogin. Prüfe bei
+   credential auch operation. Bei credential und deletion musst du den
+   Nachweis vor Ablauf der ursprünglichen Frist mit der Aktion einreichen.
+5. 403 oidc_refused bedeutet Abbruch, 502 oidc_failed einen Fehler beim
+   Anbieter und 410 oidc_stale ein fehlendes oder verbrauchtes Ergebnis.
+   Starte nach verlorener Weiterleitung neu. Fehlt die Antwort auf den
+   Abruf, prüfe zuerst die Sitzung oder die Verknüpfungen. Verwende
+   Ergebnisse und Nachweise nur einmal.
+
+Lass Protokollparameter beim registrierten Rückruf. Übernimm sie weder
+in die Navigation noch in den Browserspeicher. Halte Abfrageparameter,
+Anfrageinhalte, Autorisierungsadressen, Cookies und Antworten aus den
+Protokollen von App und Proxy und aus der Telemetrie heraus. Begrenze
+die Häufigkeit von Start, Rückruf und Abruf.
+
+Eigene Speicher brauchen OIDCReturnStore nur für Weiterleitungen.
+Speichere Versuch und Bindung zusammen und schließe diese Versuche von
+TakeAttempt aus. Verbrauche den Versuch vor dem Austausch und speichere
+einmalig die geprüfte Identität oder den Fehler. Speichere für Browser
+und Sitzung nur Hashwerte. Prüfe beim atomaren Verbrauch vor der
+Kontoaktion ID, Browser, Konfiguration und Frist. Prüfe Sitzung, Konto
+und Vorgang erneut. Die ursprüngliche Frist gilt auch für den zweiten
+Faktor. Entferne abgelaufene Einträge und lösche Kontodaten bei der
+Bereinigung.
 
 ## E-Mails für Benutzerkonten einrichten
 
@@ -472,8 +535,10 @@ laufende Schreibzugriffe.
 4. Für einen verknüpften Anbieter rufst du StartDeletionOIDC auf oder
    sendest die Anbieterkennung als JSON per POST an `/oidc/start` unter dem
    Löschpfad. Öffne die zurückgegebene URL. Bei Erfolg liefert CompleteOIDC
-   einen Fehler vom Typ *DeletionChallenge, der Browser erhält die Challenge
-   mit Status 202. Issuer und Subject müssen übereinstimmen. Fehlt im
+   einen Fehler vom Typ *DeletionChallenge. Im direkten Modus liefert
+   der Rückruf die Challenge mit Status 202. Bei einer Weiterleitung
+   antwortet der Rückruf mit 303 und der POST an `/v1/oidc/results`
+   mit 202 und der Challenge. Issuer und Subject müssen übereinstimmen. Fehlt im
    signierten Token auth_time oder liegt der Zeitpunkt außerhalb des
    laufenden Vorgangs, lehnt der Dienst den Nachweis ab.
 5. Rufe DeleteAccount auf oder sende JSON per POST direkt an den Löschpfad.
@@ -521,7 +586,9 @@ Betrieb fortsetzt.
 2. Verwende den Dienst, den WithProfiles zurückgibt. Prüfe für jeden
    Bildabruf, ob der angemeldete Nutzer das Bild der Ziel-UUID sehen darf.
    Im [Beispiel](../../examples/basic/main.go) sieht jeder nur sein eigenes
-   Bild. Bei der OIDC-Anmeldung fragt die Bibliothek zusätzlich den Scope
+   Bild. Bei der Anmeldung mit Weiterleitung bleibt der Name neuer Konten
+   leer. Die Bibliothek fragt dabei den Scope profile nicht an.
+   Bei der direkten OIDC-Anmeldung fragt die Bibliothek zusätzlich den Scope
    profile an, wenn der Anbieter ihn in der Discovery aufführt. Apple bleibt
    ausgenommen. Der Anbieter kann dafür eine Zustimmung verlangen. Nur neue
    Konten übernehmen einen gültigen Namen aus dem geprüften ID-Token.

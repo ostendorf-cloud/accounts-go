@@ -293,3 +293,31 @@ type ProfileStore interface {
 type ProfileIdentityStore interface {
 	CreateIdentityWithProfile(context.Context, Credential, Identity, string, Session, *string) error
 }
+
+// OIDCReturn holds the binding and verified outcome for a single browser trip.
+// SessionHash is zero when login began without a session cookie.
+type OIDCReturn struct {
+	ID          uuid.UUID
+	Attempt     OIDCAttempt
+	Path, Phase string
+	SessionHash [32]byte
+	Operation   CredentialOperation
+	Identity    Identity
+	Email       string
+}
+
+// OIDCReturnStore is required only by WithOIDCReturn. SaveReturn saves both
+// records atomically. TakeAttempt must exclude these attempts. ClaimReturn
+// consumes the attempt before exchange. FinishReturn accepts one transition
+// from verifying and caps retrieval at one minute and the attempt deadline.
+// FindReturn reads a live terminal result. TakeReturn must atomically match
+// its binding and spend it before account work. Misses return ErrUnauthorized.
+type OIDCReturnStore interface {
+	OIDCStore
+	SaveReturn(context.Context, OIDCReturn, Credential, Clock, CredentialOperation, Authorization) error
+	ClaimReturn(context.Context, string, [32]byte, [32]byte, time.Time) (OIDCReturn, error)
+	FinishReturn(context.Context, OIDCReturn, time.Time) error
+	FindReturn(context.Context, uuid.UUID, [32]byte, time.Time) (OIDCReturn, error)
+	TakeReturn(context.Context, OIDCReturn, time.Time) error
+	LoginReturnIdentity(context.Context, Credential, Identity, Clock, *[32]byte, Session, time.Time) (bool, error)
+}

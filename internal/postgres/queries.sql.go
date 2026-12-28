@@ -216,6 +216,29 @@ func (q *Queries) ChallengeAccount(ctx context.Context, challengeHash []byte) (C
 	return i, err
 }
 
+const claimReturn = `-- name: ClaimReturn :one
+UPDATE public.oidc_returns SET phase='verifying',updated_at=$1
+WHERE state_hash=$2 AND phase='pending' AND expires_at>$1
+RETURNING id,landing_path
+`
+
+type ClaimReturnParams struct {
+	UpdatedAt time.Time
+	StateHash []byte
+}
+
+type ClaimReturnRow struct {
+	ID          uuid.UUID
+	LandingPath string
+}
+
+func (q *Queries) ClaimReturn(ctx context.Context, arg ClaimReturnParams) (ClaimReturnRow, error) {
+	row := q.db.QueryRow(ctx, claimReturn, arg.UpdatedAt, arg.StateHash)
+	var i ClaimReturnRow
+	err := row.Scan(&i.ID, &i.LandingPath)
+	return i, err
+}
+
 const clearAuthorizations = `-- name: ClearAuthorizations :exec
 DELETE FROM public.credential_authorizations WHERE account_id=$1
 `
@@ -249,7 +272,8 @@ func (q *Queries) ConsumeChallenge(ctx context.Context, arg ConsumeChallengePara
 }
 
 const consumeOIDC = `-- name: ConsumeOIDC :one
-DELETE FROM public.oidc_attempts WHERE state_hash=$1 AND browser_hash=$2 AND provider_id=$3 AND expires_at>$4
+DELETE FROM public.oidc_attempts WHERE oidc_attempts.state_hash=$1 AND oidc_attempts.browser_hash=$2 AND oidc_attempts.provider_id=$3 AND oidc_attempts.expires_at>$4
+AND EXISTS (SELECT 1 FROM public.oidc_returns r WHERE r.state_hash=oidc_attempts.state_hash)=$5::boolean
 RETURNING created_at,expires_at,nonce_hash,issuer,client_id,redirect_uri,config_hash,kind,method,verifier,account_id,session_id
 `
 
@@ -258,6 +282,7 @@ type ConsumeOIDCParams struct {
 	BrowserHash []byte
 	ProviderID  string
 	ExpiresAt   time.Time
+	IsReturn    bool
 }
 
 type ConsumeOIDCRow struct {
@@ -281,6 +306,7 @@ func (q *Queries) ConsumeOIDC(ctx context.Context, arg ConsumeOIDCParams) (Consu
 		arg.BrowserHash,
 		arg.ProviderID,
 		arg.ExpiresAt,
+		arg.IsReturn,
 	)
 	var i ConsumeOIDCRow
 	err := row.Scan(
@@ -492,6 +518,15 @@ func (q *Queries) ErasePasskeyCredentials(ctx context.Context, accountID uuid.UU
 	return err
 }
 
+const eraseReturns = `-- name: EraseReturns :exec
+DELETE FROM public.oidc_returns WHERE account_id=$1
+`
+
+func (q *Queries) EraseReturns(ctx context.Context, accountID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, eraseReturns, accountID)
+	return err
+}
+
 const eraseSessions = `-- name: EraseSessions :exec
 DELETE FROM public.sessions WHERE account_id=$1
 `
@@ -610,6 +645,92 @@ func (q *Queries) Find(ctx context.Context, emailKey string) (FindRow, error) {
 		&i.PasswordHash,
 	)
 	return i, err
+}
+
+const findReturn = `-- name: FindReturn :one
+SELECT state_hash, config_hash, session_hash, provider_id, landing_path, kind, phase,
+       operation, account_id, session_id, issuer, subject, email, created_at, deadline
+FROM public.oidc_returns
+WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND phase IN ('ready','refused','failed')
+`
+
+type FindReturnParams struct {
+	ID          uuid.UUID
+	BrowserHash []byte
+	ExpiresAt   time.Time
+}
+
+type FindReturnRow struct {
+	StateHash   []byte
+	ConfigHash  []byte
+	SessionHash []byte
+	ProviderID  string
+	LandingPath string
+	Kind        string
+	Phase       string
+	Operation   *string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+	Issuer      *string
+	Subject     *string
+	Email       *string
+	CreatedAt   time.Time
+	Deadline    time.Time
+}
+
+func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (FindReturnRow, error) {
+	row := q.db.QueryRow(ctx, findReturn, arg.ID, arg.BrowserHash, arg.ExpiresAt)
+	var i FindReturnRow
+	err := row.Scan(
+		&i.StateHash,
+		&i.ConfigHash,
+		&i.SessionHash,
+		&i.ProviderID,
+		&i.LandingPath,
+		&i.Kind,
+		&i.Phase,
+		&i.Operation,
+		&i.AccountID,
+		&i.SessionID,
+		&i.Issuer,
+		&i.Subject,
+		&i.Email,
+		&i.CreatedAt,
+		&i.Deadline,
+	)
+	return i, err
+}
+
+const finishReturn = `-- name: FinishReturn :execrows
+UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,
+expires_at=least(deadline,$7::timestamptz)
+WHERE id=$1 AND phase='verifying' AND expires_at>$6
+`
+
+type FinishReturnParams struct {
+	ID            uuid.UUID
+	Phase         string
+	Issuer        *string
+	Subject       *string
+	Email         *string
+	UpdatedAt     time.Time
+	RetrieveUntil time.Time
+}
+
+func (q *Queries) FinishReturn(ctx context.Context, arg FinishReturnParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishReturn,
+		arg.ID,
+		arg.Phase,
+		arg.Issuer,
+		arg.Subject,
+		arg.Email,
+		arg.UpdatedAt,
+		arg.RetrieveUntil,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const forgetCredentialDeletion = `-- name: ForgetCredentialDeletion :exec
@@ -1479,6 +1600,15 @@ func (q *Queries) PruneOIDC(ctx context.Context, expiresAt time.Time) error {
 	return err
 }
 
+const pruneReturns = `-- name: PruneReturns :exec
+DELETE FROM public.oidc_returns WHERE expires_at<=$1
+`
+
+func (q *Queries) PruneReturns(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneReturns, expiresAt)
+	return err
+}
+
 const readPicture = `-- name: ReadPicture :one
 SELECT p.picture FROM public.account_profiles p JOIN public.accounts a ON a.id=p.account_id
 WHERE a.id=$1 AND p.picture_version=$2 AND a.deleted_at IS NULL
@@ -1983,6 +2113,46 @@ func (q *Queries) SavePicture(ctx context.Context, arg SavePictureParams) error 
 	return err
 }
 
+const saveReturn = `-- name: SaveReturn :exec
+INSERT INTO public.oidc_returns(id,state_hash,browser_hash,config_hash,session_hash,provider_id,landing_path,kind,phase,operation,account_id,session_id,created_at,updated_at,deadline,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11,$12,$12,$13,$13)
+`
+
+type SaveReturnParams struct {
+	ID          uuid.UUID
+	StateHash   []byte
+	BrowserHash []byte
+	ConfigHash  []byte
+	SessionHash []byte
+	ProviderID  string
+	LandingPath string
+	Kind        string
+	Operation   *string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+	CreatedAt   time.Time
+	Deadline    time.Time
+}
+
+func (q *Queries) SaveReturn(ctx context.Context, arg SaveReturnParams) error {
+	_, err := q.db.Exec(ctx, saveReturn,
+		arg.ID,
+		arg.StateHash,
+		arg.BrowserHash,
+		arg.ConfigHash,
+		arg.SessionHash,
+		arg.ProviderID,
+		arg.LandingPath,
+		arg.Kind,
+		arg.Operation,
+		arg.AccountID,
+		arg.SessionID,
+		arg.CreatedAt,
+		arg.Deadline,
+	)
+	return err
+}
+
 const setup = `-- name: Setup :one
 SELECT id,session_id,created_at,expires_at,key_version,secret_ciphertext,failed_attempts,locked_until,credential_digest
 FROM public.credential_authorizations WHERE account_id=$1 AND (key_version IS NOT NULL OR stage='throttle') FOR UPDATE
@@ -2085,6 +2255,45 @@ func (q *Queries) TakeCeremony(ctx context.Context, browserHash []byte) (TakeCer
 		&i.ExpiresAt,
 	)
 	return i, err
+}
+
+const takeReturn = `-- name: TakeReturn :one
+DELETE FROM public.oidc_returns
+WHERE oidc_returns.id=$1 AND oidc_returns.browser_hash=$2 AND oidc_returns.config_hash=$3
+AND oidc_returns.state_hash=$4 AND oidc_returns.expires_at>$5
+AND phase IN ('ready','refused','failed')
+AND (kind='login' OR EXISTS (
+    SELECT 1 FROM public.sessions s WHERE s.id=oidc_returns.session_id
+    AND s.account_id=oidc_returns.account_id AND s.token_hash=oidc_returns.session_hash
+    AND s.revoked_at IS NULL AND s.expires_at>$5))
+AND (kind NOT IN ('credential','link') OR EXISTS (
+    SELECT 1 FROM public.credential_authorizations c WHERE c.binding=oidc_returns.state_hash
+    AND c.session_id=oidc_returns.session_id AND c.account_id=oidc_returns.account_id
+    AND c.expires_at>$5
+    AND ((oidc_returns.kind='credential' AND c.stage='start' AND c.operation=oidc_returns.operation)
+      OR (oidc_returns.kind='link' AND c.stage='authorized' AND c.operation='link_oidc'))))
+RETURNING oidc_returns.id
+`
+
+type TakeReturnParams struct {
+	ID          uuid.UUID
+	BrowserHash []byte
+	ConfigHash  []byte
+	StateHash   []byte
+	ExpiresAt   time.Time
+}
+
+func (q *Queries) TakeReturn(ctx context.Context, arg TakeReturnParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, takeReturn,
+		arg.ID,
+		arg.BrowserHash,
+		arg.ConfigHash,
+		arg.StateHash,
+		arg.ExpiresAt,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const touchAPIKey = `-- name: TouchAPIKey :execrows

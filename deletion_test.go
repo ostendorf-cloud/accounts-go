@@ -92,7 +92,7 @@ func TestDeletionLifecycle(t *testing.T) {
 		t.Fatal("partial cleanup")
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	for range 4 {
+	for range 5 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -239,12 +239,17 @@ func TestDeletionOIDC(t *testing.T) {
 		if !errors.As(err, &proof) {
 			t.Fatal(err)
 		}
+		enabled, err := s.WithOIDCReturn("/resume")
+		must(t, err)
+		var id uuid.UUID
+		_, _, err = enabled.startOIDC(ctx, "demo", g.Token, &g.CSRF, "deletion", "", CredentialProof{}, &id)
+		must(t, err)
 		must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: proof.Challenge}))
 		_, err = s.AccountSignInMethods(ctx, g.Token, 64, "")
 		expectError(t, err, ErrUnauthorized)
 		must(t, s.RunPendingDeletions(ctx))
 		var left bool
-		must(t, pool.QueryRow(ctx, "SELECT EXISTS(TABLE oidc_identity_emails)").Scan(&left))
+		must(t, pool.QueryRow(ctx, "SELECT EXISTS(TABLE oidc_identity_emails) OR EXISTS(TABLE oidc_returns)").Scan(&left))
 		if left {
 			t.Fatal("identity metadata survived deletion")
 		}
@@ -438,7 +443,7 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
-	for range 4 {
+	for range 5 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))

@@ -96,6 +96,9 @@ const (
 	Media                       ProblemCode = "media"
 	Method                      ProblemCode = "method"
 	Missing                     ProblemCode = "missing"
+	OidcFailed                  ProblemCode = "oidc_failed"
+	OidcRefused                 ProblemCode = "oidc_refused"
+	OidcStale                   ProblemCode = "oidc_stale"
 	Unauthorized                ProblemCode = "unauthorized"
 )
 
@@ -122,7 +125,34 @@ func (e ProblemCode) Valid() bool {
 		return true
 	case Missing:
 		return true
+	case OidcFailed:
+		return true
+	case OidcRefused:
+		return true
+	case OidcStale:
+		return true
 	case Unauthorized:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReturnChallengeKind.
+const (
+	Credential ReturnChallengeKind = "credential"
+	Deletion   ReturnChallengeKind = "deletion"
+	Login      ReturnChallengeKind = "login"
+)
+
+// Valid indicates whether the value is a known member of the ReturnChallengeKind enum.
+func (e ReturnChallengeKind) Valid() bool {
+	switch e {
+	case Credential:
+		return true
+	case Deletion:
+		return true
+	case Login:
 		return true
 	default:
 		return false
@@ -291,6 +321,11 @@ type AuthenticatorCode = string
 
 // Authorization defines model for Authorization.
 type Authorization struct {
+	// AttemptId Nonsecret UUIDv7 returned only for redirect mode. Keep in this tab until redemption.
+	//
+	// Example: 01942ae0-65ad-7111-8111-123456789abc
+	AttemptId *openapi_types.UUID `json:"attempt_id,omitempty"`
+
 	// AuthorizationUrl Example: https://accounts.google.com/o/oauth2/v2/auth
 	AuthorizationUrl string `json:"authorization_url"`
 }
@@ -400,6 +435,11 @@ type CredentialProvider struct {
 
 	// Provider Example: google
 	Provider string `json:"provider"`
+
+	// Redirect Request a fixed application landing page and redeem the result within one minute of verification.
+	//
+	// Example: true
+	Redirect *bool `json:"redirect,omitempty"`
 }
 
 // Credentials Password login input.
@@ -458,6 +498,11 @@ type LinkInput struct {
 	//
 	// Example: abcde-23456
 	RecoveryCode *string `json:"recovery_code,omitempty"`
+
+	// Redirect Request a fixed application landing page and redeem the result within one minute of verification.
+	//
+	// Example: true
+	Redirect *bool `json:"redirect,omitempty"`
 
 	// TotpCode Six decimal digits from an authenticator.
 	//
@@ -547,6 +592,11 @@ type Profile struct {
 type ProviderChoice struct {
 	// Provider Example: google
 	Provider string `json:"provider"`
+
+	// Redirect Request a fixed application landing page and redeem the result within one minute of verification.
+	//
+	// Example: true
+	Redirect *bool `json:"redirect,omitempty"`
 }
 
 // Provisioning Private setup material for the authenticator.
@@ -627,6 +677,26 @@ type ResetPasswordInput struct {
 	// Token Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 	Token string `json:"token"`
 }
+
+// ReturnChallenge defines model for ReturnChallenge.
+type ReturnChallenge struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge ChallengeValue `json:"challenge"`
+
+	// ExpiresAt Example: 2026-01-01T12:05:00Z
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Kind Example: credential
+	Kind ReturnChallengeKind `json:"kind"`
+
+	// Operation Example: register_passkey
+	Operation *CredentialOperation `json:"operation,omitempty"`
+}
+
+// ReturnChallengeKind Example: credential
+type ReturnChallengeKind string
 
 // SignInProvider defines model for SignInProvider.
 type SignInProvider struct {
@@ -858,6 +928,18 @@ type ConfirmEmailParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// TakeOIDCResultJSONBody defines body for TakeOIDCResult for application/json ContentType.
+type TakeOIDCResultJSONBody struct {
+	// AttemptId Example: 01942ae0-65ad-7111-8111-123456789abc
+	AttemptId openapi_types.UUID `json:"attempt_id"`
+}
+
+// TakeOIDCResultParams defines parameters for TakeOIDCResult.
+type TakeOIDCResultParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // OIDCCallbackParams defines parameters for OIDCCallback.
 type OIDCCallbackParams struct {
 	// State Authorization response state.
@@ -991,6 +1073,9 @@ type RegenerateRecoveryCodesJSONRequestBody = CredentialProof
 // ConfirmEmailJSONRequestBody defines body for ConfirmEmail for application/json ContentType.
 type ConfirmEmailJSONRequestBody = ConfirmEmailInput
 
+// TakeOIDCResultJSONRequestBody defines body for TakeOIDCResult for application/json ContentType.
+type TakeOIDCResultJSONRequestBody TakeOIDCResultJSONBody
+
 // AppleCallbackFormdataRequestBody defines body for AppleCallback for application/x-www-form-urlencoded ContentType.
 type AppleCallbackFormdataRequestBody AppleCallbackFormdataBody
 
@@ -1104,6 +1189,9 @@ type ServerInterface interface {
 	// ConfirmEmail Confirm a mailbox
 	// (POST /v1/email-confirmations/confirm)
 	ConfirmEmail(w http.ResponseWriter, r *http.Request, params ConfirmEmailParams)
+	// TakeOIDCResult Redeem a provider result once
+	// (POST /v1/oidc/results)
+	TakeOIDCResult(w http.ResponseWriter, r *http.Request, params TakeOIDCResultParams)
 	// OIDCCallback Receive a provider redirect
 	// (GET /v1/oidc/{provider}/callback)
 	OIDCCallback(w http.ResponseWriter, r *http.Request, provider string, params OIDCCallbackParams)
@@ -2505,6 +2593,51 @@ func (siw *ServerInterfaceWrapper) ConfirmEmail(w http.ResponseWriter, r *http.R
 	handler.ServeHTTP(w, r)
 }
 
+// TakeOIDCResult operation middleware
+func (siw *ServerInterfaceWrapper) TakeOIDCResult(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params TakeOIDCResultParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TakeOIDCResult(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // OIDCCallback operation middleware
 func (siw *ServerInterfaceWrapper) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 
@@ -3175,6 +3308,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/passkeys/{credentialId}", wrapper.RemovePasskey)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/oidc/start", wrapper.StartOIDC)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/oidc/start", wrapper.StartOIDCLink)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/oidc/results", wrapper.TakeOIDCResult)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/oidc/{provider}/callback", wrapper.OIDCCallback)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/oidc/{provider}/callback", wrapper.AppleCallback)
 
