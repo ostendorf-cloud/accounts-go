@@ -544,7 +544,9 @@ UPDATE public.invitations SET revoked_at=sqlc.arg(at_time)::timestamptz,updated_
 WHERE issuer_id=$1 AND revoked_at IS NULL;
 
 -- name: EraseAddressed :exec
-DELETE FROM public.invitations WHERE email_key=(SELECT email_key FROM public.accounts a WHERE a.id=$1);
+DELETE FROM public.invitations WHERE email_key=(
+    SELECT a.email_key FROM public.accounts a WHERE a.id=$1 AND a.email_verified_at IS NOT NULL
+);
 
 -- name: SaveInvitationConfirmation :exec
 UPDATE public.invitations SET confirmation_hash=$2,confirmation_expires_at=$3,updated_at=$4 WHERE id=$1;

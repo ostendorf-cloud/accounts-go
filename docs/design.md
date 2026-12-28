@@ -665,7 +665,9 @@ Supply the app page at `https://localhost:8443/join` separately.
    DELETE `/v1/invitations/{id}` to revoke.
 
 Deletion revokes issued invitations immediately. Final cleanup removes
-issued and matching addressed invitations with their dependents.
+those invitations and their dependents. If the account verified its email
+address, cleanup also removes invitations addressed to it and their
+dependents.
 Other acceptances lose the recipient UUID and keep the count. Keep personal
 data out of labels and payloads. Erase app references in Cleanup and
 define retention for your grants.

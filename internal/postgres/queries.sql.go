@@ -648,7 +648,9 @@ func (q *Queries) EraseAccountMailTokens(ctx context.Context, accountID uuid.UUI
 }
 
 const eraseAddressed = `-- name: EraseAddressed :exec
-DELETE FROM public.invitations WHERE email_key=(SELECT email_key FROM public.accounts a WHERE a.id=$1)
+DELETE FROM public.invitations WHERE email_key=(
+    SELECT a.email_key FROM public.accounts a WHERE a.id=$1 AND a.email_verified_at IS NOT NULL
+)
 `
 
 func (q *Queries) EraseAddressed(ctx context.Context, id uuid.UUID) error {
