@@ -1095,6 +1095,17 @@ func TestEmailSignIn(t *testing.T) {
 		_, err = s.CompleteLogin(ctx, required.Challenge, proof)
 		expectError(t, err, ErrUnauthorized)
 	}
+	must(t, s.RequestEmailSignIn(ctx, factorEmail))
+	link = b.take(t, EmailSignIn, recipient)
+	_, err = s.ConfirmEmailSignIn(ctx, link.Token)
+	var pending *ChallengeRequired
+	if !errors.As(err, &pending) {
+		t.Fatal("expected a challenge", err)
+	}
+	_, err = pool.Exec(ctx, "UPDATE accounts SET email_verified_at=email_verified_at+interval '1 second'")
+	must(t, err)
+	_, err = s.CompleteLogin(ctx, pending.Challenge, Proof{RecoveryCode: codes.Codes[1]})
+	expectError(t, err, ErrUnauthorized)
 }
 
 func TestEmailSignInOrder(t *testing.T) {
@@ -1131,7 +1142,17 @@ func TestEmailSignInOrder(t *testing.T) {
 	invalid(failed)
 	b.send = nil
 	expired := send()
+	delayed := request()
+	must(t, s.RequestEmailSignIn(ctx, "abandoned@example.org"))
+	jobs[len(jobs)-1](ctx)
+	b.take(t, EmailSignIn, "abandoned@example.org")
 	clock.now = expired.ExpiresAt
+	delayed(ctx)
+	var pruned bool
+	must(t, pool.QueryRow(ctx, "SELECT NOT EXISTS(TABLE email_sign_ins)").Scan(&pruned))
+	if !pruned || len(b.messages) != 0 {
+		t.Fatal("expired job or abandoned proposal survived")
+	}
 	invalid(expired)
 	late := request()
 	current := send()
@@ -1160,8 +1181,17 @@ func TestEmailSignInOrder(t *testing.T) {
 	must(t, err)
 	invalid(changed)
 	competing := send()
+	// Hold redemption after candidate lookup so a competing signup can
+	// claim the address before the transaction rechecks it.
+	entered, release := make(chan struct{}), make(chan struct{})
+	waiting := *s
+	waiting.cfg.Admit = func(context.Context, Account) bool { close(entered); <-release; return true }
+	go func() { _, err := waiting.ConfirmEmailSignIn(ctx, competing.Token); results <- err }()
+	<-entered
 	_, err = s.Signup(ctx, factorEmail, factorPassword)
+	close(release)
 	must(t, err)
+	expectError(t, <-results, ErrInvalid)
 	invalid(competing)
 	_, err = pool.Exec(ctx, "UPDATE accounts SET email='moved@example.org',email_key='moved@example.org' WHERE email_key=$1", factorEmail)
 	must(t, err)
