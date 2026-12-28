@@ -1,0 +1,18 @@
+# Changelog
+
+## v0.1.0 (2026-12-28)
+
+### Breaking Changes
+
+- require fresh authentication for credentials and API keys ([#9](https://github.com/ostendorf-cloud/accounts-go/pull/9))
+
+### Features
+
+- report sign-in methods and linked identities ([#10](https://github.com/ostendorf-cloud/accounts-go/pull/10))
+- require fresh proof for account deletion and retry app cleanup ([#8](https://github.com/ostendorf-cloud/accounts-go/pull/8))
+- add scoped API keys ([#7](https://github.com/ostendorf-cloud/accounts-go/pull/7))
+- add account confirmation and recovery mail ([#6](https://github.com/ostendorf-cloud/accounts-go/pull/6))
+- add OpenID Connect sign-in and account linking ([#5](https://github.com/ostendorf-cloud/accounts-go/pull/5))
+- add passkey registration and discoverable sign-in ([#4](https://github.com/ostendorf-cloud/accounts-go/pull/4))
+- add TOTP and recovery codes ([#3](https://github.com/ostendorf-cloud/accounts-go/pull/3))
+- add password accounts and browser sessions ([#1](https://github.com/ostendorf-cloud/accounts-go/pull/1))
