@@ -1625,7 +1625,7 @@ func TestEmailProposalDuringSignup(t *testing.T) {
 	now := clock.Now()
 	tx, err := pool.Begin(ctx)
 	must(t, err)
-	defer tx.Rollback(t.Context())
+	defer func() { _ = tx.Rollback(t.Context()) }()
 	owner := uuid.New()
 	n, err := db.New(tx).CreateEmailAccount(ctx, db.CreateEmailAccountParams{
 		ID: owner, Email: factorEmail, EmailKey: factorEmail, CreatedAt: now,
