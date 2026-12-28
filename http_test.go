@@ -280,6 +280,7 @@ func TestHandlerOrigin(t *testing.T) {
 	for _, origin := range []string{
 		"http://", "http://:3000", "http://.localhost", "http://a..localhost",
 		"http://-x.localhost", "http://x_.localhost", "http://[localhost]",
+		"http://\u212A.localhost",
 		"http://[127.0.0.1]", "http://::1", "http://[::1%25lo]", "http://localhost:",
 		"http://localhost:abc", "http://localhost:65536", "http://localhost:80:80",
 		"http://user@localhost", "http://localhost/", "http://localhost?",

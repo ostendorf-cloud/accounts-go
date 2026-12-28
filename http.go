@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -93,23 +94,13 @@ func loopbackAuthority(u *url.URL) bool {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip == netip.IPv6Loopback() || ip.Is4() && ip.IsLoopback()
 	}
-	if len(host) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+	for _, r := range host {
+		if r >= utf8.RuneSelf {
 			return false
-		}
-		for _, c := range label {
-			letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-			digit := c >= '0' && c <= '9'
-			if !letter && !digit && c != '-' {
-				return false
-			}
 		}
 	}
 	host = strings.ToLower(host)
-	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+	return validDomain(host) && (host == "localhost" || strings.HasSuffix(host, ".localhost"))
 }
 
 func localCookie(name string) bool {
