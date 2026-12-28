@@ -7,7 +7,8 @@ info:
     Mount below any prefix. JSON bodies are limited to 4096 bytes except
     passkey finishes (65536 bytes). Only finishes that pass the Origin check
     spend and clear the Strict ceremony cookie, even on failure.
-    Session and CSRF cookies use Secure, SameSite=Lax, Path=/ and no Domain.
+    Session and CSRF cookies use SameSite=Lax, Path=/ and no Domain.
+    Both use Secure on HTTPS. Only loopback origins may use plain HTTP.
     Only the session is HttpOnly. Both carry the fixed UTC expiry in Expires
     and remaining whole seconds in Max-Age. OIDC proofs use the same lifetime
     rules with a five-minute deadline. Clears use empty values, past Expires
@@ -15,8 +16,10 @@ info:
     Callbacks clear the proof only after consuming a matching provider,
     state and browser proof, even on denial or exchange failure.
     Supply the exact configured Origin on writes except Apple callbacks. Cookie names shown
-    are examples. All require the __Host- prefix and distinct nonempty
-    suffixes. Unknown paths return 404 and wrong methods return 405
+    are examples. HTTPS requires the __Host- prefix and distinct nonempty
+    suffixes. On loopback HTTP, choose distinct valid session and CSRF cookie
+    names without a __Host-, __Secure- or __Http- prefix in any case.
+    Unknown paths return 404 and wrong methods return 405
     with Allow. All errors use Problem. The app limits password attempts.
     Five failed factor attempts lock both proof types for 15 minutes.
     A wrong, expired or spent proof returns 401. A lock returns 429.

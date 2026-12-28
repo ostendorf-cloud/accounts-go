@@ -7,11 +7,14 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,19 +27,31 @@ import (
 type adapter struct {
 	service             *Service
 	origin, token, csrf string
+	secure              bool
 	routes              map[string]map[string]http.HandlerFunc
 }
 
-// Handler binds the generated routes to an exact HTTPS origin and two
-// distinct cookie names starting with __Host- and a nonempty suffix each.
-// Reserve the hostname for trusted services on every HTTPS port.
+// Handler binds the generated routes to an exact browser origin and two
+// distinct cookie names. HTTPS requires __Host- names with nonempty suffixes.
+// HTTP is only for localhost, its subdomains, 127.0.0.0/8 and [::1]. It
+// omits Secure and rejects __Host-, __Secure- and __Http- names in any case.
+// Reserve the hostname for trusted services on every port.
 // Mount with http.StripPrefix if needed.
 func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, error) {
 	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host || sessionName == csrfName {
+	if err != nil || u.Hostname() == "" || origin != u.Scheme+"://"+u.Host {
 		return nil, ErrInvalid
 	}
-	if !hostCookie(sessionName) || !hostCookie(csrfName) {
+	validName := hostCookie
+	if u.Scheme == "http" {
+		if !loopbackAuthority(u) {
+			return nil, fmt.Errorf("HTTPS is required outside loopback: %w", ErrInvalid)
+		}
+		validName = localCookie
+	} else if u.Scheme != "https" {
+		return nil, ErrInvalid
+	}
+	if sessionName == csrfName || !validName(sessionName) || !validName(csrfName) {
 		return nil, ErrInvalid
 	}
 	if p := s.passkeys; p != nil && (!s.supports(origin) || p.cookie == sessionName || p.cookie == csrfName) {
@@ -52,8 +67,55 @@ func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, e
 			}
 		}
 	}
-	a := &adapter{s, origin, sessionName, csrfName, make(map[string]map[string]http.HandlerFunc)}
+	a := &adapter{
+		service: s, origin: origin, token: sessionName, csrf: csrfName,
+		secure: u.Scheme == "https",
+		routes: make(map[string]map[string]http.HandlerFunc),
+	}
 	return api.HandlerWithOptions(a, api.StdHTTPServerOptions{BaseRouter: a, ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) { failure(w, ErrInvalid) }}), nil
+}
+
+func loopbackAuthority(u *url.URL) bool {
+	host := u.Hostname()
+	authority := host
+	if strings.Contains(host, ":") {
+		authority = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return false
+		}
+		authority += ":" + port
+	}
+	if authority != u.Host {
+		return false
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip == netip.IPv6Loopback() || ip.Is4() && ip.IsLoopback()
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+			digit := c >= '0' && c <= '9'
+			if !letter && !digit && c != '-' {
+				return false
+			}
+		}
+	}
+	host = strings.ToLower(host)
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
+func localCookie(name string) bool {
+	lower := strings.ToLower(name)
+	return !strings.HasPrefix(lower, "__host-") && !strings.HasPrefix(lower, "__secure-") &&
+		!strings.HasPrefix(lower, "__http-") && (&http.Cookie{Name: name}).Valid() == nil
 }
 
 // Keep generated registrations so route errors have the same JSON shape.
@@ -204,7 +266,7 @@ func setCookie(w http.ResponseWriter, c http.Cookie, now, deadline time.Time) {
 func (a *adapter) cookies(w http.ResponseWriter, g Grant) {
 	now := a.service.cfg.Clock.Now()
 	for name, value := range map[string]string{a.token: g.Token, a.csrf: g.CSRF} {
-		setCookie(w, http.Cookie{Name: name, Value: value, Path: "/", Secure: true, HttpOnly: name == a.token, SameSite: http.SameSiteLaxMode}, now, g.ExpiresAt)
+		setCookie(w, http.Cookie{Name: name, Value: value, Path: "/", Secure: a.secure, HttpOnly: name == a.token, SameSite: http.SameSiteLaxMode}, now, g.ExpiresAt)
 	}
 }
 

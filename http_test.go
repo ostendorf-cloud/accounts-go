@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -20,7 +21,7 @@ import (
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
 
-func checkCookie(t *testing.T, c *http.Cookie, name string, mode http.SameSite, lifetime time.Duration, now time.Time) {
+func checkCookie(t *testing.T, c *http.Cookie, name string, mode http.SameSite, lifetime time.Duration, now time.Time, secure, httpOnly bool) {
 	t.Helper()
 	age := int(lifetime / time.Second)
 	expires := now.Add(lifetime).UTC().Truncate(time.Second)
@@ -28,7 +29,7 @@ func checkCookie(t *testing.T, c *http.Cookie, name string, mode http.SameSite, 
 		age = 0
 		expires = time.Unix(1, 0)
 	}
-	if c.Name != name || c.HttpOnly != (name != "__Host-proof") || !c.Secure || c.Path != "/" || c.Domain != "" || c.SameSite != mode || len(c.Unparsed) != 0 || c.Partitioned {
+	if c.Name != name || c.HttpOnly != httpOnly || c.Secure != secure || c.Path != "/" || c.Domain != "" || c.SameSite != mode || len(c.Unparsed) != 0 || c.Partitioned {
 		t.Fatal("wrong cookie scope", name)
 	}
 	if !c.Expires.Equal(expires) || (c.Value == "") != (age == 0) || !strings.Contains(c.Raw+";", "; Max-Age="+strconv.Itoa(age)+";") {
@@ -36,7 +37,12 @@ func checkCookie(t *testing.T, c *http.Cookie, name string, mode http.SameSite, 
 	}
 }
 
-func checkPair(t *testing.T, cs []*http.Cookie, s *Service, clear bool) {
+type cookiePair struct {
+	session, csrf string
+	secure        bool
+}
+
+func (pair cookiePair) check(t *testing.T, cs []*http.Cookie, s *Service, clear bool) {
 	t.Helper()
 	lifetime := s.cfg.Lifetime
 	if clear {
@@ -46,10 +52,10 @@ func checkPair(t *testing.T, cs []*http.Cookie, s *Service, clear bool) {
 		t.Fatal("missing session pair")
 	}
 	for _, c := range cs {
-		if c.Name != "__Host-sid" && c.Name != "__Host-proof" {
+		if c.Name != pair.session && c.Name != pair.csrf {
 			t.Fatal("unexpected cookie")
 		}
-		checkCookie(t, c, c.Name, http.SameSiteLaxMode, lifetime, s.cfg.Clock.Now())
+		checkCookie(t, c, c.Name, http.SameSiteLaxMode, lifetime, s.cfg.Clock.Now(), pair.secure, c.Name == pair.session)
 	}
 }
 
@@ -59,12 +65,27 @@ func TestCookieRemainder(t *testing.T) {
 			now := time.Date(2030, 1, 1, 12, 0, 0, 500000000, time.FixedZone("local", 3600))
 			w := httptest.NewRecorder()
 			setCookie(w, http.Cookie{Name: "__Host-sid", Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Value: "value"}, now, now.Add(d))
-			checkCookie(t, w.Result().Cookies()[0], "__Host-sid", http.SameSiteLaxMode, d, now)
+			checkCookie(t, w.Result().Cookies()[0], "__Host-sid", http.SameSiteLaxMode, d, now, true, true)
 		})
 	}
 }
 
 func TestHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		origin, apiOrigin, forwarded string
+		pair                         cookiePair
+	}{
+		{"https://example.org", "http://api.example.org", "http", cookiePair{"__Host-sid", "__Host-proof", true}},
+		{"http://localhost:3000", "http://localhost:8080", "https", cookiePair{"wishlist_session", "wishlist_csrf", false}},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			testHTTP(t, tc.origin, tc.apiOrigin, tc.forwarded, tc.pair)
+		})
+	}
+}
+
+func testHTTP(t *testing.T, origin, apiOrigin, forwarded string, pair cookiePair) {
+	t.Helper()
 	pool := database(t)
 	cfg := config(NewPostgres(pool))
 	cfg.Lifetime += 750 * time.Millisecond
@@ -73,8 +94,8 @@ func TestHTTP(t *testing.T) {
 	cfg.Allow = func(context.Context, string) bool { return allow }
 	s, err := New(cfg)
 	must(t, err)
-	const origin = "https://example.org"
-	h, err := s.Handler(origin, "__Host-sid", "__Host-proof")
+
+	h, err := s.Handler(origin, pair.session, pair.csrf)
 	must(t, err)
 	const signup = "/v1/accounts"
 	const login = "/v1/sessions"
@@ -87,7 +108,12 @@ func TestHTTP(t *testing.T) {
 	from := origin
 	request := func(method, path, data string, status int, code string) *http.Response {
 		t.Helper()
-		r := httptest.NewRequest(method, path, strings.NewReader(data))
+		r := httptest.NewRequest(method, apiOrigin+path, strings.NewReader(data))
+		if path == login {
+			r.Host = "proxy.example.org"
+		}
+		r.Header.Set("X-Forwarded-Proto", forwarded)
+		r.Header.Set("Forwarded", "proto="+forwarded)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Origin", from)
 		if proof != "" {
@@ -113,7 +139,7 @@ func TestHTTP(t *testing.T) {
 			if len(resp.Cookies()) != 2 || w.Body.Len() != 0 {
 				t.Fatal("logout response")
 			}
-			checkPair(t, resp.Cookies(), s, true)
+			pair.check(t, resp.Cookies(), s, true)
 		} else {
 			var a map[string]any
 			must(t, json.Unmarshal(w.Body.Bytes(), &a))
@@ -126,10 +152,10 @@ func TestHTTP(t *testing.T) {
 	start := func(path string, status int) {
 		t.Helper()
 		cookies = request("POST", path, body, status, "").Cookies()
-		checkPair(t, cookies, s, false)
+		pair.check(t, cookies, s, false)
 		var token string
 		for _, c := range cookies {
-			if c.Name == "__Host-proof" {
+			if c.Name == pair.csrf {
 				proof = c.Value
 			} else {
 				token = c.Value
@@ -200,12 +226,16 @@ func TestHTTP(t *testing.T) {
 	cookies = old
 	request("DELETE", current, "", 403, "forbidden")
 	for _, c := range old {
-		if c.Name == "__Host-proof" {
+		if c.Name == pair.csrf {
 			c.Value = proof
 		}
 	}
 	request("DELETE", current, "", 403, "forbidden")
 	cookies = fresh
+	from = apiOrigin
+	request("DELETE", current, "", 403, "forbidden")
+	from = origin
+	request("GET", current, "", 200, "")
 	request("DELETE", current, "", 204, "")
 	for _, c := range fresh {
 		if c.HttpOnly {
@@ -225,18 +255,72 @@ func TestHTTP(t *testing.T) {
 	request("POST", login, body, 500, "internal")
 }
 
+func TestHandlerOrigin(t *testing.T) {
+	s := new(Service)
+	for _, host := range []string{"localhost", "LOCALHOST", "a-b.Nested.LocalHost", "127.0.0.0", "127.0.0.1", "127.255.255.255", "[::1]"} {
+		for _, port := range []string{"", ":3000"} {
+			t.Run(host+port, func(t *testing.T) {
+				_, err := s.Handler("http://"+host+port, "wishlist_session", "wishlist_csrf")
+				must(t, err)
+			})
+		}
+	}
+	for _, host := range []string{
+		"localhost.example.org", "127.0.0.1.example.org", "notlocalhost", "NOTLOCALHOST",
+		"LOCALHOST.EXAMPLE", "example.org", "192.168.1.1", "0.0.0.0", "126.255.255.255",
+		"128.0.0.0", "[::]", "[::ffff:127.0.0.1]", "[::2]",
+	} {
+		t.Run(host, func(t *testing.T) {
+			_, err := s.Handler("http://"+host, "sid", "csrf")
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "HTTPS is required outside loopback") {
+				t.Fatalf("expected HTTPS guidance, got %v", err)
+			}
+		})
+	}
+	for _, origin := range []string{
+		"http://", "http://:3000", "http://.localhost", "http://a..localhost",
+		"http://-x.localhost", "http://x_.localhost", "http://[localhost]",
+		"http://[127.0.0.1]", "http://::1", "http://[::1%25lo]", "http://localhost:",
+		"http://localhost:abc", "http://localhost:65536", "http://localhost:80:80",
+		"http://user@localhost", "http://localhost/", "http://localhost?",
+		"http://localhost#", "ftp://localhost", "HTTP://localhost",
+	} {
+		t.Run(origin, func(t *testing.T) {
+			_, err := s.Handler(origin, "sid", "csrf")
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("expected invalid origin, got %v", err)
+			}
+		})
+	}
+}
+
+func TestHandlerLocalCookieNames(t *testing.T) {
+	s := new(Service)
+	for _, name := range []string{"", "bad name", "bad=name", "same", "__Host-id", "__SECURE-id", "__hTtp-id", "__Host-Http-id"} {
+		t.Run(name, func(t *testing.T) {
+			for _, names := range [][2]string{{name, "same"}, {"same", name}} {
+				if _, err := s.Handler("http://localhost", names[0], names[1]); !errors.Is(err, ErrInvalid) {
+					t.Fatalf("expected invalid cookie names, got %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestHandlerCookieNames(t *testing.T) {
 	s := new(Service)
-	for _, names := range [][2]string{
-		{"sid", "__Host-proof"},
-		{"__Host-sid", "csrf"},
-		{"__host-sid", "__Host-proof"},
-		{"__Host-sid", "__Host-sid"},
-		{"__Host-", "__Host-proof"},
-		{"__Host-sid", "__Host-bad name"},
-	} {
-		if _, err := s.Handler("https://example.org", names[0], names[1]); err != ErrInvalid {
-			t.Errorf("Handler with %q returned %v, want ErrInvalid", names, err)
+	for _, origin := range []string{"https://example.org", "https://localhost"} {
+		for _, names := range [][2]string{
+			{"sid", "__Host-proof"},
+			{"__Host-sid", "csrf"},
+			{"__host-sid", "__Host-proof"},
+			{"__Host-sid", "__Host-sid"},
+			{"__Host-", "__Host-proof"},
+			{"__Host-sid", "__Host-bad name"},
+		} {
+			if _, err := s.Handler(origin, names[0], names[1]); err != ErrInvalid {
+				t.Errorf("Handler with %q returned %v, want ErrInvalid", names, err)
+			}
 		}
 	}
 }
@@ -274,7 +358,7 @@ func TestFactorHTTP(t *testing.T) {
 		}
 		if status < 300 && (path == "/v1/accounts" || path == complete || path == login && status == 200) {
 			cookies = resp.Cookies()
-			checkPair(t, cookies, s, false)
+			cookiePair{"__Host-sid", "__Host-proof", true}.check(t, cookies, s, false)
 			if len(cookies) != 2 {
 				t.Fatal("missing cookies")
 			}
@@ -422,7 +506,7 @@ func TestPasskeyHTTP(t *testing.T) {
 				if status == 204 {
 					lifetime = 0
 				}
-				checkCookie(t, c, c.Name, http.SameSiteLaxMode, lifetime, s.cfg.Clock.Now())
+				checkCookie(t, c, c.Name, http.SameSiteLaxMode, lifetime, s.cfg.Clock.Now(), true, c.Name != "__Host-proof")
 				sessionCookies++
 				switch c.Name {
 				case "__Host-sid":
@@ -642,7 +726,7 @@ func TestOIDCHTTP(t *testing.T) {
 					t.Fatal("start cookie")
 				}
 				browser = res.Cookies()[0]
-				checkCookie(t, browser, "__Host-oidc", mode, 5*time.Minute, s.cfg.Clock.Now())
+				checkCookie(t, browser, "__Host-oidc", mode, 5*time.Minute, s.cfg.Clock.Now(), true, true)
 				return "state=" + f.params.Get("state")
 			}
 			callback := func(data string, want int, consumed bool) *http.Response {
@@ -663,7 +747,7 @@ func TestOIDCHTTP(t *testing.T) {
 				if len(cookies) == 0 || cookies[0].Name != "__Host-oidc" || cookies[0].MaxAge != -1 || want != 200 && len(cookies) != 1 {
 					t.Fatal("callback cookies")
 				}
-				checkCookie(t, cookies[0], "__Host-oidc", mode, 0, s.cfg.Clock.Now())
+				checkCookie(t, cookies[0], "__Host-oidc", mode, 0, s.cfg.Clock.Now(), true, true)
 				return res
 			}
 			finish := func(data string, want int) *http.Response { t.Helper(); return callback(data, want, true) }
@@ -694,7 +778,7 @@ func TestOIDCHTTP(t *testing.T) {
 			browser = proof
 			result := finish(state+"&code=approved", 200)
 			pair = result.Cookies()[1:]
-			checkPair(t, pair, s, false)
+			cookiePair{"__Host-sid", "__Host-proof", true}.check(t, pair, s, false)
 			for _, c := range pair {
 				if c.Name == "__Host-sid" {
 					current.Token = c.Value
@@ -1081,7 +1165,7 @@ func TestDeletionHTTP(t *testing.T) {
 		}
 		cookies := w.Result().Cookies()
 		if want == 202 {
-			checkPair(t, cookies, s, true)
+			cookiePair{"__Host-sid", "__Host-proof", true}.check(t, cookies, s, true)
 		} else {
 			if w.Header().Get("Content-Type") != "application/problem+json" {
 				t.Fatal("expected problem")

@@ -10,7 +10,8 @@ for app data. Never grant membership solely from a self-asserted email.
 ## Browser sessions
 
 The browser sends both SameSite=Lax cookies on the first top-level GET
-from an external link. Both use Secure and Path=/ without a Domain.
+from an external link. Both use Path=/ without a Domain.
+On HTTPS both use Secure.
 Only the session is HttpOnly. Expires records the fixed UTC deadline.
 Max-Age counts whole seconds left. Reads never extend the session.
 Signing in again issues fresh values. The server enforces revocation
@@ -26,6 +27,32 @@ the original session. The Secure HttpOnly host proof at / uses the same
 expiry rules with a five-minute deadline. Only a match on provider, state
 and browser proof consumes the attempt and clears the cookie, even on
 denial or exchange failure.
+
+## Password sign-in on localhost
+
+For an app at `http://localhost:3000`, mount the handler returned by
+`Handler("http://localhost:3000", "wishlist_session", "wishlist_csrf")`
+on the API at `http://localhost:8080`. Compatible existing sessions can
+keep their cookie names. Use plain HTTP only on loopback. The session
+and CSRF cookies then omit Secure. Choose distinct names without the
+`__Host-`, `__Secure-` or `__Http-` prefix in any case. Use the same
+hostname for both ports. Cookies span ports, so trust every service on
+that hostname.
+
+Use `fetch` with `credentials: "include"`. For authenticated writes, copy
+the readable CSRF cookie into `X-CSRF-Token`. Each write needs exactly one
+`Origin` matching the browser's serialized app origin, including the
+lowercase hostname and port. The API port fails this check. In the app,
+handle CORS preflights and allow credentials only for that exact origin.
+Send `Vary: Origin`.
+
+Built-in OIDC needs an HTTPS redirect under the configured browser origin.
+Include the mount prefix and route the callback to the handler through a
+proxy on the app origin if needed. Apple requires a registered domain
+and a Secure SameSite=None proof cookie. `WithPasskeys` requires HTTPS
+even on localhost. Put the exact page origin, such as
+`https://localhost:3000`, in `Origins`. Use `localhost` without a port
+as the RP ID.
 
 ## Storage
 
@@ -51,13 +78,13 @@ new UTC timestamped files for changes.
 A generic login refusal and dummy verification reduce enumeration. Signup
 conflicts still reveal registration and timing can vary. Limit attempts by
 client and address across replicas and bound concurrent password work.
-Enforce TLS, restrict accepted hosts and avoid logging bodies and cookies.
+Outside loopback, enforce TLS. Restrict accepted hosts and avoid logging bodies and cookies.
 A database digest alone cannot act as a cookie. A stolen bearer cookie can
 be replayed until expiry or revocation. Origin checks and a session-bound
 CSRF header protect browser writes. Script injection can still act as the
 user. Serve untrusted content on a separate hostname. Cookies span
-ports, so reserve every HTTPS port on the cookie hostname for trusted
-services. Use distinct `__Host-` names for the session and CSRF cookies.
+ports, so reserve every port on the cookie hostname for trusted
+services. On HTTPS, use distinct `__Host-` names for the session and CSRF cookies.
 
 ## Sign-in methods
 
