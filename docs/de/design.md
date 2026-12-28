@@ -501,7 +501,7 @@ Subject verschwunden ist.
 
 ## Nach der Anmeldung beim Anbieter zur App zurückkehren
 
-Reserviere accounts_go.oidc_returns und ag_rb_accounts_go_20261228154000.
+Reserviere accounts_go.oidc_returns und ag_rb_accounts_go_20261228135800.
 Führe Migrate aus und aktualisiere alle Server, bevor du die Weiterleitung
 einschaltest. Stoppe vor der Rücknahme den Datenverkehr. Der zweite Schritt
 verschiebt die laufenden Vorgänge und Ergebnisse in das geschützte Schema.

@@ -11,7 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
- "fmt"
+	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -261,9 +261,13 @@ func checkStorage(t *testing.T, name string) {
 	if indices != 5 {
 		t.Fatal("missing return index")
 	}
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND tablename='microsoft_identity_imports'").Scan(&indices))
+	if indices != 4 {
+		t.Fatal("missing import index")
+	}
 	before := snapshot()
 	if name != "public" {
-		for depth := 1; depth <= 11; depth++ {
+		for depth := 1; depth <= 12; depth++ {
 			for range depth {
 				must(t, cfg.Rollback(ctx, pool))
 			}
@@ -1213,6 +1217,16 @@ func TestCoexistence(t *testing.T) {
 		t.Fatal("wrong session")
 	}
 	checkServingFlows(t, store, g)
+	importID, err := uuid.NewV7()
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO accounts_go.microsoft_identity_imports(id,account_id,client_id,subject,linked_at,created_at,updated_at) VALUES($1,$2,'app','person',now(),now(),now())`, importID, g.Account.ID)
+	must(t, err)
+	ms, f := testProvider(t, base, tenantIssuer("common"))
+	imported, err := f.login(t, ms)
+	must(t, err)
+	if imported.Account.ID != g.Account.ID {
+		t.Fatal("wrong schema for imported identity")
+	}
 	second, err := other.NewPostgres(pool)
 	must(t, err)
 	_, err = second.Find(ctx, factorEmail)
@@ -1256,19 +1270,19 @@ func TestCoexistence(t *testing.T) {
 			must(t, err)
 		}
 	}
-	_, err = pool.Exec(ctx, "CREATE SCHEMA ag_rb_accounts_go_20261228135800")
+	_, err = pool.Exec(ctx, "CREATE SCHEMA ag_rb_accounts_go_20261228154000")
 	must(t, err)
 	if cfg.Rollback(ctx, pool) == nil {
 		t.Fatal("accepted rollback collision")
 	}
-	_, err = pool.Exec(ctx, "DROP SCHEMA ag_rb_accounts_go_20261228135800")
+	_, err = pool.Exec(ctx, "DROP SCHEMA ag_rb_accounts_go_20261228154000")
 	must(t, err)
 	must(t, cfg.Rollback(ctx, pool))
-	denied(t, app, "TABLE ag_rb_accounts_go_20261228135800.oidc_returns")
+	denied(t, app, "TABLE ag_rb_accounts_go_20261228154000.microsoft_identity_imports")
 	must(t, other.Rollback(ctx, pool))
 	must(t, cfg.Migrate(ctx, pool))
 	var isolated bool
-	must(t, pool.QueryRow(ctx, "SELECT to_regclass('tenant_2.oidc_returns') IS NULL AND to_regclass('ag_rb_tenant_2_20261228135800.oidc_returns') IS NOT NULL").Scan(&isolated))
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('tenant_2.microsoft_identity_imports') IS NULL AND to_regclass('ag_rb_tenant_2_20261228154000.microsoft_identity_imports') IS NOT NULL").Scan(&isolated))
 	if !isolated {
 		t.Fatal("restored another installation")
 	}
@@ -1447,6 +1461,7 @@ func TestMoveMixedCaseOwner(t *testing.T) {
 	_, err = owner.Exec(ctx, string(script))
 	must(t, err)
 }
+
 func TestMicrosoftImport(t *testing.T) {
 	for _, factor := range []bool{false, true} {
 		t.Run(fmt.Sprintf("factor=%t", factor), func(t *testing.T) {
