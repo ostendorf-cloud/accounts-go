@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.2.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.1.1...v0.2.0) (2026-12-28)
+
+### Features
+
+- allow password sign-in over loopback HTTP ([#13](https://github.com/ostendorf-cloud/accounts-go/pull/13))
+
 ## [v0.1.1](https://github.com/ostendorf-cloud/accounts-go/compare/v0.1.0...v0.1.1) (2026-12-28)
 
 ### Bug Fixes
