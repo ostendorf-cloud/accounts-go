@@ -246,11 +246,16 @@ type CeremonyAccess struct {
 	Authorization Authorization
 }
 
+// TenantStore promises to evaluate FirstFactors.UsableIssuer on every stored
+// issuer in snapshots and under lock when removing links or passkeys.
+type TenantStore interface{ SupportsTenantIssuers() }
+
 // FirstFactors describes the installation. Evaluate Issuers at snapshot time
 // or after locking for removal. A nil callback means no usable issuers.
 type FirstFactors struct {
 	Password, Passkey bool
 	Issuers           func(time.Time) []string
+	UsableIssuer      func(string, time.Time) bool
 }
 
 // IdentityLink holds the original attachment metadata.

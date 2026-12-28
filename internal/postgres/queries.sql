@@ -157,8 +157,8 @@ SELECT expires_at FROM public.sessions WHERE account_id=$1 AND id=$2 AND revoked
 SELECT issuer,subject,created_at FROM public.oidc_identities WHERE account_id=$1
 ORDER BY issuer,subject LIMIT $2 OFFSET $3;
 
--- name: CountIdentities :one
-SELECT count(*) FROM public.oidc_identities WHERE account_id=$1 AND issuer=ANY(sqlc.arg(issuers)::text[]);
+-- name: IdentityCounts :many
+SELECT issuer,count(*) AS total FROM public.oidc_identities WHERE account_id=$1 GROUP BY issuer;
 
 -- name: MailAddress :one
 SELECT email,(email_verified_at IS NOT NULL)::boolean AS verified

@@ -515,6 +515,11 @@ type LinkedIdentity struct {
 	// Email Example: person@example.com
 	Email *string `json:"email"`
 
+	// Issuer Concrete issuer for Microsoft aliases. Required with the exact subject when unlinking an alias.
+	//
+	// Example: https://login.microsoftonline.com/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/v2.0
+	Issuer *string `json:"issuer,omitempty"`
+
 	// LinkedAt Example: 2026-01-01T00:00:00Z
 	LinkedAt time.Time       `json:"linked_at"`
 	Provider *SignInProvider `json:"provider"`
@@ -716,6 +721,11 @@ type UnlinkInput struct {
 
 	// CurrentPassword Example: synthetic example
 	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// Issuer Concrete issuer for Microsoft aliases. Required with the exact subject when unlinking an alias.
+	//
+	// Example: https://login.microsoftonline.com/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/v2.0
+	Issuer *string `json:"issuer,omitempty"`
 
 	// Provider Example: google
 	Provider string `json:"provider"`

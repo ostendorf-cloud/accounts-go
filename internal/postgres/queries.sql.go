@@ -337,22 +337,6 @@ func (q *Queries) CountAPIKeys(ctx context.Context, accountID uuid.UUID) (int64,
 	return count, err
 }
 
-const countIdentities = `-- name: CountIdentities :one
-SELECT count(*) FROM public.oidc_identities WHERE account_id=$1 AND issuer=ANY($2::text[])
-`
-
-type CountIdentitiesParams struct {
-	AccountID uuid.UUID
-	Issuers   []string
-}
-
-func (q *Queries) CountIdentities(ctx context.Context, arg CountIdentitiesParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countIdentities, arg.AccountID, arg.Issuers)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createAccount = `-- name: CreateAccount :execrows
 
 INSERT INTO public.accounts (id,email,email_key,password_hash,created_at,updated_at)
@@ -818,6 +802,35 @@ func (q *Queries) IdentityBindings(ctx context.Context, arg IdentityBindingsPara
 	for rows.Next() {
 		var i IdentityBindingsRow
 		if err := rows.Scan(&i.Issuer, &i.Subject, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const identityCounts = `-- name: IdentityCounts :many
+SELECT issuer,count(*) AS total FROM public.oidc_identities WHERE account_id=$1 GROUP BY issuer
+`
+
+type IdentityCountsRow struct {
+	Issuer string
+	Total  int64
+}
+
+func (q *Queries) IdentityCounts(ctx context.Context, accountID uuid.UUID) ([]IdentityCountsRow, error) {
+	rows, err := q.db.Query(ctx, identityCounts, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IdentityCountsRow
+	for rows.Next() {
+		var i IdentityCountsRow
+		if err := rows.Scan(&i.Issuer, &i.Total); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
