@@ -648,7 +648,9 @@ func (q *Queries) Find(ctx context.Context, emailKey string) (FindRow, error) {
 }
 
 const findReturn = `-- name: FindReturn :one
-SELECT id, state_hash, browser_hash, config_hash, session_hash, provider_id, landing_path, kind, phase, operation, account_id, session_id, issuer, subject, email, created_at, updated_at, deadline, expires_at FROM public.oidc_returns
+SELECT state_hash, config_hash, session_hash, provider_id, landing_path, kind, phase,
+       operation, account_id, session_id, issuer, subject, email, created_at, deadline
+FROM public.oidc_returns
 WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND phase IN ('ready','refused','failed')
 `
 
@@ -658,13 +660,29 @@ type FindReturnParams struct {
 	ExpiresAt   time.Time
 }
 
-func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (OidcReturn, error) {
+type FindReturnRow struct {
+	StateHash   []byte
+	ConfigHash  []byte
+	SessionHash []byte
+	ProviderID  string
+	LandingPath string
+	Kind        string
+	Phase       string
+	Operation   *string
+	AccountID   pgtype.UUID
+	SessionID   pgtype.UUID
+	Issuer      *string
+	Subject     *string
+	Email       *string
+	CreatedAt   time.Time
+	Deadline    time.Time
+}
+
+func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (FindReturnRow, error) {
 	row := q.db.QueryRow(ctx, findReturn, arg.ID, arg.BrowserHash, arg.ExpiresAt)
-	var i OidcReturn
+	var i FindReturnRow
 	err := row.Scan(
-		&i.ID,
 		&i.StateHash,
-		&i.BrowserHash,
 		&i.ConfigHash,
 		&i.SessionHash,
 		&i.ProviderID,
@@ -678,9 +696,7 @@ func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (OidcRet
 		&i.Subject,
 		&i.Email,
 		&i.CreatedAt,
-		&i.UpdatedAt,
 		&i.Deadline,
-		&i.ExpiresAt,
 	)
 	return i, err
 }

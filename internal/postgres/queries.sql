@@ -414,7 +414,9 @@ expires_at=least(deadline,sqlc.arg(retrieve_until)::timestamptz)
 WHERE id=$1 AND phase='verifying' AND expires_at>$6;
 
 -- name: FindReturn :one
-SELECT * FROM public.oidc_returns
+SELECT state_hash, config_hash, session_hash, provider_id, landing_path, kind, phase,
+       operation, account_id, session_id, issuer, subject, email, created_at, deadline
+FROM public.oidc_returns
 WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND phase IN ('ready','refused','failed');
 
 -- name: TakeReturn :one
