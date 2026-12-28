@@ -726,6 +726,10 @@ func TestMicrosoftAuthorities(t *testing.T) {
 			expectError(t, err, ErrInvalid)
 			f.metadata = s.oidc.providers["demo"].metadataIssuer()
 			f.claims["tid"] = "wrong"
+			f.claims["TID"] = tenantID
+			_, err = f.login(t, s)
+			expectError(t, err, ErrUnauthorized)
+			delete(f.claims, "TID")
 			_, err = f.login(t, s)
 			expectError(t, err, ErrUnauthorized)
 			id := personalTenant
@@ -765,4 +769,58 @@ func TestMicrosoftAuthorities(t *testing.T) {
 			expectError(t, err, ErrInvalid)
 		})
 	}
+}
+
+func TestMicrosoftPolicyChange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	base, _, _, _ := passkeySetup(t)
+	open, f := testProvider(t, deleting(t, base), tenantIssuer("common"))
+	g, err := f.login(t, open)
+	must(t, err)
+	key := fixture(g.Account.ID)
+	must(t, enrollKey(t, open, g, key))
+	c := f.config
+	c.MicrosoftTenants = []string{personalTenant}
+	limited, err := base.WithOIDC(context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Transport: f}), "__Host-oidc", c)
+	must(t, err)
+	page, err := limited.AccountSignInMethods(ctx, g.Token, 1, "")
+	must(t, err)
+	if item := page.Identities.Items[0]; item.Provider != nil || item.Removable {
+		t.Fatal("excluded tenant available")
+	}
+	expectError(t, limited.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}), ErrConflict)
+	expectError(t, limited.UnlinkOIDCIdentity(ctx, "demo", Identity{tenantIssuer(tenantID), "person"}, g.Token, g.CSRF, CredentialProof{}), ErrInvalid)
+	open, err = open.WithOIDCReturn("/resume")
+	must(t, err)
+	limited, err = limited.WithOIDCReturn("/resume")
+	must(t, err)
+	var id uuid.UUID
+	start, _, err := open.startOIDC(ctx, "demo", "", nil, "login", "", CredentialProof{}, &id)
+	must(t, err)
+	f.prepare(t, start.URL)
+	_, _, err = open.completeOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved", url.Values{})
+	must(t, err)
+	_, err = limited.takeResult(ctx, id, start.Browser, "", "")
+	expectError(t, err, errStale)
+	result, err := open.takeResult(ctx, id, start.Browser, "", "")
+	must(t, err)
+	if result.Identity.Issuer != tenantIssuer(tenantID) {
+		t.Fatal("lost verified issuer")
+	}
+	f.claims["tid"], f.claims["iss"] = personalTenant, tenantIssuer(personalTenant)
+	f.claims["auth_time"] = open.cfg.Clock.Now().Unix()
+	for _, kind := range []string{"credential", "deletion"} {
+		var proof OIDCStart
+		if kind == "credential" {
+			proof, err = open.StartCredentialOIDC(ctx, "demo", g.Token, g.CSRF, ChangePassword)
+		} else {
+			proof, err = open.StartDeletionOIDC(ctx, "demo", g.Token, g.CSRF)
+		}
+		must(t, err)
+		f.prepare(t, proof.URL)
+		_, err = open.CompleteOIDC(ctx, "demo", proof.Browser, f.params.Get("state"), "approved")
+		expectError(t, err, ErrUnauthorized)
+	}
+	must(t, open.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}))
 }

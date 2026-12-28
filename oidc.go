@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -186,7 +187,11 @@ func discover(ctx context.Context, c OIDCProvider, clock Clock) (*provider, erro
 	p.profileScope = c.Issuer != appleIssuer && json.Unmarshal(meta.Scopes, &scopes) == nil && slices.Contains(scopes, "profile")
 	ep.AuthStyle = style
 	p.oauth = oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, RedirectURL: c.RedirectURI, Endpoint: ep, Scopes: []string{"openid", "email"}}
-	p.binding = sha256.Sum256([]byte(strings.Join([]string{ep.AuthURL, ep.TokenURL, meta.Keys, c.AuthMethod, strings.Join(p.MicrosoftTenants, ",")}, "\x00")))
+	fields := []string{ep.AuthURL, ep.TokenURL, meta.Keys, c.AuthMethod}
+	if p.MicrosoftTenants != nil {
+		fields = append(fields, p.MicrosoftTenants...)
+	}
+	p.binding = sha256.Sum256([]byte(strings.Join(fields, "\x00")))
 	cfg := &oidc.Config{ClientID: c.ClientID, Now: clock.Now, SupportedSigningAlgs: []string{oidc.RS256}}
 	p.verifier = d.VerifierContext(ctx, cfg)
 	if p.tenant != "" {
@@ -221,14 +226,17 @@ func (k tenantKeys) VerifySignature(ctx context.Context, raw string) ([]byte, er
 	}
 
 	for _, data := range doc.Keys {
-		var scope struct{ Issuer string }
+		var scope struct {
+			Issuer string `json:"issuer"`
+		}
 		var key jose.JSONWebKey
-		if json.Unmarshal(data, &scope) == nil && json.Unmarshal(data, &key) == nil && key.KeyID == signed.Signatures[0].Header.KeyID && key.IsPublic() && (key.Use == "" || key.Use == "sig") && (key.Algorithm == "" || key.Algorithm == "RS256") {
+		if jsonv2.Unmarshal(data, &scope) == nil && json.Unmarshal(data, &key) == nil && key.KeyID == signed.Signatures[0].Header.KeyID && key.IsPublic() && (key.Use == "" || key.Use == "sig") && (key.Algorithm == "" || key.Algorithm == "RS256") {
 			payload, err := signed.Verify(key.Key)
 			var claims struct {
 				Issuer string `json:"iss"`
+				Tenant string `json:"tid"`
 			}
-			if err == nil && json.Unmarshal(payload, &claims) == nil && (scope.Issuer == tenantTemplate || scope.Issuer == claims.Issuer) {
+			if err == nil && jsonv2.Unmarshal(payload, &claims) == nil && claims.Issuer == tenantIssuer(claims.Tenant) && (scope.Issuer == tenantTemplate || scope.Issuer == claims.Issuer) {
 				return payload, nil
 			}
 		}
@@ -486,6 +494,17 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 	}
 	if token.Claims(&claims) != nil || p.tenant != "" && tenantIssuer(claims.Tenant) != token.Issuer {
 		return Identity{}, "", nil, ErrUnauthorized
+	}
+	if p.tenant != "" {
+		// The OIDC decoder can also match differently capitalized field names.
+		var rawClaims json.RawMessage
+		var exact struct {
+			Subject string `json:"sub"`
+			Issuer  string `json:"iss"`
+		}
+		if token.Claims(&rawClaims) != nil || jsonv2.Unmarshal(rawClaims, &exact) != nil || exact.Subject != token.Subject || exact.Issuer != token.Issuer {
+			return Identity{}, "", nil, ErrUnauthorized
+		}
 	}
 	if a.Kind == "deletion" || a.Kind == "credential" {
 		var auth struct {
