@@ -28,7 +28,19 @@ const (
 	tenantID  = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 )
 
+// A map alone would sort "Name" before "name", hiding overwrite bugs.
+type trailingNameClaims struct{ jwt.MapClaims }
+
+func (c trailingNameClaims) MarshalJSON() ([]byte, error) {
+	data, err := json.Marshal(c.MapClaims)
+	if err != nil {
+		return nil, err
+	}
+	return append(data[:len(data)-1], `,"Name":"Other"}`...), nil
+}
+
 type testIssuer struct {
+	trailingName bool
 	key          *rsa.PrivateKey
 	clock        Clock
 	config       OIDCProvider
@@ -79,7 +91,11 @@ func (f *testIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 		for k, v := range f.claims {
 			claims[k] = v
 		}
-		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		var payload jwt.Claims = claims
+		if f.trailingName {
+			payload = trailingNameClaims{claims}
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, payload)
 		token.Header["kid"] = "demo"
 		raw, err := token.SignedString(f.key)
 		if err != nil {
@@ -585,13 +601,21 @@ func TestProfileClaims(t *testing.T) {
 	s, f := testProvider(t, enabled, "https://id.example.org")
 	f.claims["picture"] = "https://example.org/unused"
 	for _, tc := range []struct {
-		name  string
-		claim any
-		want  string
+		name         string
+		claim        any
+		trailingName bool
+		want         string
 	}{
-		{"missing", nil, ""}, {"number", 42, ""}, {"control", "\tAda", ""}, {"valid", "  李  Ada ", "李  Ada"},
+		{"missing", nil, false, ""},
+		{"wrong case only", nil, true, ""},
+		{"wrong case last", "Ada", true, "Ada"},
+		{"number", 42, false, ""},
+		{"control", "\tAda", false, ""},
+		{"valid", "  李  Ada ", false, "李  Ada"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			f.trailingName = tc.trailingName
+			delete(f.claims, "name")
 			if tc.claim != nil {
 				f.claims["name"] = tc.claim
 			}

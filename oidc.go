@@ -389,7 +389,6 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 		return Identity{}, "", nil, ErrUnauthorized
 	}
 	var claims struct {
-		Name   json.RawMessage `json:"name"`
 		Party  json.RawMessage `json:"azp"`
 		Tenant string          `json:"tid"`
 		Email  json.RawMessage `json:"email"`
@@ -415,13 +414,28 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 		email = ""
 	}
 	var name *string
-	var rawName string
-	if a.Kind == "login" && jsontext.Value(claims.Name).IsValid() && json.Unmarshal(claims.Name, &rawName) == nil {
-		if valid, err := ValidateDisplayName(rawName); err == nil {
-			name = &valid
-		}
+	if a.Kind == "login" {
+		name = providerDisplayName(token)
 	}
 	return Identity{p.Issuer, token.Subject}, strings.TrimSpace(email), name, nil
+}
+
+func providerDisplayName(token *oidc.IDToken) *string {
+	// OIDC claim names are case-sensitive. Struct decoding also matches "Name".
+	var claims map[string]json.RawMessage
+	if token.Claims(&claims) != nil {
+		return nil
+	}
+	raw := claims["name"]
+	var value string
+	if !jsontext.Value(raw).IsValid() || json.Unmarshal(raw, &value) != nil {
+		return nil
+	}
+	name, err := ValidateDisplayName(value)
+	if err != nil {
+		return nil
+	}
+	return &name
 }
 
 func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string) (Grant, error) {
