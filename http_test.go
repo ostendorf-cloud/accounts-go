@@ -718,6 +718,8 @@ func TestOIDCHTTP(t *testing.T) {
 			}
 			call("POST", login, "https://other.example.org", choice, 403)
 			call("POST", login, appOrigin, `{"provider":"other"}`, 400)
+			call("POST", login, appOrigin, `{"provider":"demo","invited_signup":null}`, 400)
+			call("POST", login, appOrigin, `{"provider":"demo","invited_signup":{}}`, 403)
 			call("POST", link, appOrigin, choice, 401)
 			linkChoice := choice
 			start := func(target string) string {
@@ -1001,6 +1003,11 @@ func TestMailHTTP(t *testing.T) {
 			t.Fatalf("%s got %d want %d", path, w.Code, status)
 		}
 		return w.Header()
+	}
+	call("POST", "/v1/invitations/confirmations", `{}`, 404)
+	call("POST", "/v1/email-sign-ins", `{"email":"reader@example.org","invited_signup":{}}`, 202)
+	if job != nil {
+		t.Fatal("disabled invitation queued ordinary mail")
 	}
 	for _, path := range []string{request, confirm, reset, redeem} {
 		call("GET", path, "", 405)
@@ -1384,7 +1391,7 @@ func TestMethodsHTTP(t *testing.T) {
 		request("POST", path, token, 405)
 	}
 	for _, cookie := range []string{"", token, session.New()} {
-		if request("GET", public, cookie, 200) != `{"email_sign_in":false,"passkey":false,"password":true,"password_reset":false,"providers":[],"signup":true}` {
+		if request("GET", public, cookie, 200) != `{"email_sign_in":false,"passkey":false,"password":true,"password_reset":false,"providers":[],"signup":true,"signup_mode":"open"}` {
 			t.Fatal("public projection")
 		}
 	}
@@ -1420,6 +1427,13 @@ func TestSignInSwitches(t *testing.T) {
 			s, err := keys.WithSignInPolicy(policy)
 			must(t, err)
 			methods := s.SignInMethods()
+			wantMode := SignupOpen
+			if policy.DisableSignup {
+				wantMode = SignupClosed
+			}
+			if methods.SignupMode != wantMode {
+				t.Fatal("signup mode")
+			}
 			if !methods.Passkey || methods.Password == policy.DisablePasswordLogin || methods.Signup == policy.DisableSignup || !keys.SignInMethods().Password || !keys.SignInMethods().Signup {
 				t.Fatal("policy")
 			}
@@ -1470,6 +1484,8 @@ func TestHTTPRouteGuards(t *testing.T) {
 	start, err := s.StartOIDC(ctx, "demo")
 	must(t, err)
 	issuer.prepare(t, start.URL)
+	s, err = s.WithInvitations(invitationPolicy())
+	must(t, err)
 	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
 	must(t, err)
 	routes := h.(*adapter).routes
@@ -1493,6 +1509,7 @@ func TestHTTPRouteGuards(t *testing.T) {
 	const current = "/v1/sessions/current"
 	const provider = `{"provider":"demo"}`
 	reads := map[string]string{
+		"/v1/invitations":            `"items":[]`,
 		"/v1/sign-in-methods":        `"passkey":true`,
 		account + "/sign-in-methods": `"totp_enabled":true`,
 		current:                      g.Account.ID.String(),
@@ -1501,6 +1518,8 @@ func TestHTTPRouteGuards(t *testing.T) {
 		callback:                     "", // The sole mutating GET. TestOIDCHTTP covers its return.
 	}
 	bodies := map[string]string{
+		"/v1/invitations":                              `{"delivery":"link","expires_at":"2031-02-01T10:00:00Z","inviter":"Alex","purpose":"Workshop","payload":{}}`,
+		"/v1/invitations/accept":                       `{}`,
 		account + "/password":                          `{"new_password":"changed password"}`,
 		account + "/totp-enrollments/confirm":          `{"totp_code":"123456"}`,
 		account + "/api-keys":                          `{"name":"demo","scope":"read"}`,
@@ -1588,7 +1607,7 @@ func TestHTTPRouteGuards(t *testing.T) {
 				for _, origins := range [][]string{nil, {origin, origin}, {"https://other.example.org"}} {
 					request(t, method, path, origins, g.Token, g.CSRF, g.CSRF, 403, `"code":"forbidden"`)
 				}
-				if path == current || strings.HasPrefix(path, account+"/") {
+				if path == "/v1/invitations" || path == "/v1/invitations/accept" || path == "/v1/invitations/{id}" || path == current || strings.HasPrefix(path, account+"/") {
 					wrong := session.New()
 					for _, proof := range [][2]string{{"", g.CSRF}, {g.CSRF, ""}, {g.CSRF, wrong}, {wrong, wrong}} {
 						request(t, method, path, []string{appOrigin}, g.Token, proof[0], proof[1], 403, `"code":"forbidden"`)

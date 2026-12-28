@@ -100,6 +100,44 @@ type EmailSignIn struct {
 	ConsumedAt pgtype.Timestamptz
 }
 
+type Invitation struct {
+	ID                    uuid.UUID
+	IssuerID              uuid.UUID
+	TokenHash             []byte
+	Delivery              string
+	EmailKey              *string
+	Inviter               string
+	Purpose               string
+	Payload               []byte
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	ExpiresAt             time.Time
+	RevokedAt             pgtype.Timestamptz
+	MaxUses               int32
+	Uses                  int32
+	ConfirmationHash      []byte
+	ConfirmationExpiresAt pgtype.Timestamptz
+}
+
+type InvitationAcceptance struct {
+	ID           uuid.UUID
+	InvitationID uuid.UUID
+	AccountID    pgtype.UUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type InvitationFlow struct {
+	ID           uuid.UUID
+	InvitationID uuid.UUID
+	Kind         string
+	BindingHash  []byte
+	ProofHash    []byte
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	ExpiresAt    time.Time
+}
+
 type MicrosoftIdentityImport struct {
 	ID          uuid.UUID
 	AccountID   uuid.UUID

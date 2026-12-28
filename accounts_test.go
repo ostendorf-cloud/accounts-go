@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ostendorf-cloud/accounts-go/internal/session"
 	"github.com/pquerna/otp/hotp"
 
 	"github.com/google/uuid"
@@ -1229,4 +1230,93 @@ func TestSignupAddressCaseMapping(t *testing.T) {
 	const allowed = "Éva@Example.org"
 	must(t, s.RequestEmailSignIn(ctx, allowed))
 	b.take(t, EmailSignIn, allowed)
+}
+
+func TestInvitedEmailPruning(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	b := new(mailbox)
+	s = emailService(t, s, b)
+	const address = "expired@example.org"
+	must(t, s.RequestEmailSignInInvited(ctx, address, handLink(t, s, g, invitationInput(s))))
+	b.take(t, EmailSignIn, address)
+	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(15 * time.Minute)
+
+	// A missing invitation rolls back issuance but must leave cleanup committed.
+	must(t, s.RequestEmailSignInInvited(ctx, "other@example.org", InvitedSignup{Token: session.New()}))
+	var count int
+	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM email_sign_ins) + (SELECT count(*) FROM invitation_flows)").Scan(&count))
+	if count != 0 || len(b.messages) != 0 {
+		t.Fatal("expected expired proof removed and new issuance rolled back")
+	}
+}
+
+func TestInvitedEmailSignIn(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	b := new(mailbox)
+	s = emailService(t, s, b)
+	restricted, err := s.WithSignInPolicy(SignInPolicy{SignupMode: SignupInvitationOnly, DisablePasswordLogin: true})
+	must(t, err)
+	address := "new@example.org"
+	v := invitationInput(s)
+	v.Email = &address
+	input := handLink(t, s, g, v)
+	must(t, restricted.RequestEmailSignIn(ctx, address))
+	if len(b.messages) != 0 {
+		t.Fatal("uninvited mail signup")
+	}
+	request := func() string {
+		t.Helper()
+		must(t, restricted.RequestEmailSignInInvited(ctx, address, input))
+		return b.take(t, EmailSignIn, address).Token
+	}
+	old := request()
+	fresh := request()
+	var flows int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM invitation_flows WHERE kind='email'").Scan(&flows))
+	if flows != 1 {
+		t.Fatalf("got %d bindings after replacement, want one", flows)
+	}
+	_, err = s.ConfirmEmailSignIn(ctx, old)
+	expectError(t, err, ErrInvalid)
+	closed, err := s.WithSignInPolicy(SignInPolicy{SignupMode: SignupClosed})
+	must(t, err)
+	_, err = closed.ConfirmEmailSignIn(ctx, fresh)
+	expectError(t, err, ErrInvalid)
+	member, err := restricted.ConfirmEmailSignIn(ctx, fresh)
+	must(t, err)
+	_, err = s.ConfirmEmailSignIn(ctx, fresh)
+	expectError(t, err, ErrInvalid)
+	var verified bool
+	must(t, pool.QueryRow(ctx, "SELECT email_verified_at IS NOT NULL AND password_hash IS NULL FROM accounts WHERE id=$1", member.Account.ID).Scan(&verified))
+	if !verified {
+		t.Fatal("mail proof did not verify signup")
+	}
+	setup, err := s.BeginTOTP(ctx, member.Token, member.CSRF, CredentialProof{})
+	must(t, err)
+	recovery, err := s.ConfirmTOTP(ctx, member.Token, member.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+	must(t, err)
+	input = handLink(t, s, g, v)
+	pending, err := closed.ConfirmEmailSignIn(ctx, request())
+	var challenge *ChallengeRequired
+	if !errors.As(err, &challenge) || pending.Token != "" {
+		t.Fatal("missing second factor")
+	}
+	expectError(t, s.AcceptInvitation(ctx, member.Token, member.CSRF, InvitedSignup{}), ErrInvitationInvalid)
+	signed, err := closed.CompleteLogin(ctx, challenge.Challenge, Proof{RecoveryCode: recovery.Codes[0]})
+	must(t, err)
+	preview, err := closed.PreviewInvitation(ctx, signed.Token, InvitedSignup{})
+	must(t, err)
+	if preview.Status != "open" {
+		t.Fatal("lost invitation after challenge")
+	}
+	for range 2 {
+		must(t, closed.AcceptInvitation(ctx, signed.Token, signed.CSRF, InvitedSignup{}))
+	}
+	var grants int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM grants").Scan(&grants))
+	if grants != 2 {
+		t.Fatal("unexpected grants")
+	}
 }

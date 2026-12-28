@@ -102,7 +102,7 @@ func TestDeletionLifecycle(t *testing.T) {
 		t.Fatal("partial cleanup")
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	for range 7 {
+	for range 8 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -459,7 +459,7 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
-	for range 7 {
+	for range 8 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -496,4 +496,51 @@ func TestDeletionUpgrade(t *testing.T) {
 	must(t, err)
 	must(t, Migrate(ctx, pool))
 	must(t, deleting(t, base).DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+}
+
+func TestInvitationDeletion(t *testing.T) {
+	ctx := t.Context()
+	base, pool, g := invitationSetup(t)
+	s := deleting(t, base)
+	member, err := s.Signup(ctx, "member@example.org", factorPassword)
+	must(t, err)
+	s = verifiedEmailService(t, s, member, new(mailbox))
+	v := invitationInput(s)
+	shared := handLink(t, s, g, v)
+	must(t, s.AcceptInvitation(ctx, member.Token, member.CSRF, shared))
+	v.Email = &member.Account.Email
+	addressed := handLink(t, s, g, v)
+	issued := handLink(t, s, member, invitationInput(s))
+	must(t, s.DeleteAccount(ctx, member.Token, member.CSRF, DeletionProof{Password: factorPassword}))
+	expectError(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, issued), ErrInvitationRevoked)
+	must(t, s.RunPendingDeletions(ctx))
+	for _, input := range []InvitedSignup{issued, addressed} {
+		expectError(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, input), ErrInvitationInvalid)
+	}
+	expectError(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, shared), ErrInvitationExhausted)
+	var erased bool
+	must(t, pool.QueryRow(ctx, "SELECT account_id IS NULL FROM invitation_acceptances").Scan(&erased))
+	if !erased {
+		t.Fatal("retained recipient")
+	}
+}
+
+func TestInvitationAfterUnverifiedAccountDeletion(t *testing.T) {
+	ctx := t.Context()
+	base, _, issuer := invitationSetup(t)
+	s := deleting(t, base)
+	email := "member@example.org"
+	v := invitationInput(s)
+	v.Email = &email
+	addressed := handLink(t, s, issuer, v)
+
+	member, err := s.Signup(ctx, email, factorPassword)
+	must(t, err)
+	must(t, s.DeleteAccount(ctx, member.Token, member.CSRF, DeletionProof{Password: factorPassword}))
+	must(t, s.RunPendingDeletions(ctx))
+
+	recipient, err := s.Signup(ctx, email, factorPassword)
+	must(t, err)
+	s = verifiedEmailService(t, s, recipient, new(mailbox))
+	must(t, s.AcceptInvitation(ctx, recipient.Token, recipient.CSRF, addressed))
 }

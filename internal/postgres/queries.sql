@@ -476,6 +476,9 @@ SELECT id,email,email_verified_at,deleted_at FROM public.accounts WHERE email_ke
 -- name: PruneEmailSignIns :exec
 DELETE FROM public.email_sign_ins WHERE expires_at <= $1;
 
+-- name: PreviousEmailProof :one
+SELECT token_hash FROM public.email_sign_ins WHERE email_key=$1;
+
 -- name: SaveEmailSignIn :execrows
 INSERT INTO public.email_sign_ins AS old
 (id,email_key,email,account_id,proposed_id,token_hash,created_at,updated_at,expires_at)
@@ -505,3 +508,81 @@ RETURNING expires_at;
 -- name: CreateEmailAccount :execrows
 INSERT INTO public.accounts (id,email,email_key,email_verified_at,created_at,updated_at)
 VALUES ($1,$2,$3,$4::timestamptz,$4,$4) ON CONFLICT DO NOTHING;
+
+-- name: AddInvitation :exec
+INSERT INTO public.invitations(id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,max_uses)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11);
+
+-- name: InvitationPage :many
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
+FROM public.invitations WHERE issuer_id=$1 AND id>$2 AND
+(CASE WHEN sqlc.arg(used)::boolean THEN uses>0 ELSE uses<max_uses AND revoked_at IS NULL AND expires_at>sqlc.arg(at_time)::timestamptz END)
+ORDER BY id LIMIT sqlc.arg(page_size);
+
+-- name: ReadInvitation :one
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at FROM public.invitations WHERE token_hash=$1;
+
+-- name: LockInvitation :one
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at FROM public.invitations WHERE id=$1 FOR UPDATE;
+
+-- name: InvitationAccepted :one
+SELECT EXISTS(SELECT FROM public.invitation_acceptances WHERE invitation_id=$1 AND account_id=sqlc.arg(owner)::uuid);
+
+-- name: SaveAcceptance :exec
+INSERT INTO public.invitation_acceptances(id,invitation_id,account_id,created_at,updated_at)
+VALUES ($1,$2,sqlc.arg(owner)::uuid,$3,$3);
+
+-- name: SpendInvitation :exec
+UPDATE public.invitations SET uses=uses+1,confirmation_hash=NULL,confirmation_expires_at=NULL,updated_at=$2 WHERE id=$1;
+
+-- name: WithdrawInvitation :exec
+UPDATE public.invitations SET revoked_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time),confirmation_hash=NULL,confirmation_expires_at=NULL
+WHERE id=$1 AND revoked_at IS NULL;
+
+-- name: WithdrawIssued :exec
+UPDATE public.invitations SET revoked_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time),confirmation_hash=NULL,confirmation_expires_at=NULL
+WHERE issuer_id=$1 AND revoked_at IS NULL;
+
+-- name: EraseAddressed :exec
+DELETE FROM public.invitations WHERE email_key=(
+    SELECT a.email_key FROM public.accounts a WHERE a.id=$1 AND a.email_verified_at IS NOT NULL
+);
+
+-- name: SaveInvitationConfirmation :exec
+UPDATE public.invitations SET confirmation_hash=$2,confirmation_expires_at=$3,updated_at=$4 WHERE id=$1;
+
+-- name: ForgetInvitationConfirmation :exec
+UPDATE public.invitations SET confirmation_hash=NULL,confirmation_expires_at=NULL,updated_at=$2 WHERE confirmation_hash=$1;
+
+-- name: BindInvitation :exec
+INSERT INTO public.invitation_flows(id,invitation_id,kind,binding_hash,proof_hash,created_at,updated_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7);
+
+-- name: InvitationBinding :one
+SELECT id,invitation_id,kind,binding_hash,proof_hash,created_at,updated_at,expires_at FROM public.invitation_flows
+WHERE kind=$1 AND binding_hash=$2;
+
+-- name: ForgetBinding :exec
+DELETE FROM public.invitation_flows WHERE binding_hash=$1;
+
+-- name: PruneBindings :exec
+DELETE FROM public.invitation_flows WHERE invitation_flows.expires_at<=$1 OR
+(kind='email' AND NOT EXISTS (SELECT FROM public.email_sign_ins e WHERE e.token_hash=binding_hash AND e.consumed_at IS NULL));
+
+-- name: EraseAccountBindings :exec
+DELETE FROM public.invitation_flows WHERE binding_hash IN (
+ SELECT token_hash FROM public.sessions s WHERE s.account_id=$1
+ UNION ALL SELECT challenge_hash FROM public.totp_challenges c JOIN public.totp_enrollments e ON c.enrollment_id=e.id WHERE e.account_id=$1
+ UNION ALL SELECT token_hash FROM public.email_sign_ins m WHERE m.account_id=$1)
+ OR invitation_id IN (SELECT id FROM public.invitations WHERE issuer_id=$1);
+
+-- name: InvitationByID :one
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
+FROM public.invitations WHERE id=$1;
+
+-- name: MoveInvitationBinding :exec
+UPDATE public.invitation_flows SET binding_hash=sqlc.arg(replacement),updated_at=sqlc.arg(at_time)
+WHERE binding_hash=sqlc.arg(previous) AND kind='session' AND expires_at>sqlc.arg(at_time);
+
+-- name: AcceptedContinuation :one
+SELECT EXISTS(SELECT FROM public.invitation_acceptances WHERE id=$1 AND account_id=sqlc.arg(owner)::uuid);

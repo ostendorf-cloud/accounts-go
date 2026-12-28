@@ -21,7 +21,11 @@ import (
 type PostgresConfig struct{ Schema string }
 
 type postgresStore struct {
-	pool   *pgxpool.Pool
+	pool interface {
+		db.DBTX
+		Begin(context.Context) (pgx.Tx, error)
+		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	}
 	schema db.Schema
 }
 
@@ -285,6 +289,9 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 		if err = q.ConsumeChallenge(ctx, db.ConsumeChallengeParams{ID: ch.ID, AtTime: now}); err != nil {
 			return err
 		}
+		if err = q.MoveInvitationBinding(ctx, db.MoveInvitationBindingParams{Previous: h[:], Replacement: a.session.TokenHash[:], AtTime: now}); err != nil {
+			return err
+		}
 		return insert(ctx, q, c.ID, *a.session)
 	})
 	if err != nil {
@@ -531,6 +538,12 @@ func checkDeletionProof(ctx context.Context, q *db.Queries, c Credential, s db.L
 }
 
 func disableAccount(ctx context.Context, q *db.Queries, id uuid.UUID, now time.Time) error {
+	if err := q.WithdrawIssued(ctx, db.WithdrawIssuedParams{IssuerID: id, AtTime: now}); err != nil {
+		return err
+	}
+	if err := q.EraseAccountBindings(ctx, id); err != nil {
+		return err
+	}
 	if err := q.ClearAuthorizations(ctx, id); err != nil {
 		return err
 	}
@@ -591,7 +604,7 @@ func (p postgresStore) CompleteDeletion(ctx context.Context, id uuid.UUID, now t
 		if _, err = q.LockDeletedAccount(ctx, db.LockDeletedAccountParams{ID: id, RequestedAt: marker.RequestedAt}); err != nil {
 			return lookupError(err)
 		}
-		for _, erase := range []func(context.Context, uuid.UUID) error{q.EraseTotpRecoveryCodes, q.EraseTotpEnrollments, q.ErasePasskeyCredentials, q.EraseOidcIdentities, q.EraseApiKeys, q.EraseSessions} {
+		for _, erase := range []func(context.Context, uuid.UUID) error{q.EraseAddressed, q.EraseTotpRecoveryCodes, q.EraseTotpEnrollments, q.ErasePasskeyCredentials, q.EraseOidcIdentities, q.EraseApiKeys, q.EraseSessions} {
 			if err = erase(ctx, id); err != nil {
 				return err
 			}

@@ -2,6 +2,7 @@
 -- Run as the table owner. Substitute the deployment's schema and role.
 GRANT USAGE ON SCHEMA accounts_go TO accounts_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
+    accounts_go.invitations, accounts_go.invitation_flows, accounts_go.invitation_acceptances,
     accounts_go.email_sign_ins, accounts_go.accounts, accounts_go.sessions, accounts_go.totp_enrollments,
     accounts_go.totp_recovery_codes, accounts_go.totp_challenges,
     accounts_go.passkey_credentials, accounts_go.account_mail_tokens,

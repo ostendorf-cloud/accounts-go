@@ -29,8 +29,14 @@ type Clock interface{ Now() time.Time }
 // the normalized email key before expensive work. Passkey login charges
 // "passkey" at begin and finish. OIDC charges "oidc" at start and callback.
 // Mail requests charge the address key. Redemption charges "confirmation",
-// "password_reset" or "email_sign_in". Include client identity in the limit. With mail,
+// "password_reset" or "email_sign_in". Invitations charge "invitation_create",
+// "invitation_list", "invitation_revoke", "invitation_preview", "invitation_accept",
+// "invitation_redeem" and "invitation_confirmation".
+// Include client identity in the limit. With mail,
 // Admit must also work in a background context without a browser session.
+// Invitation writes call Admit at redemption and Allow for the confirmation
+// address inside a transaction. Neither may take another connection from
+// the same pool during those calls.
 type Config struct {
 	// FreshAuthMaxAge defaults to ten minutes. Negative values are invalid.
 	FreshAuthMaxAge time.Duration
@@ -43,17 +49,18 @@ type Config struct {
 
 // Service manages accounts and sessions. Use New to construct one.
 type Service struct {
-	profiles   *profileService
-	policy     SignInPolicy
-	deletion   *deletionService
-	keys       *apiKeyService
-	notices    *mailService
-	emailLinks EmailSignInStore
-	oidc       *oidcService
-	passkeys   *passkeyService
-	cfg        Config
-	factors    TOTPStore
-	otp        TOTPConfig
+	invitations *invitationService
+	profiles    *profileService
+	policy      SignInPolicy
+	deletion    *deletionService
+	keys        *apiKeyService
+	notices     *mailService
+	emailLinks  EmailSignInStore
+	oidc        *oidcService
+	passkeys    *passkeyService
+	cfg         Config
+	factors     TOTPStore
+	otp         TOTPConfig
 }
 
 // Grant contains bearer material. Do not log it or expose it in JSON.
@@ -111,7 +118,16 @@ func (s *Service) attempt(ctx context.Context, email, value string, min int) (st
 
 // Signup creates an unverified account and its first session atomically.
 func (s *Service) Signup(ctx context.Context, email, value string) (Grant, error) {
-	if s.policy.DisablePasswordLogin || s.policy.DisableSignup {
+	return s.signup(ctx, email, value, nil)
+}
+
+// SignupInvited confirms an explicit invitation and creates a password account.
+func (s *Service) SignupInvited(ctx context.Context, email, value string, input InvitedSignup) (Grant, error) {
+	return s.signup(ctx, email, value, &input)
+}
+
+func (s *Service) signup(ctx context.Context, email, value string, input *InvitedSignup) (Grant, error) {
+	if s.policy.DisablePasswordLogin || !s.canSignup(input != nil) {
 		return Grant{}, ErrForbidden
 	}
 	key, err := s.attempt(ctx, email, value, 10)
@@ -130,8 +146,18 @@ func (s *Service) Signup(ctx context.Context, email, value string) (Grant, error
 	if !s.cfg.Admit(ctx, a) {
 		return Grant{}, ErrForbidden
 	}
+	save := s.cfg.Store.Create
+	if input != nil {
+		ref, err := s.invitationReference(ctx, *input)
+		if err != nil {
+			return Grant{}, err
+		}
+		save = func(ctx context.Context, c Credential, g Session) error {
+			return s.invitedLogin(ctx, ref, c, g, true, func(store Store) error { return store.Create(ctx, c, g) })
+		}
+	}
 	hash := password.Hash(value)
-	return s.issue(ctx, false, Credential{a, key, &hash}, s.cfg.Store.Create)
+	return s.issue(ctx, false, Credential{a, key, &hash}, save)
 }
 
 // Login returns a session or a zero Grant and *ChallengeRequired for enrolled accounts.
@@ -247,6 +273,7 @@ func validAddress(email string) bool {
 
 // SignInPolicy controls login and account creation across the installation.
 type SignInPolicy struct {
+	SignupMode           SignupMode
 	DisablePasswordLogin bool
 	DisableSignup        bool
 	// EmailSignIn reports effective availability to FinishChallenge. WithSignInPolicy ignores this field.
@@ -255,6 +282,9 @@ type SignInPolicy struct {
 
 // WithSignInPolicy returns a copy. Apply it after configuring email sign-in, passkeys and providers.
 func (s *Service) WithSignInPolicy(policy SignInPolicy) (*Service, error) {
+	if policy.SignupMode != "" && !policy.SignupMode.Valid() || policy.DisableSignup && policy.SignupMode != "" && policy.SignupMode != SignupClosed || policy.SignupMode == SignupInvitationOnly && s.invitations == nil {
+		return nil, ErrInvalid
+	}
 	if policy.DisablePasswordLogin && s.emailLinks == nil && s.passkeys == nil && (s.oidc == nil || len(s.oidc.usableIssuers(s.cfg.Clock.Now())) == 0) {
 		return nil, ErrInvalid
 	}
@@ -287,7 +317,7 @@ func (p *provider) label() api.SignInProvider {
 // SignInMethods reports local configuration without inspecting a session.
 func (s *Service) SignInMethods() OfferedMethods {
 	f := s.firstFactors()
-	out := OfferedMethods{EmailSignIn: f.EmailSignIn, Password: f.Password, Passkey: f.Passkey, Signup: !s.policy.DisableSignup, PasswordReset: s.notices != nil && s.notices.PasswordReset, Providers: []api.SignInProvider{}}
+	out := OfferedMethods{EmailSignIn: f.EmailSignIn, Password: f.Password, Passkey: f.Passkey, Signup: s.canSignup(false), SignupMode: s.signupMode(), PasswordReset: s.notices != nil && s.notices.PasswordReset, Providers: []api.SignInProvider{}}
 	if s.oidc != nil {
 		now := s.cfg.Clock.Now()
 		for _, p := range s.oidc.providers {

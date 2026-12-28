@@ -64,6 +64,22 @@ func (q *Queries) AcceptFactor(ctx context.Context, arg AcceptFactorParams) erro
 	return err
 }
 
+const acceptedContinuation = `-- name: AcceptedContinuation :one
+SELECT EXISTS(SELECT FROM public.invitation_acceptances WHERE id=$1 AND account_id=$2::uuid)
+`
+
+type AcceptedContinuationParams struct {
+	ID    uuid.UUID
+	Owner uuid.UUID
+}
+
+func (q *Queries) AcceptedContinuation(ctx context.Context, arg AcceptedContinuationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, acceptedContinuation, arg.ID, arg.Owner)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const active = `-- name: Active :one
 SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash FROM public.sessions s
 JOIN public.accounts a ON a.id=s.account_id
@@ -94,6 +110,42 @@ func (q *Queries) Active(ctx context.Context, arg ActiveParams) (ActiveRow, erro
 		&i.CsrfHash,
 	)
 	return i, err
+}
+
+const addInvitation = `-- name: AddInvitation :exec
+INSERT INTO public.invitations(id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,max_uses)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11)
+`
+
+type AddInvitationParams struct {
+	ID        uuid.UUID
+	IssuerID  uuid.UUID
+	TokenHash []byte
+	Delivery  string
+	EmailKey  *string
+	Inviter   string
+	Purpose   string
+	Payload   []byte
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	MaxUses   int32
+}
+
+func (q *Queries) AddInvitation(ctx context.Context, arg AddInvitationParams) error {
+	_, err := q.db.Exec(ctx, addInvitation,
+		arg.ID,
+		arg.IssuerID,
+		arg.TokenHash,
+		arg.Delivery,
+		arg.EmailKey,
+		arg.Inviter,
+		arg.Purpose,
+		arg.Payload,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+		arg.MaxUses,
+	)
+	return err
 }
 
 const attachIdentity = `-- name: AttachIdentity :execrows
@@ -187,6 +239,34 @@ func (q *Queries) BeginFactor(ctx context.Context, arg BeginFactorParams) error 
 		arg.FailedAttempts,
 		arg.LockedUntil,
 		arg.CreatedAt,
+	)
+	return err
+}
+
+const bindInvitation = `-- name: BindInvitation :exec
+INSERT INTO public.invitation_flows(id,invitation_id,kind,binding_hash,proof_hash,created_at,updated_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7)
+`
+
+type BindInvitationParams struct {
+	ID           uuid.UUID
+	InvitationID uuid.UUID
+	Kind         string
+	BindingHash  []byte
+	ProofHash    []byte
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+}
+
+func (q *Queries) BindInvitation(ctx context.Context, arg BindInvitationParams) error {
+	_, err := q.db.Exec(ctx, bindInvitation,
+		arg.ID,
+		arg.InvitationID,
+		arg.Kind,
+		arg.BindingHash,
+		arg.ProofHash,
+		arg.CreatedAt,
+		arg.ExpiresAt,
 	)
 	return err
 }
@@ -545,12 +625,36 @@ func (q *Queries) EraseAccount(ctx context.Context, id uuid.UUID) (int64, error)
 	return result.RowsAffected(), nil
 }
 
+const eraseAccountBindings = `-- name: EraseAccountBindings :exec
+DELETE FROM public.invitation_flows WHERE binding_hash IN (
+ SELECT token_hash FROM public.sessions s WHERE s.account_id=$1
+ UNION ALL SELECT challenge_hash FROM public.totp_challenges c JOIN public.totp_enrollments e ON c.enrollment_id=e.id WHERE e.account_id=$1
+ UNION ALL SELECT token_hash FROM public.email_sign_ins m WHERE m.account_id=$1)
+ OR invitation_id IN (SELECT id FROM public.invitations WHERE issuer_id=$1)
+`
+
+func (q *Queries) EraseAccountBindings(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, eraseAccountBindings, accountID)
+	return err
+}
+
 const eraseAccountMailTokens = `-- name: EraseAccountMailTokens :exec
 DELETE FROM public.account_mail_tokens WHERE account_id=$1
 `
 
 func (q *Queries) EraseAccountMailTokens(ctx context.Context, accountID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, eraseAccountMailTokens, accountID)
+	return err
+}
+
+const eraseAddressed = `-- name: EraseAddressed :exec
+DELETE FROM public.invitations WHERE email_key=(
+    SELECT a.email_key FROM public.accounts a WHERE a.id=$1 AND a.email_verified_at IS NOT NULL
+)
+`
+
+func (q *Queries) EraseAddressed(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, eraseAddressed, id)
 	return err
 }
 
@@ -823,6 +927,15 @@ func (q *Queries) FinishReturn(ctx context.Context, arg FinishReturnParams) (int
 	return result.RowsAffected(), nil
 }
 
+const forgetBinding = `-- name: ForgetBinding :exec
+DELETE FROM public.invitation_flows WHERE binding_hash=$1
+`
+
+func (q *Queries) ForgetBinding(ctx context.Context, bindingHash []byte) error {
+	_, err := q.db.Exec(ctx, forgetBinding, bindingHash)
+	return err
+}
+
 const forgetCredentialDeletion = `-- name: ForgetCredentialDeletion :exec
 DELETE FROM public.deletion_challenges WHERE account_id=$1 AND credential_digest=$2
 `
@@ -849,6 +962,20 @@ type ForgetCredentialLoginParams struct {
 
 func (q *Queries) ForgetCredentialLogin(ctx context.Context, arg ForgetCredentialLoginParams) error {
 	_, err := q.db.Exec(ctx, forgetCredentialLogin, arg.PasswordDigest, arg.AccountID)
+	return err
+}
+
+const forgetInvitationConfirmation = `-- name: ForgetInvitationConfirmation :exec
+UPDATE public.invitations SET confirmation_hash=NULL,confirmation_expires_at=NULL,updated_at=$2 WHERE confirmation_hash=$1
+`
+
+type ForgetInvitationConfirmationParams struct {
+	ConfirmationHash []byte
+	UpdatedAt        time.Time
+}
+
+func (q *Queries) ForgetInvitationConfirmation(ctx context.Context, arg ForgetInvitationConfirmationParams) error {
+	_, err := q.db.Exec(ctx, forgetInvitationConfirmation, arg.ConfirmationHash, arg.UpdatedAt)
 	return err
 }
 
@@ -1128,6 +1255,135 @@ type InvalidatePendingParams struct {
 func (q *Queries) InvalidatePending(ctx context.Context, arg InvalidatePendingParams) error {
 	_, err := q.db.Exec(ctx, invalidatePending, arg.AccountID, arg.UpdatedAt, arg.IncludeSessions)
 	return err
+}
+
+const invitationAccepted = `-- name: InvitationAccepted :one
+SELECT EXISTS(SELECT FROM public.invitation_acceptances WHERE invitation_id=$1 AND account_id=$2::uuid)
+`
+
+type InvitationAcceptedParams struct {
+	InvitationID uuid.UUID
+	Owner        uuid.UUID
+}
+
+func (q *Queries) InvitationAccepted(ctx context.Context, arg InvitationAcceptedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, invitationAccepted, arg.InvitationID, arg.Owner)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const invitationBinding = `-- name: InvitationBinding :one
+SELECT id,invitation_id,kind,binding_hash,proof_hash,created_at,updated_at,expires_at FROM public.invitation_flows
+WHERE kind=$1 AND binding_hash=$2
+`
+
+type InvitationBindingParams struct {
+	Kind        string
+	BindingHash []byte
+}
+
+func (q *Queries) InvitationBinding(ctx context.Context, arg InvitationBindingParams) (InvitationFlow, error) {
+	row := q.db.QueryRow(ctx, invitationBinding, arg.Kind, arg.BindingHash)
+	var i InvitationFlow
+	err := row.Scan(
+		&i.ID,
+		&i.InvitationID,
+		&i.Kind,
+		&i.BindingHash,
+		&i.ProofHash,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const invitationByID = `-- name: InvitationByID :one
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
+FROM public.invitations WHERE id=$1
+`
+
+func (q *Queries) InvitationByID(ctx context.Context, id uuid.UUID) (Invitation, error) {
+	row := q.db.QueryRow(ctx, invitationByID, id)
+	var i Invitation
+	err := row.Scan(
+		&i.ID,
+		&i.IssuerID,
+		&i.TokenHash,
+		&i.Delivery,
+		&i.EmailKey,
+		&i.Inviter,
+		&i.Purpose,
+		&i.Payload,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.MaxUses,
+		&i.Uses,
+		&i.ConfirmationHash,
+		&i.ConfirmationExpiresAt,
+	)
+	return i, err
+}
+
+const invitationPage = `-- name: InvitationPage :many
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
+FROM public.invitations WHERE issuer_id=$1 AND id>$2 AND
+(CASE WHEN $3::boolean THEN uses>0 ELSE uses<max_uses AND revoked_at IS NULL AND expires_at>$4::timestamptz END)
+ORDER BY id LIMIT $5
+`
+
+type InvitationPageParams struct {
+	IssuerID uuid.UUID
+	ID       uuid.UUID
+	Used     bool
+	AtTime   time.Time
+	PageSize int32
+}
+
+func (q *Queries) InvitationPage(ctx context.Context, arg InvitationPageParams) ([]Invitation, error) {
+	rows, err := q.db.Query(ctx, invitationPage,
+		arg.IssuerID,
+		arg.ID,
+		arg.Used,
+		arg.AtTime,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Invitation
+	for rows.Next() {
+		var i Invitation
+		if err := rows.Scan(
+			&i.ID,
+			&i.IssuerID,
+			&i.TokenHash,
+			&i.Delivery,
+			&i.EmailKey,
+			&i.Inviter,
+			&i.Purpose,
+			&i.Payload,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ExpiresAt,
+			&i.RevokedAt,
+			&i.MaxUses,
+			&i.Uses,
+			&i.ConfirmationHash,
+			&i.ConfirmationExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const keyBindings = `-- name: KeyBindings :many
@@ -1508,6 +1764,34 @@ func (q *Queries) LockFactor(ctx context.Context, accountID uuid.UUID) (LockFact
 	return i, err
 }
 
+const lockInvitation = `-- name: LockInvitation :one
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at FROM public.invitations WHERE id=$1 FOR UPDATE
+`
+
+func (q *Queries) LockInvitation(ctx context.Context, id uuid.UUID) (Invitation, error) {
+	row := q.db.QueryRow(ctx, lockInvitation, id)
+	var i Invitation
+	err := row.Scan(
+		&i.ID,
+		&i.IssuerID,
+		&i.TokenHash,
+		&i.Delivery,
+		&i.EmailKey,
+		&i.Inviter,
+		&i.Purpose,
+		&i.Payload,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.MaxUses,
+		&i.Uses,
+		&i.ConfirmationHash,
+		&i.ConfirmationExpiresAt,
+	)
+	return i, err
+}
+
 const lockKey = `-- name: LockKey :one
 SELECT credential_id,account_id,public_key,sign_count,transports,aaguid,backup_eligible,backup_state,uv_initialized,attestation_type,created_at,updated_at
 FROM public.passkey_credentials WHERE account_id=$1 AND credential_id=$2 FOR UPDATE
@@ -1705,6 +1989,22 @@ func (q *Queries) MicrosoftImport(ctx context.Context, arg MicrosoftImportParams
 	return i, err
 }
 
+const moveInvitationBinding = `-- name: MoveInvitationBinding :exec
+UPDATE public.invitation_flows SET binding_hash=$1,updated_at=$2
+WHERE binding_hash=$3 AND kind='session' AND expires_at>$2
+`
+
+type MoveInvitationBindingParams struct {
+	Replacement []byte
+	AtTime      time.Time
+	Previous    []byte
+}
+
+func (q *Queries) MoveInvitationBinding(ctx context.Context, arg MoveInvitationBindingParams) error {
+	_, err := q.db.Exec(ctx, moveInvitationBinding, arg.Replacement, arg.AtTime, arg.Previous)
+	return err
+}
+
 const passkeyOwner = `-- name: PasskeyOwner :one
 SELECT a.id,a.email,a.email_key,a.password_hash FROM public.accounts a
 JOIN public.passkey_credentials k ON k.account_id=a.id WHERE k.credential_id=$1 AND a.deleted_at IS NULL
@@ -1799,6 +2099,17 @@ func (q *Queries) PendingMicrosoftImport(ctx context.Context, arg PendingMicroso
 	return i, err
 }
 
+const previousEmailProof = `-- name: PreviousEmailProof :one
+SELECT token_hash FROM public.email_sign_ins WHERE email_key=$1
+`
+
+func (q *Queries) PreviousEmailProof(ctx context.Context, emailKey string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, previousEmailProof, emailKey)
+	var token_hash []byte
+	err := row.Scan(&token_hash)
+	return token_hash, err
+}
+
 const pruneAuthorizations = `-- name: PruneAuthorizations :exec
 WITH retained AS (
     UPDATE public.credential_authorizations
@@ -1812,6 +2123,16 @@ AND (failed_attempts=0 OR locked_until<=$1)
 
 func (q *Queries) PruneAuthorizations(ctx context.Context, expiresAt time.Time) error {
 	_, err := q.db.Exec(ctx, pruneAuthorizations, expiresAt)
+	return err
+}
+
+const pruneBindings = `-- name: PruneBindings :exec
+DELETE FROM public.invitation_flows WHERE invitation_flows.expires_at<=$1 OR
+(kind='email' AND NOT EXISTS (SELECT FROM public.email_sign_ins e WHERE e.token_hash=binding_hash AND e.consumed_at IS NULL))
+`
+
+func (q *Queries) PruneBindings(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneBindings, expiresAt)
 	return err
 }
 
@@ -1858,6 +2179,34 @@ DELETE FROM public.oidc_returns WHERE expires_at<=$1
 func (q *Queries) PruneReturns(ctx context.Context, expiresAt time.Time) error {
 	_, err := q.db.Exec(ctx, pruneReturns, expiresAt)
 	return err
+}
+
+const readInvitation = `-- name: ReadInvitation :one
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at FROM public.invitations WHERE token_hash=$1
+`
+
+func (q *Queries) ReadInvitation(ctx context.Context, tokenHash []byte) (Invitation, error) {
+	row := q.db.QueryRow(ctx, readInvitation, tokenHash)
+	var i Invitation
+	err := row.Scan(
+		&i.ID,
+		&i.IssuerID,
+		&i.TokenHash,
+		&i.Delivery,
+		&i.EmailKey,
+		&i.Inviter,
+		&i.Purpose,
+		&i.Payload,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.MaxUses,
+		&i.Uses,
+		&i.ConfirmationHash,
+		&i.ConfirmationExpiresAt,
+	)
+	return i, err
 }
 
 const readPicture = `-- name: ReadPicture :one
@@ -2078,6 +2427,28 @@ func (q *Queries) RevokeOthers(ctx context.Context, arg RevokeOthersParams) erro
 	return err
 }
 
+const saveAcceptance = `-- name: SaveAcceptance :exec
+INSERT INTO public.invitation_acceptances(id,invitation_id,account_id,created_at,updated_at)
+VALUES ($1,$2,$4::uuid,$3,$3)
+`
+
+type SaveAcceptanceParams struct {
+	ID           uuid.UUID
+	InvitationID uuid.UUID
+	CreatedAt    time.Time
+	Owner        uuid.UUID
+}
+
+func (q *Queries) SaveAcceptance(ctx context.Context, arg SaveAcceptanceParams) error {
+	_, err := q.db.Exec(ctx, saveAcceptance,
+		arg.ID,
+		arg.InvitationID,
+		arg.CreatedAt,
+		arg.Owner,
+	)
+	return err
+}
+
 const saveAuthorization = `-- name: SaveAuthorization :exec
 INSERT INTO public.credential_authorizations
 (id,account_id,session_id,created_at,updated_at,expires_at,stage,operation,binding,credential_digest,verified,key_version,secret_ciphertext,failed_attempts,locked_until)
@@ -2283,6 +2654,27 @@ func (q *Queries) SaveIdentityEmail(ctx context.Context, arg SaveIdentityEmailPa
 		arg.Subject,
 		arg.Email,
 		arg.CreatedAt,
+	)
+	return err
+}
+
+const saveInvitationConfirmation = `-- name: SaveInvitationConfirmation :exec
+UPDATE public.invitations SET confirmation_hash=$2,confirmation_expires_at=$3,updated_at=$4 WHERE id=$1
+`
+
+type SaveInvitationConfirmationParams struct {
+	ID                    uuid.UUID
+	ConfirmationHash      []byte
+	ConfirmationExpiresAt pgtype.Timestamptz
+	UpdatedAt             time.Time
+}
+
+func (q *Queries) SaveInvitationConfirmation(ctx context.Context, arg SaveInvitationConfirmationParams) error {
+	_, err := q.db.Exec(ctx, saveInvitationConfirmation,
+		arg.ID,
+		arg.ConfirmationHash,
+		arg.ConfirmationExpiresAt,
+		arg.UpdatedAt,
 	)
 	return err
 }
@@ -2544,6 +2936,20 @@ func (q *Queries) SpendEmailSignIn(ctx context.Context, arg SpendEmailSignInPara
 	return expires_at, err
 }
 
+const spendInvitation = `-- name: SpendInvitation :exec
+UPDATE public.invitations SET uses=uses+1,confirmation_hash=NULL,confirmation_expires_at=NULL,updated_at=$2 WHERE id=$1
+`
+
+type SpendInvitationParams struct {
+	ID        uuid.UUID
+	UpdatedAt time.Time
+}
+
+func (q *Queries) SpendInvitation(ctx context.Context, arg SpendInvitationParams) error {
+	_, err := q.db.Exec(ctx, spendInvitation, arg.ID, arg.UpdatedAt)
+	return err
+}
+
 const startChallenge = `-- name: StartChallenge :exec
 INSERT INTO public.totp_challenges(id,enrollment_id,challenge_hash,password_digest,expires_at,created_at,updated_at)
 VALUES ($1,$2,$3,$4,$5,$6,$6)
@@ -2751,5 +3157,35 @@ type VerifyAddressParams struct {
 
 func (q *Queries) VerifyAddress(ctx context.Context, arg VerifyAddressParams) error {
 	_, err := q.db.Exec(ctx, verifyAddress, arg.ID, arg.UpdatedAt)
+	return err
+}
+
+const withdrawInvitation = `-- name: WithdrawInvitation :exec
+UPDATE public.invitations SET revoked_at=$2::timestamptz,updated_at=$2,confirmation_hash=NULL,confirmation_expires_at=NULL
+WHERE id=$1 AND revoked_at IS NULL
+`
+
+type WithdrawInvitationParams struct {
+	ID     uuid.UUID
+	AtTime time.Time
+}
+
+func (q *Queries) WithdrawInvitation(ctx context.Context, arg WithdrawInvitationParams) error {
+	_, err := q.db.Exec(ctx, withdrawInvitation, arg.ID, arg.AtTime)
+	return err
+}
+
+const withdrawIssued = `-- name: WithdrawIssued :exec
+UPDATE public.invitations SET revoked_at=$2::timestamptz,updated_at=$2,confirmation_hash=NULL,confirmation_expires_at=NULL
+WHERE issuer_id=$1 AND revoked_at IS NULL
+`
+
+type WithdrawIssuedParams struct {
+	IssuerID uuid.UUID
+	AtTime   time.Time
+}
+
+func (q *Queries) WithdrawIssued(ctx context.Context, arg WithdrawIssuedParams) error {
+	_, err := q.db.Exec(ctx, withdrawIssued, arg.IssuerID, arg.AtTime)
 	return err
 }

@@ -22,15 +22,21 @@ func (p postgresStore) SaveReturn(ctx context.Context, r OIDCReturn, c Credentia
 	return p.saveAttempt(ctx, r.Attempt, c, r.SessionHash, clock, op, auth, &r)
 }
 
+func pruneProvider(ctx context.Context, q *db.Queries, now time.Time) error {
+	if err := q.PruneOIDC(ctx, now); err != nil {
+		return err
+	}
+	return q.PruneReturns(ctx, now)
+}
+
 func (p postgresStore) saveAttempt(ctx context.Context, a OIDCAttempt, c Credential, h [32]byte, clock Clock, op CredentialOperation, auth Authorization, r *OIDCReturn) error {
 	q := p.schema.Queries(p.pool)
-	if err := q.PruneOIDC(ctx, a.CreatedAt); err != nil {
-		return err
+	if _, bound := p.pool.(*invitationTx); !bound {
+		if err := pruneProvider(ctx, q, a.CreatedAt); err != nil {
+			return err
+		}
 	}
 	params := db.SaveOIDCParams{StateHash: a.State[:], BrowserHash: a.Browser[:], NonceHash: a.Nonce[:], ConfigHash: a.Config[:], ProviderID: a.Provider, Issuer: a.Issuer, ClientID: a.ClientID, RedirectUri: a.RedirectURI, Kind: a.Kind, Method: a.Method, Verifier: a.Verifier, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt}
-	if err := q.PruneReturns(ctx, a.CreatedAt); err != nil {
-		return err
-	}
 	save := func(q *db.Queries, id uuid.UUID) error {
 		if a.Kind != "login" {
 			params.AccountID = pgtype.UUID{Bytes: c.ID, Valid: true}

@@ -271,7 +271,26 @@ func (s *Service) StartDeletionOIDC(ctx context.Context, id, token, csrf string)
 	return start, err
 }
 
+// StartOIDCInvited starts a browser-bound login for an explicit invitation.
+func (s *Service) StartOIDCInvited(ctx context.Context, id string, v InvitedSignup) (OIDCStart, error) {
+	start, _, err := s.startProvider(ctx, id, "", nil, "login", "", CredentialProof{}, nil, &v)
+	return start, err
+}
+
+// Distinguish invited attempts even if a flow has expired or been removed.
+func invitedBinding(binding [32]byte) [32]byte {
+	return sha256.Sum256(append([]byte("invitation\x00"), binding[:]...))
+}
+
+func (s *Service) matchesBinding(a OIDCAttempt, binding [32]byte) bool {
+	return a.Config == binding || s.invitations != nil && a.Kind == "login" && a.Config == invitedBinding(binding)
+}
+
 func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string, kind string, op CredentialOperation, proof CredentialProof, attemptID *uuid.UUID) (OIDCStart, time.Time, error) {
+	return s.startProvider(ctx, id, token, csrf, kind, op, proof, attemptID, nil)
+}
+
+func (s *Service) startProvider(ctx context.Context, id, token string, csrf *string, kind string, op CredentialOperation, proof CredentialProof, attemptID *uuid.UUID, input *InvitedSignup) (OIDCStart, time.Time, error) {
 	if attemptID != nil && (s.oidc == nil || s.oidc.returns == nil) {
 		return OIDCStart{}, time.Time{}, ErrInvalid
 	}
@@ -334,13 +353,37 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string,
 			h = sha256.Sum256([]byte(token))
 		}
 		a.Config = p.returnBinding(s.oidc.landing)
+	}
+	save := func(store Store) error {
+		if attemptID == nil {
+			direct, ok := store.(OIDCStore)
+			if !ok {
+				return ErrInvalid
+			}
+			return direct.SaveAttempt(ctx, a, c, h, s.cfg.Clock, op, auth)
+		}
+		redirect, ok := store.(OIDCReturnStore)
+		if !ok {
+			return ErrInvalid
+		}
 		r := OIDCReturn{ID: *attemptID, Attempt: a, Path: s.oidc.landing, SessionHash: h, Phase: "pending"}
 		if kind == "credential" {
 			r.Operation = op
 		}
-		err = s.oidc.returns.SaveReturn(ctx, r, c, s.cfg.Clock, op, auth)
+		return redirect.SaveReturn(ctx, r, c, s.cfg.Clock, op, auth)
+	}
+	if input != nil {
+		if kind != "login" {
+			return OIDCStart{}, time.Time{}, ErrInvalid
+		}
+		ref, e := s.invitationReference(ctx, *input)
+		if e != nil {
+			return OIDCStart{}, time.Time{}, e
+		}
+		a.Config = invitedBinding(a.Config)
+		err = s.bindLogin(ctx, ref, "oidc", "", a.State, a.ExpiresAt, save)
 	} else {
-		err = s.oidc.SaveAttempt(ctx, a, c, h, s.cfg.Clock, op, auth)
+		err = save(s.cfg.Store)
 	}
 	if err != nil {
 		return OIDCStart{}, time.Time{}, factorError(err)
@@ -392,7 +435,7 @@ func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code str
 			return Grant{}, false, err
 		}
 	}
-	if a.Provider != id || a.Config != binding || a.Issuer != p.Issuer || a.ClientID != p.ClientID || a.RedirectURI != p.RedirectURI || !p.usable(s.cfg.Clock.Now()) {
+	if a.Provider != id || !s.matchesBinding(a, binding) || a.Issuer != p.Issuer || a.ClientID != p.ClientID || a.RedirectURI != p.RedirectURI || !p.usable(s.cfg.Clock.Now()) {
 		return Grant{}, !redirect, ErrUnauthorized
 	}
 	var i Identity
@@ -464,7 +507,12 @@ func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, i Identity, 
 	if a.Kind != "login" {
 		return Grant{}, ErrUnauthorized
 	}
-	return s.identityLogin(ctx, i, email, name, deadline)
+	var ref *invitationRef
+	p := s.oidc.providers[a.Provider]
+	if a.Config == invitedBinding(p.binding) || a.Config == invitedBinding(p.returnBinding(s.oidc.landing)) {
+		ref = &invitationRef{kind: "oidc", digest: a.State}
+	}
+	return s.identityLogin(ctx, i, email, name, deadline, ref)
 }
 
 func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock) (Identity, string, *string, error) {
@@ -558,8 +606,8 @@ func (s *Service) microsoftReservation(ctx context.Context, i Identity) (Microso
 	return store, id, account, err
 }
 
-func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string, deadline time.Time) (Grant, error) {
-	store, reserved, account, err := s.microsoftReservation(ctx, i)
+func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string, deadline time.Time, ref *invitationRef) (Grant, error) {
+	_, reserved, account, err := s.microsoftReservation(ctx, i)
 	if err != nil {
 		return Grant{}, err
 	}
@@ -574,7 +622,7 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string, n
 	}
 	create := errors.Is(err, ErrUnauthorized)
 	if create {
-		if s.policy.DisableSignup || !validAddress(email) {
+		if !s.canSignup(ref != nil) || !validAddress(email) {
 			return Grant{}, ErrUnauthorized
 		}
 		id, err := uuid.NewV7()
@@ -589,38 +637,60 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string, n
 		return Grant{}, ErrForbidden
 	}
 	return s.issue(ctx, !create, c, func(ctx context.Context, c Credential, g Session) error {
-		if create {
-			if s.profiles != nil {
-				return s.profiles.seed.CreateIdentityWithProfile(ctx, c, i, email, g, name)
+		save := func(bound Store) error {
+			oidc, ok := bound.(OIDCStore)
+			if !ok {
+				return ErrInvalid
 			}
-			return s.oidc.CreateIdentity(ctx, c, i, email, g)
+			if create {
+				if s.profiles != nil {
+					seed, ok := bound.(ProfileIdentityStore)
+					if !ok {
+						return ErrInvalid
+					}
+					return seed.CreateIdentityWithProfile(ctx, c, i, email, g, name)
+				}
+				return oidc.CreateIdentity(ctx, c, i, email, g)
+			}
+			challenge := session.New()
+			var h *[32]byte
+			if s.factors != nil {
+				digest, _ := session.Digest(challenge)
+				h = &digest
+			}
+			var pending bool
+			var err error
+			direct := deadline.IsZero()
+			if direct {
+				deadline = g.CreatedAt.Add(5 * time.Minute)
+			}
+			if reserved != uuid.Nil {
+				imports, ok := bound.(MicrosoftImportStore)
+				if !ok {
+					return ErrInvalid
+				}
+				pending, err = imports.LoginMicrosoftImport(ctx, c, reserved, s.oidc.providerFor(i.Issuer).ClientID, i, s.cfg.Clock, h, g, deadline)
+			} else if direct {
+				pending, err = oidc.LoginIdentity(ctx, c, i, s.cfg.Clock, h, g)
+			} else {
+				returns, ok := bound.(OIDCReturnStore)
+				if !ok {
+					return ErrInvalid
+				}
+				pending, err = returns.LoginReturnIdentity(ctx, c, i, s.cfg.Clock, h, g, deadline)
+			}
+			if err != nil {
+				return err
+			}
+			if pending {
+				return &ChallengeRequired{challenge, deadline}
+			}
+			return nil
 		}
-		challenge := session.New()
-		var h *[32]byte
-		if s.factors != nil {
-			digest, _ := session.Digest(challenge)
-			h = &digest
+		if ref != nil {
+			return s.invitedLogin(ctx, *ref, c, g, create, save)
 		}
-		var pending bool
-		var err error
-		direct := deadline.IsZero()
-		if direct {
-			deadline = g.CreatedAt.Add(5 * time.Minute)
-		}
-		if reserved != uuid.Nil {
-			pending, err = store.LoginMicrosoftImport(ctx, c, reserved, s.oidc.providerFor(i.Issuer).ClientID, i, s.cfg.Clock, h, g, deadline)
-		} else if direct {
-			pending, err = s.oidc.LoginIdentity(ctx, c, i, s.cfg.Clock, h, g)
-		} else {
-			pending, err = s.oidc.returns.LoginReturnIdentity(ctx, c, i, s.cfg.Clock, h, g, deadline)
-		}
-		if err != nil {
-			return err
-		}
-		if pending {
-			return &ChallengeRequired{challenge, deadline}
-		}
-		return nil
+		return save(s.cfg.Store)
 	})
 }
 
@@ -703,7 +773,7 @@ func (s *Service) takeResult(ctx context.Context, id uuid.UUID, browser, token, 
 	}
 	a := r.Attempt
 	p := o.providers[a.Provider]
-	if p == nil || r.Path != o.landing || a.Config != p.returnBinding(o.landing) || !p.usable(s.cfg.Clock.Now()) || r.Phase == "ready" && !p.accepts(r.Identity.Issuer) {
+	if p == nil || r.Path != o.landing || !s.matchesBinding(a, p.returnBinding(o.landing)) || !p.usable(s.cfg.Clock.Now()) || r.Phase == "ready" && !p.accepts(r.Identity.Issuer) {
 		return OIDCReturn{}, errStale
 	}
 	var h [32]byte
