@@ -4,7 +4,7 @@ The root package accounts owns the Go API. Internal packages own password
 verification, session secrets, generated HTTP bindings and PostgreSQL queries.
 The app provides a pgx pool, trusted browser origin, cookie names, lifetime,
 attempt limiter and admission policy. Use Clock.Now for expiration tests.
-Check invitations before signup and membership on each request. Use the UUID
+Check membership on each request. Use the UUID
 for app data. Never grant membership solely from a self-asserted email.
 
 ## Browser sessions
@@ -133,7 +133,7 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    and check that you can restore it. Verify the migration owner, history
    and library tables against [move.sql](move.sql). An accounts table
    alone proves nothing. Run the package function Migrate in public to
-   restore any pending rollback and upgrade to version 20261228154000.
+   restore any pending rollback and upgrade to version 20261228183904.
 2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
    the repository root. The transaction requires a free destination.
    It checks owners, columns and history, moves the listed tables with
@@ -334,24 +334,25 @@ SELECT version_id FROM public.accounts_go_version ORDER BY id DESC LIMIT 3;
 ```
 
 The table shows the rollback order for a fresh installation. If you added
-email sign-in after Microsoft imports, Rollback moves email_sign_ins first
-and microsoft_identity_imports second.
+email sign-in after Microsoft imports, Rollback moves email_sign_ins before
+microsoft_identity_imports.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 2 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 3 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 4 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 5 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 6 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 7 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 8 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 9 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 10 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 11 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 12 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 13 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 2 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 3 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 4 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 5 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 6 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 7 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 8 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 9 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 10 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 11 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 12 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 13 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 14 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
@@ -568,6 +569,104 @@ browser, configuration and expiry when spending the result atomically
 before account work. Recheck session ownership and operation. Limit
 login challenges to the original deadline. Prune expired rows and remove
 account data during cleanup.
+
+## Invitations
+
+Pause traffic and workers. Run Migrate and apply [the grants](serve.sql).
+Reserve the three tables and the rollback schema in the first row of the
+rollback table. Upgrade every replica before restricting signup or sending
+links. Older replicas can still create accounts or miss deletion cleanup.
+Stop traffic and workers before rollback. Restore with Migrate and apply
+grants before resuming.
+
+### Configure the app
+
+1. Keep the service copies from WithMail if you send mail, WithInvitations
+   and then WithSignInPolicy. Use the same fixed HTTPS Destination on every
+   replica. Serve a page there without third-party scripts or analytics.
+2. In Authorize, check the admitted issuer and operation. Check the proposed
+   labels, address and payload on create. Only approve public labels. List
+   checks the issuer with a nil object and each stored invitation separately.
+   Revoke checks the stored object. Only the issuer manages an invitation.
+3. In Apply, use the supplied pgx transaction for app SQL. Use Acceptance.ID
+   as a unique grant ID. Treat Payload as untrusted JSON. Never commit, roll
+   back, send mail or call external services from Apply. Return an error to
+   roll back the grant, use count, acceptance and any new account, mailbox
+   verification, credentials and session. A retry by the same account
+   consumes no further use. Existing sign-ins grant nothing on their own.
+4. Set SignupMode to `open` (default), `invitation_only` or `closed`.
+   DisableSignup also closes signup. Closed blocks all new accounts.
+   Existing admitted users can still accept. Check `signup_mode` and the
+   enabled methods independently. The `signup` flag permits ordinary signup.
+   Rate limit each invitation operation by client and purpose in Allow.
+   Limit delivery separately by normalized address.
+
+For the [basic example](../examples/basic/main.go), create an account
+first. Create this app table and grant the app access to it.
+
+```sql
+CREATE TABLE public.demo_grants (
+    id uuid PRIMARY KEY,
+    invitation_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    payload json NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX demo_grants_account ON public.demo_grants(account_id);
+```
+
+Set ACCOUNTS_INVITATION_MANAGER to that account UUID and set
+ACCOUNTS_SIGNUP_MODE to `invitation_only`. Restart with a trusted Mail
+adapter for mail delivery. The example uses hand links without an adapter.
+Supply the app page at `https://localhost:8443/join` separately.
+
+### Send and accept a link
+
+1. Use the [HTTP contract](../api/openapi.yaml) under your mount point.
+   Send the exact Origin on writes. Use the session cookie for management
+   and acceptance. Include the CSRF cookie and header on authenticated writes.
+   POST to `/v1/invitations`. Set delivery to `link` to copy the returned
+   link once. Set it to `mail` with an address and locale `de` or `en`
+   for trusted delivery. Only Send receives the mailed secret. Render
+   Message.Subject and Body as text and use Message.Link for the action.
+   Keep messages, request bodies, fragments and adapter errors out of logs.
+2. Read the fragment into memory and remove it from browser history
+   immediately. POST the token to `/v1/invitations/preview`. Render
+   inviter and purpose as text. Stop for invalid, expired, exhausted or
+   revoked links. Show the current account and allow switching on mismatch.
+   Preview and opening the page never spend a use.
+3. A forwarded mailed link still proves the bound address. An unaddressed
+   hand link verifies nothing. An addressed hand link needs a verified
+   matching account, matching email sign-in or independent proof. For
+   the latter, POST the token to `/v1/invitations/confirmations`.
+   Show the same message for every 202. Keep the invitation in the original
+   tab and copy the proof from the second page's `confirmation` fragment.
+   Only the latest proof works, for up to 15 minutes.
+4. After a click, send `invited_signup` with `token` and any `confirmation`
+   on password signup, provider login start or email sign-in request.
+   Discard the invitation before navigating away. Complete the normal
+   provider callback, result and any factor challenge. For an existing
+   identity, POST `{}` to preview in the resulting session. After explicit
+   approval POST `{}` to `/v1/invitations/accept` in that session.
+   Finish before the original flow and invitation deadlines. Already
+   signed-in users can submit the proofs directly to accept.
+5. GET `/v1/invitations` with status `open` or `used`. A partially used
+   open link appears in both lists. Pass next_cursor until empty.
+   DELETE `/v1/invitations/{id}` to revoke.
+
+Deletion revokes issued invitations immediately. Final cleanup removes
+issued and matching addressed invitations with their dependents.
+Other acceptances lose the recipient UUID and keep the count. Keep personal
+data out of labels and payloads. Erase app references in Cleanup and
+define retention for your grants.
+
+Custom stores need InvitationStore only when enabled. Supply the migrated
+PostgreSQL schema, a read-committed pgx transaction and a Store bound to
+it with the enabled authentication extensions. Keep the same account,
+session and invitation lock order. Bind challenges to the resulting
+session in the factor transaction. Clear replaced and expired flows.
+See postgres_invitation.go and postgres.go for the storage contract.
 
 ## Sign in by email
 

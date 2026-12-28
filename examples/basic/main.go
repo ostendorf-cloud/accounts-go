@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ostendorf-cloud/accounts-go"
 )
@@ -159,14 +160,40 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 			return err
 		}
 	}
-	// This demo owns no dependent records, so every retry can finish.
-	s, err = s.WithDeletion(accounts.DeletionConfig{Cleanup: func(ctx context.Context, _ uuid.UUID, _ time.Time) (bool, error) {
+	// The app owns the grants table and selects one existing manager.
+	manager, invitations := os.LookupEnv("ACCOUNTS_INVITATION_MANAGER")
+	if invitations {
+		id, parseErr := uuid.Parse(manager)
+		if parseErr != nil || id == uuid.Nil {
+			return fmt.Errorf("invalid invitation manager")
+		}
+		s, err = s.WithInvitations(accounts.InvitationConfig{
+			Destination: "https://localhost:8443/join",
+			Authorize: func(_ context.Context, actor accounts.Account, _ string, _ *accounts.ManagedInvitation) bool {
+				return actor.ID == id
+			},
+			Apply: func(ctx context.Context, tx pgx.Tx, a accounts.Acceptance) error {
+				_, err := tx.Exec(ctx, `INSERT INTO public.demo_grants(id,invitation_id,account_id,payload) VALUES ($1,$2,$3,$4)`, a.ID, a.InvitationID, a.AccountID, []byte(a.Payload))
+				return err
+			},
+		})
+		if err != nil {
+			return err
+		}
+	}
+	s, err = s.WithDeletion(accounts.DeletionConfig{Cleanup: func(ctx context.Context, id uuid.UUID, _ time.Time) (bool, error) {
+		if invitations {
+			if _, err := pool.Exec(ctx, "DELETE FROM public.demo_grants WHERE account_id=$1", id); err != nil {
+				return false, err
+			}
+		}
 		return true, ctx.Err()
 	}})
 	if err != nil {
 		return err
 	}
 	s, err = s.WithSignInPolicy(accounts.SignInPolicy{
+		SignupMode:           accounts.SignupMode(os.Getenv("ACCOUNTS_SIGNUP_MODE")),
 		DisablePasswordLogin: os.Getenv("ACCOUNTS_DISABLE_PASSWORD_LOGIN") == "true",
 		DisableSignup:        os.Getenv("ACCOUNTS_DISABLE_SIGNUP") == "true",
 	})

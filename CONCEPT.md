@@ -12,6 +12,12 @@ sign in, inspect their current account, sign out and change passwords.
 
 ## What it does
 
+Apps can open signup, require an invitation or close signup. Authorized
+people issue links by hand or email. A mailed invitation proves access to
+the matching mailbox. A hand link proves no address. The app applies its
+data in the transaction that records acceptance and any new account.
+Existing users sign in before accepting. A preview spends nothing.
+
 Apps can enable single-use sign-in links for previously confirmed addresses.
 If signup is open, a link can create an admitted passwordless account and
 confirm its address. An enrolled authenticator still requires a code.
@@ -54,9 +60,9 @@ passkeys and linked identities. Only the UUID and lifecycle timestamps remain.
 
 ## What it does not do
 
-The app controls invitations, tenant membership and authorization because a
+The app controls who may invite people, tenant membership and authorization because a
 valid account alone grants no business permissions. It owns presentation,
-language, retention and deployment. Password and provider signup prove no mailbox ownership.
+language, retention and deployment. A password or provider claim alone proves no mailbox ownership.
 The app supplies encryption keys and displays recovery codes.
 The app renders and delivers email. The app schedules cleanup and handles external revocation.
 
