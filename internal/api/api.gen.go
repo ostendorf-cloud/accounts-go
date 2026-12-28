@@ -212,6 +212,25 @@ type Account struct {
 	Id openapi_types.UUID `json:"id"`
 }
 
+// AccountMethods defines model for AccountMethods.
+type AccountMethods struct {
+	Identities struct {
+		Items []LinkedIdentity `json:"items"`
+
+		// NextCursor Example:
+		NextCursor string `json:"next_cursor"`
+	} `json:"identities"`
+
+	// PasswordSet Example: true
+	PasswordSet bool `json:"password_set"`
+
+	// RecoveryCodesRemaining Example: 0
+	RecoveryCodesRemaining int64 `json:"recovery_codes_remaining"`
+
+	// TotpEnabled Example: false
+	TotpEnabled bool `json:"totp_enabled"`
+}
+
 // Assertion Browser assertion with a 16-byte account UUID handle.
 //
 // Example: {"id":"AQID","rawId":"AQID","response":{"authenticatorData":"AQID","clientDataJSON":"e30","signature":"AQID","userHandle":"AAAAAAAAAAAAAAAAAAAAAA"},"type":"public-key"}
@@ -446,6 +465,40 @@ type LinkInput struct {
 	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
 }
 
+// LinkedIdentity defines model for LinkedIdentity.
+type LinkedIdentity struct {
+	// Email Example: person@example.com
+	Email *string `json:"email"`
+
+	// LinkedAt Example: 2026-01-01T00:00:00Z
+	LinkedAt time.Time       `json:"linked_at"`
+	Provider *SignInProvider `json:"provider"`
+
+	// Removable Example: true
+	Removable bool `json:"removable"`
+
+	// Subject Supply this exact value and the configured provider ID to unlink.
+	//
+	// Example: person
+	Subject string `json:"subject"`
+}
+
+// OfferedMethods defines model for OfferedMethods.
+type OfferedMethods struct {
+	// Passkey Example: true
+	Passkey bool `json:"passkey"`
+
+	// Password Example: true
+	Password bool `json:"password"`
+
+	// PasswordReset Example: false
+	PasswordReset bool             `json:"password_reset"`
+	Providers     []SignInProvider `json:"providers"`
+
+	// Signup Example: false
+	Signup bool `json:"signup"`
+}
+
 // Passkey Public credential metadata for the current account.
 type Passkey struct {
 	// CreatedAt Example: 2030-01-01T00:00:00Z
@@ -565,6 +618,15 @@ type ResetPasswordInput struct {
 
 	// Token Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 	Token string `json:"token"`
+}
+
+// SignInProvider defines model for SignInProvider.
+type SignInProvider struct {
+	// DisplayName Example: Work
+	DisplayName string `json:"display_name"`
+
+	// Id Example: work
+	Id string `json:"id"`
 }
 
 // UnlinkInput defines model for UnlinkInput.
@@ -718,6 +780,15 @@ type RemovePasskeyParams struct {
 type ChangePasswordParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
+}
+
+// AccountSignInMethodsParams defines parameters for AccountSignInMethods.
+type AccountSignInMethodsParams struct {
+	// Limit Maximum number of identities to return.
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Use the nonempty next_cursor from the previous page.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
 // BeginTOTPParams defines parameters for BeginTOTP.
@@ -960,6 +1031,9 @@ type ServerInterface interface {
 	// ChangePassword Replace the password
 	// (POST /v1/accounts/current/password)
 	ChangePassword(w http.ResponseWriter, r *http.Request, params ChangePasswordParams)
+	// AccountSignInMethods Inspect your sign-in methods
+	// (GET /v1/accounts/current/sign-in-methods)
+	AccountSignInMethods(w http.ResponseWriter, r *http.Request, params AccountSignInMethodsParams)
 	// BeginTOTP Start TOTP setup
 	// (POST /v1/accounts/current/totp-enrollments)
 	BeginTOTP(w http.ResponseWriter, r *http.Request, params BeginTOTPParams)
@@ -1008,6 +1082,9 @@ type ServerInterface interface {
 	// FinishPasskeyLogin Sign in with a passkey
 	// (POST /v1/sessions/passkeys/finish)
 	FinishPasskeyLogin(w http.ResponseWriter, r *http.Request, params FinishPasskeyLoginParams)
+	// SignInMethods Show available sign-in methods
+	// (GET /v1/sign-in-methods)
+	SignInMethods(w http.ResponseWriter, r *http.Request)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -1894,6 +1971,52 @@ func (siw *ServerInterfaceWrapper) ChangePassword(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// AccountSignInMethods operation middleware
+func (siw *ServerInterfaceWrapper) AccountSignInMethods(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AccountSignInMethodsParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AccountSignInMethods(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // BeginTOTP operation middleware
 func (siw *ServerInterfaceWrapper) BeginTOTP(w http.ResponseWriter, r *http.Request) {
 
@@ -2615,6 +2738,20 @@ func (siw *ServerInterfaceWrapper) FinishPasskeyLogin(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// SignInMethods operation middleware
+func (siw *ServerInterfaceWrapper) SignInMethods(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SignInMethods(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -2735,6 +2872,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 		ErrorHandlerFunc:   options.ErrorHandlerFunc,
 	}
 
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/sign-in-methods", wrapper.SignInMethods)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/sign-in-methods", wrapper.AccountSignInMethods)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion", wrapper.DeleteAccount)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/passkeys/begin", wrapper.BeginDeletionPasskey)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/passkeys/finish", wrapper.FinishDeletionPasskey)

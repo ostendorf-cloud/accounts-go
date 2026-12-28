@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/ostendorf-cloud/accounts-go/internal/api"
+	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
 
 func TestHTTP(t *testing.T) {
@@ -1052,4 +1054,136 @@ func TestDeletionHTTP(t *testing.T) {
 	request("", withCode(wrongAuthenticatorCode(t, pending.URI, clock.now)), 401)
 	request("", withCode(authenticator(t, pending.URI, clock.now)), 202)
 	request("", data, 401)
+}
+
+type methodStore struct {
+	Store
+	hash     [32]byte
+	account  Account
+	snapshot MethodSnapshot
+}
+
+func (m methodStore) Active(_ context.Context, h [32]byte, _ time.Time) (Credential, [32]byte, error) {
+	if h != m.hash {
+		return Credential{}, [32]byte{}, ErrUnauthorized
+	}
+	return Credential{Account: m.account}, [32]byte{}, nil
+}
+
+func (m methodStore) SignInSnapshot(_ context.Context, id uuid.UUID, h [32]byte, _ Clock, _ FirstFactors, limit int32, after []byte) (MethodSnapshot, error) {
+	if id != m.account.ID || h != m.hash || limit != 64 || len(after) != 0 {
+		return MethodSnapshot{}, ErrInvalid
+	}
+	return m.snapshot, nil
+}
+
+func TestMethodsHTTP(t *testing.T) {
+	t.Parallel()
+	token := session.New()
+	hash, _ := session.Digest(token)
+	m := methodStore{hash: hash, account: Account{uuid.New(), "private@example.org"}}
+	cfg := config(m)
+	admit := false
+	cfg.Admit = func(context.Context, Account) bool { return admit }
+	cfg.Allow = func(context.Context, string) bool { t.Fatal("unexpected limit check"); return false }
+	handler := func() http.Handler {
+		t.Helper()
+		cfg.Store = m
+		s, err := New(cfg)
+		must(t, err)
+		h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+		must(t, err)
+		return h
+	}
+	h := handler()
+	request := func(method, path, cookie string, status int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		r.Header.Set("Origin", "https://other.example.org")
+		r.Header.Set("Authorization", "Bearer "+session.New())
+		if cookie != "" {
+			r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: cookie})
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Set-Cookie") != "" || w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatal(path, w.Code)
+		}
+		if status == 405 && w.Header().Get("Allow") != "GET" {
+			t.Fatal("wrong allowed methods")
+		}
+		return strings.TrimSpace(w.Body.String())
+	}
+	const public = "/v1/sign-in-methods"
+	const private = "/v1/accounts/current/sign-in-methods"
+	for _, path := range []string{public, private} {
+		request("POST", path, token, 405)
+	}
+	for _, cookie := range []string{"", token, session.New()} {
+		if request("GET", public, cookie, 200) != `{"passkey":false,"password":true,"password_reset":false,"providers":[],"signup":true}` {
+			t.Fatal("public projection")
+		}
+	}
+	request("GET", private, "", 401)
+	request("GET", private, session.New(), 401)
+	request("GET", private, token, 403)
+	admit = true
+	for _, query := range []string{"limit=0", "limit=65", "limit=-1", "limit=x", "limit=", "limit=2&limit=1", "cursor=", "cursor=x", "cursor=x&cursor=y"} {
+		request("GET", private+"?"+query, token, 400)
+	}
+	if request("GET", private, token, 200) != `{"identities":{"items":[],"next_cursor":""},"password_set":false,"recovery_codes_remaining":0,"totp_enabled":false}` {
+		t.Fatal("empty projection")
+	}
+	m.snapshot = MethodSnapshot{PasswordSet: true, TOTPEnabled: true, RecoveryCodesRemaining: 12, OtherMethod: true, Links: []IdentityLink{{Identity: Identity{"private", " exact "}, LinkedAt: cfg.Clock.Now()}}}
+	h = handler()
+	if request("GET", private, token, 200) != `{"identities":{"items":[{"email":null,"linked_at":"2030-01-01T00:00:00Z","provider":null,"removable":false,"subject":" exact "}],"next_cursor":""},"password_set":true,"recovery_codes_remaining":12,"totp_enabled":true}` {
+		t.Fatal("private projection")
+	}
+}
+
+func TestSignInSwitches(t *testing.T) {
+	t.Parallel()
+	cfg := config(NewPostgres(nil))
+	cfg.Allow = func(context.Context, string) bool { return false }
+	base, err := New(cfg)
+	must(t, err)
+	_, err = base.WithSignInPolicy(SignInPolicy{DisablePasswordLogin: true})
+	expectError(t, err, ErrInvalid)
+	keys, err := base.WithPasskeys(rpConfig())
+	must(t, err)
+	for name, policy := range map[string]SignInPolicy{"default": {}, "closed": {DisableSignup: true}, "key": {DisablePasswordLogin: true}, "both": {DisablePasswordLogin: true, DisableSignup: true}} {
+		t.Run(name, func(t *testing.T) {
+			s, err := keys.WithSignInPolicy(policy)
+			must(t, err)
+			methods := s.SignInMethods()
+			if !methods.Passkey || methods.Password == policy.DisablePasswordLogin || methods.Signup == policy.DisableSignup || !keys.SignInMethods().Password || !keys.SignInMethods().Signup {
+				t.Fatal("policy")
+			}
+			h, err := s.Handler(rpOrigin, "__Host-sid", "__Host-proof")
+			must(t, err)
+			for _, path := range []string{"/v1/accounts", "/v1/sessions"} {
+				want, status := ErrLimited, 429
+				if policy.DisablePasswordLogin || path == "/v1/accounts" && policy.DisableSignup {
+					want, status = ErrForbidden, 403
+				}
+				fn := s.Login
+				if path == "/v1/accounts" {
+					fn = s.Signup
+				}
+				g, err := fn(t.Context(), factorEmail, factorPassword)
+				expectError(t, err, want)
+				if g.Token != "" {
+					t.Fatal("unexpected grant")
+				}
+				r := httptest.NewRequest("POST", path, strings.NewReader(`{"email":"user@example.org","password":"example password"}`))
+				r.Header.Set("Origin", rpOrigin)
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != status || w.Header().Get("Set-Cookie") != "" {
+					t.Fatal(path, w.Code)
+				}
+			}
+		})
+	}
 }

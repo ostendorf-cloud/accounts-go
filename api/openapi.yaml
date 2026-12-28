@@ -26,6 +26,85 @@ tags:
   - name: Accounts
     description: Password accounts and browser sessions.
 paths:
+  /v1/sign-in-methods:
+    get:
+      tags: [Accounts]
+      operationId: SignInMethods
+      summary: Show available sign-in methods
+      description: Ignore credentials. List usable providers by ID. Password signup requires both password and signup.
+      security: []
+      responses:
+        '200':
+          description: Show available sign-in methods.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OfferedMethods'
+              example:
+                password: false
+                passkey: false
+                signup: false
+                password_reset: false
+                providers:
+                  - id: work
+                    display_name: Work
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/sign-in-methods:
+    get:
+      tags: [Accounts]
+      operationId: AccountSignInMethods
+      summary: Inspect your sign-in methods
+      description: Page through linked identities in attachment order. Removal still requires fresh authentication.
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of identities to return.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 64
+            default: 64
+          example: 10
+        - name: cursor
+          in: query
+          description: Use the nonempty next_cursor from the previous page.
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{64}$'
+          example: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      security:
+        - Session: []
+      responses:
+        '200':
+          description: Inspect your sign-in methods.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountMethods'
+              example:
+                password_set: false
+                totp_enabled: true
+                recovery_codes_remaining: 8
+                identities:
+                  items:
+                    - provider:
+                        id: work
+                        display_name: Work
+                      subject: person
+                      email: person@example.com
+                      linked_at: '2026-01-01T00:00:00Z'
+                      removable: false
+                  next_cursor: ''
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /v1/accounts/current/deletion:
     post:
       tags: [Accounts]
@@ -658,7 +737,7 @@ paths:
       tags: [Accounts]
       operationId: Signup
       summary: Create an account
-      description: Start a session without verifying the mailbox.
+      description: Start a session without verifying the mailbox. Return 403 if password login or signup is disabled.
       security: []
       parameters:
         - $ref: '#/components/parameters/Origin'
@@ -700,7 +779,7 @@ paths:
       tags: [Accounts]
       operationId: Login
       summary: Sign in
-      description: Enrolled accounts must complete a challenge before receiving cookies.
+      description: Enrolled accounts must complete a challenge before receiving cookies. Return 403 if password login is disabled.
       security: []
       parameters:
         - $ref: '#/components/parameters/Origin'
@@ -835,7 +914,7 @@ paths:
       tags: [Accounts]
       operationId: CompleteLogin
       summary: Complete sign-in
-      description: Spend one proof and the challenge together.
+      description: Spend one proof and the challenge together. A disabled password login returns 403 even for a pending challenge.
       security: []
       parameters:
         - $ref: '#/components/parameters/Origin'
@@ -1354,7 +1433,7 @@ paths:
       tags: [Accounts]
       operationId: OIDCCallback
       summary: Receive a provider redirect
-      description: Except Apple. Supply state and either code or error once within 8192 query bytes.
+      description: Except Apple. Supply state and either code or error once within 8192 query bytes. Closed signup returns 401 for unknown identities.
       security:
         - Browser: []
       parameters:
@@ -1414,7 +1493,7 @@ paths:
       tags: [Accounts]
       operationId: AppleCallback
       summary: Receive an Apple form post
-      description: Only from https://appleid.apple.com. No query. Supply state and either code or error once within 8192 bytes.
+      description: Only from https://appleid.apple.com. No query. Supply state and either code or error once within 8192 bytes. Closed signup returns 401 for unknown identities.
       security:
         - Browser: []
       parameters:
@@ -1515,6 +1594,85 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    SignInProvider:
+      type: object
+      required: [id, display_name]
+      properties:
+        id:
+          type: string
+          example: work
+        display_name:
+          type: string
+          example: Work
+    OfferedMethods:
+      type: object
+      required: [password, passkey, signup, password_reset, providers]
+      properties:
+        password:
+          type: boolean
+          example: true
+        passkey:
+          type: boolean
+          example: true
+        signup:
+          type: boolean
+          example: false
+        password_reset:
+          type: boolean
+          example: false
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/SignInProvider'
+    LinkedIdentity:
+      type: object
+      required: [provider, subject, email, linked_at, removable]
+      properties:
+        provider:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SignInProvider'
+        subject:
+          type: string
+          description: Supply this exact value and the configured provider ID to unlink.
+          example: person
+        email:
+          type: string
+          nullable: true
+          example: person@example.com
+        linked_at:
+          type: string
+          format: date-time
+          example: '2026-01-01T00:00:00Z'
+        removable:
+          type: boolean
+          example: true
+    AccountMethods:
+      type: object
+      required: [password_set, totp_enabled, recovery_codes_remaining, identities]
+      properties:
+        password_set:
+          type: boolean
+          example: true
+        totp_enabled:
+          type: boolean
+          example: false
+        recovery_codes_remaining:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 0
+        identities:
+          type: object
+          required: [items, next_cursor]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/LinkedIdentity'
+            next_cursor:
+              type: string
+              example: ''
     APIKeyInput:
       type: object
       additionalProperties: false

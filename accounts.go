@@ -5,13 +5,17 @@ package accounts
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"net/mail"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/ostendorf-cloud/accounts-go/internal/api"
 	"github.com/ostendorf-cloud/accounts-go/internal/password"
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
@@ -38,6 +42,7 @@ type Config struct {
 
 // Service manages accounts and sessions. Use New to construct one.
 type Service struct {
+	policy   SignInPolicy
 	deletion *deletionService
 	keys     *apiKeyService
 	notices  *mailService
@@ -103,6 +108,9 @@ func (s *Service) attempt(ctx context.Context, email, value string, min int) (st
 
 // Signup creates an unverified account and its first session atomically.
 func (s *Service) Signup(ctx context.Context, email, value string) (Grant, error) {
+	if s.policy.DisablePasswordLogin || s.policy.DisableSignup {
+		return Grant{}, ErrForbidden
+	}
 	key, err := s.attempt(ctx, email, value, 10)
 	if err != nil {
 		return Grant{}, err
@@ -125,6 +133,9 @@ func (s *Service) Signup(ctx context.Context, email, value string) (Grant, error
 
 // Login returns a session or a zero Grant and *ChallengeRequired for enrolled accounts.
 func (s *Service) Login(ctx context.Context, email, value string) (Grant, error) {
+	if s.policy.DisablePasswordLogin {
+		return Grant{}, ErrForbidden
+	}
 	key, err := s.attempt(ctx, email, value, 1)
 	if err != nil {
 		return Grant{}, err
@@ -224,4 +235,97 @@ func validAddress(email string) bool {
 	addr, err := mail.ParseAddress(email)
 	at := strings.LastIndex(email, "@")
 	return len(email) <= 254 && !strings.ContainsRune(email, 0) && err == nil && addr.Address == email && at > 0 && strings.Contains(email[at:], ".")
+}
+
+// SignInPolicy controls login and account creation across the installation.
+type SignInPolicy struct {
+	DisablePasswordLogin bool
+	DisableSignup        bool
+}
+
+// WithSignInPolicy returns a copy. Apply it after configuring passkeys and providers.
+func (s *Service) WithSignInPolicy(policy SignInPolicy) (*Service, error) {
+	if policy.DisablePasswordLogin && s.passkeys == nil && (s.oidc == nil || len(s.oidc.usableIssuers(s.cfg.Clock.Now())) == 0) {
+		return nil, ErrInvalid
+	}
+	copyService := *s
+	copyService.policy = policy
+	return &copyService, nil
+}
+
+func (s *Service) firstFactors() FirstFactors {
+	f := FirstFactors{Password: !s.policy.DisablePasswordLogin, Passkey: s.passkeys != nil}
+	if s.oidc != nil {
+		f.Issuers = s.oidc.usableIssuers
+	}
+	return f
+}
+
+// OfferedMethods describes the public installation settings.
+type (
+	OfferedMethods = api.OfferedMethods
+	// AccountMethods describes credentials and one page of linked identities.
+	AccountMethods = api.AccountMethods
+)
+
+func (p *provider) label() api.SignInProvider {
+	return api.SignInProvider{Id: p.ID, DisplayName: p.DisplayName}
+}
+
+// SignInMethods reports local configuration without inspecting a session.
+func (s *Service) SignInMethods() OfferedMethods {
+	f := s.firstFactors()
+	out := OfferedMethods{Password: f.Password, Passkey: f.Passkey, Signup: !s.policy.DisableSignup, PasswordReset: s.notices != nil && s.notices.PasswordReset, Providers: []api.SignInProvider{}}
+	if s.oidc != nil {
+		now := s.cfg.Clock.Now()
+		for _, p := range s.oidc.providers {
+			if p.usable(now) {
+				out.Providers = append(out.Providers, p.label())
+			}
+		}
+		sort.Slice(out.Providers, func(i, j int) bool { return out.Providers[i].Id < out.Providers[j].Id })
+	}
+	return out
+}
+
+// AccountSignInMethods returns a snapshot. Use a limit of 1 to 64 and
+// an empty cursor for the first page. Removability can change before unlink.
+func (s *Service) AccountSignInMethods(ctx context.Context, token string, limit int32, cursor string) (AccountMethods, error) {
+	var out AccountMethods
+	if limit < 1 || limit > maxPasskeyPage || cursor != "" && len(cursor) != 64 {
+		return out, ErrInvalid
+	}
+	after, err := hex.DecodeString(cursor)
+	if err != nil || cursor != strings.ToLower(cursor) {
+		return out, ErrInvalid
+	}
+	c, h, err := s.authorize(ctx, token, nil)
+	if err != nil {
+		return out, err
+	}
+	m, err := s.cfg.Store.SignInSnapshot(ctx, c.ID, h, s.cfg.Clock, s.firstFactors(), limit, after)
+	if err != nil {
+		return out, err
+	}
+	out.PasswordSet = m.PasswordSet
+	out.TotpEnabled = m.TOTPEnabled
+	out.RecoveryCodesRemaining = m.RecoveryCodesRemaining
+	out.Identities.NextCursor = hex.EncodeToString(m.Next)
+	out.Identities.Items = make([]api.LinkedIdentity, 0, len(m.Links))
+	byIssuer := make(map[string]*provider)
+	if s.oidc != nil {
+		for _, p := range s.oidc.providers {
+			byIssuer[p.Issuer] = p
+		}
+	}
+	for _, link := range m.Links {
+		item := api.LinkedIdentity{Subject: link.Subject, Email: link.Email, LinkedAt: link.LinkedAt.UTC()}
+		if p := byIssuer[link.Issuer]; p != nil {
+			label := p.label()
+			item.Provider = &label
+			item.Removable = m.Remains(slices.Contains(m.Issuers, link.Issuer))
+		}
+		out.Identities.Items = append(out.Identities.Items, item)
+	}
+	return out, nil
 }

@@ -48,15 +48,22 @@ func (p postgresStore) LinkTarget(ctx context.Context, id uuid.UUID) (Credential
 	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
 }
 
-func attach(ctx context.Context, q *db.Queries, id uuid.UUID, i Identity, now time.Time) error {
+func attach(ctx context.Context, q *db.Queries, id uuid.UUID, i Identity, email string, now time.Time) error {
 	n, err := q.AttachIdentity(ctx, db.AttachIdentityParams{Issuer: i.Issuer, Subject: i.Subject, AccountID: id, CreatedAt: now})
 	if err == nil && n == 0 {
 		return ErrUnauthorized
 	}
-	return err
+	if err != nil || email == "" {
+		return err
+	}
+	key, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
+	return q.SaveIdentityEmail(ctx, db.SaveIdentityEmailParams{ID: key, Issuer: i.Issuer, Subject: i.Subject, Email: email, CreatedAt: now})
 }
 
-func (p postgresStore) LinkIdentity(ctx context.Context, c Credential, a OIDCAttempt, i Identity, clock Clock) error {
+func (p postgresStore) LinkIdentity(ctx context.Context, c Credential, a OIDCAttempt, i Identity, email string, clock Clock) error {
 	sid := a.SessionID
 	return p.locked(ctx, c, func(q *db.Queries) error {
 		expiry, err := q.LockLinkSession(ctx, db.LockLinkSessionParams{ID: sid, AccountID: c.ID})
@@ -70,11 +77,11 @@ func (p postgresStore) LinkIdentity(ctx context.Context, c Credential, a OIDCAtt
 		if err = complete(ctx, q, c, sid, LinkOIDC, a.State, now); err != nil {
 			return err
 		}
-		return attach(ctx, q, c.ID, i, now)
+		return attach(ctx, q, c.ID, i, email, now)
 	})
 }
 
-func (p postgresStore) CreateIdentity(ctx context.Context, c Credential, i Identity, s Session) error {
+func (p postgresStore) CreateIdentity(ctx context.Context, c Credential, i Identity, email string, s Session) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		n, err := q.CreateAccount(ctx, db.CreateAccountParams{ID: c.ID, Email: c.Email, EmailKey: c.EmailKey, CreatedAt: s.CreatedAt})
@@ -84,7 +91,7 @@ func (p postgresStore) CreateIdentity(ctx context.Context, c Credential, i Ident
 		if n == 0 {
 			return ErrUnauthorized
 		}
-		if err = attach(ctx, q, c.ID, i, s.CreatedAt); err != nil {
+		if err = attach(ctx, q, c.ID, i, email, s.CreatedAt); err != nil {
 			return err
 		}
 		return insert(ctx, q, c.ID, s)
@@ -128,12 +135,65 @@ func (p postgresStore) LoginIdentity(ctx context.Context, c Credential, i Identi
 	return pending, err
 }
 
-func (p postgresStore) UnlinkIdentity(ctx context.Context, c Credential, h [32]byte, clock Clock, i Identity, issuers func(time.Time) []string, passkeysEnabled bool, a Authorization) error {
+func (p postgresStore) UnlinkIdentity(ctx context.Context, c Credential, h [32]byte, clock Clock, i Identity, f FirstFactors, a Authorization) error {
 	return p.change(ctx, c, h, clock, UnlinkOIDC, a, func(q *db.Queries, r db.SaveAuthorizationParams) error {
 		created, err := q.UnlinkIdentity(ctx, db.UnlinkIdentityParams{AccountID: c.ID, Issuer: i.Issuer, Subject: i.Subject})
 		if err != nil {
 			return lookupError(err)
 		}
-		return remaining(ctx, q, c, r.CreatedAt, issuers, passkeysEnabled, identityDigest(i, created))
+		return remaining(ctx, q, c, r.CreatedAt, f, identityDigest(i, created))
 	})
+}
+
+func (p postgresStore) SignInSnapshot(ctx context.Context, id uuid.UUID, h [32]byte, clock Clock, f FirstFactors, limit int32, after []byte) (MethodSnapshot, error) {
+	var m MethodSnapshot
+	err := pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		now := clock.Now()
+		a, err := q.Active(ctx, db.ActiveParams{TokenHash: h[:], ExpiresAt: now})
+		if err != nil {
+			return lookupError(err)
+		}
+		if a.ID != id {
+			return ErrUnauthorized
+		}
+		m, err = available(ctx, q, id, a.PasswordHash, f, now)
+		if err != nil {
+			return err
+		}
+		m.TOTPEnabled, err = q.HasFactor(ctx, id)
+		if err != nil {
+			return err
+		}
+		if m.TOTPEnabled {
+			m.RecoveryCodesRemaining, err = q.RemainingCodes(ctx, id)
+			if err != nil {
+				return err
+			}
+		}
+		page := db.IdentityPageParams{AccountID: id, FirstPage: len(after) == 0, PageSize: limit + 1}
+		if len(after) > 0 {
+			key, err := q.IdentityCursor(ctx, db.IdentityCursorParams{AccountID: id, CursorHash: after})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrInvalid
+			}
+			if err != nil {
+				return err
+			}
+			page.AfterTime, page.AfterIssuer, page.AfterSubject = key.CreatedAt, key.Issuer, key.Subject
+		}
+		rows, err := q.IdentityPage(ctx, page)
+		if err != nil {
+			return err
+		}
+		if len(rows) > int(limit) {
+			rows = rows[:limit]
+			m.Next = rows[limit-1].PositionHash
+		}
+		for _, r := range rows {
+			m.Links = append(m.Links, IdentityLink{Identity: Identity{r.Issuer, r.Subject}, Email: r.Email, LinkedAt: r.CreatedAt})
+		}
+		return nil
+	})
+	return m, err
 }

@@ -123,21 +123,17 @@ func (p postgresStore) RegisterPasskey(ctx context.Context, c Credential, h [32]
 	return result, err
 }
 
-func (p postgresStore) RemovePasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, a Authorization) error {
-	return p.RemoveWithIdentities(ctx, c, h, clock, id, nil, a)
-}
-
-func (p postgresStore) RemoveWithIdentities(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, usableIssuers func(time.Time) []string, a Authorization) error {
+func (p postgresStore) RemovePasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, f FirstFactors, a Authorization) error {
 	return p.change(ctx, c, h, clock, RemovePasskey, a, func(q *db.Queries, r db.SaveAuthorizationParams) error {
 		key, err := q.DeleteKey(ctx, db.DeleteKeyParams{AccountID: c.ID, CredentialID: id})
 		if err != nil {
 			return lookupError(err)
 		}
-		return remaining(ctx, q, c, r.CreatedAt, usableIssuers, true, keyDigest(id, key.PublicKey, key.CreatedAt))
+		return remaining(ctx, q, c, r.CreatedAt, f, keyDigest(id, key.PublicKey, key.CreatedAt))
 	})
 }
 
-func remaining(ctx context.Context, q *db.Queries, c Credential, now time.Time, usableIssuers func(time.Time) []string, passkeysEnabled bool, digest [32]byte) error {
+func remaining(ctx context.Context, q *db.Queries, c Credential, now time.Time, f FirstFactors, digest [32]byte) error {
 	if err := q.ForgetCredentialLogin(ctx, db.ForgetCredentialLoginParams{AccountID: c.ID, PasswordDigest: digest[:]}); err != nil {
 		return err
 	}
@@ -147,31 +143,43 @@ func remaining(ctx context.Context, q *db.Queries, c Credential, now time.Time, 
 	if err := q.InvalidatePending(ctx, db.InvalidatePendingParams{AccountID: c.ID, UpdatedAt: now}); err != nil {
 		return err
 	}
-	if usableIssuers != nil {
-		usable, err := q.HasIdentity(ctx, db.HasIdentityParams{AccountID: c.ID, Issuers: usableIssuers(now)})
-		if err != nil || usable {
-			return err
-		}
+	state, err := available(ctx, q, c.ID, c.PasswordHash, f, now)
+	if err != nil {
+		return err
 	}
-	if password.Usable(c.PasswordHash) {
-		return nil
-	}
-	if !passkeysEnabled {
+	if !state.Remains(false) {
 		return ErrConflict
 	}
-	page := db.KeyMaterialParams{AccountID: c.ID, CredentialID: []byte{}, Limit: keyBatchSize}
+	return nil
+}
+
+func available(ctx context.Context, q *db.Queries, id uuid.UUID, hash *string, f FirstFactors, now time.Time) (MethodSnapshot, error) {
+	state := MethodSnapshot{PasswordSet: hash != nil, OtherMethod: f.Password && password.Usable(hash)}
+	if f.Issuers != nil {
+		state.Issuers = f.Issuers(now)
+		count, err := q.CountIdentities(ctx, db.CountIdentitiesParams{AccountID: id, Issuers: state.Issuers})
+		if err != nil {
+			return state, err
+		}
+		state.UsableLinks = count
+	}
+	if state.OtherMethod || !f.Passkey {
+		return state, nil
+	}
+	page := db.KeyMaterialParams{AccountID: id, CredentialID: []byte{}, Limit: keyBatchSize}
 	for {
 		keys, err := q.KeyMaterial(ctx, page)
 		if err != nil {
-			return err
+			return state, err
 		}
 		for _, k := range keys {
 			if _, err := webauthncose.ParsePublicKey(k.PublicKey); err == nil {
-				return nil
+				state.OtherMethod = true
+				return state, nil
 			}
 		}
 		if len(keys) < keyBatchSize {
-			return ErrConflict
+			return state, nil
 		}
 		page.CredentialID = keys[len(keys)-1].CredentialID
 	}
@@ -188,9 +196,16 @@ func keyDigest(credentialID, publicKey []byte, createdAt time.Time) [32]byte {
 }
 
 func checkBinding(ctx context.Context, q *db.Queries, c Credential, digest []byte) error {
+	return checkLoginBinding(ctx, q, c, digest, SignInPolicy{})
+}
+
+func checkLoginBinding(ctx context.Context, q *db.Queries, c Credential, digest []byte, policy SignInPolicy) error {
 	if c.PasswordHash != nil {
 		hash := sha256.Sum256([]byte(*c.PasswordHash))
 		if bytes.Equal(hash[:], digest) {
+			if policy.DisablePasswordLogin {
+				return ErrForbidden
+			}
 			return nil
 		}
 	}
@@ -218,6 +233,9 @@ func checkBinding(ctx context.Context, q *db.Queries, c Credential, digest []byt
 		for _, k := range keys {
 			hash := keyDigest(k.CredentialID, k.PublicKey, k.CreatedAt)
 			if bytes.Equal(hash[:], digest) {
+				if policy.DisablePasswordLogin {
+					return ErrForbidden
+				}
 				return nil
 			}
 		}

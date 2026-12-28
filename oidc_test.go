@@ -369,3 +369,161 @@ func TestUnlinkStoredSubject(t *testing.T) {
 	_, err = s.oidc.Owner(t.Context(), Identity{f.config.Issuer, subject})
 	expectError(t, err, ErrUnauthorized)
 }
+
+func TestProviderAvailability(t *testing.T) {
+	t.Parallel()
+	cfg := config(NewPostgres(nil))
+	cfg.Admit = func(context.Context, Account) bool { t.Fatal("unexpected admission"); return false }
+	cfg.Allow = func(context.Context, string) bool { t.Fatal("unexpected limit check"); return false }
+	base, err := New(cfg)
+	must(t, err)
+	apple, _ := testProvider(t, base, appleIssuer)
+	policy := SignInPolicy{DisablePasswordLogin: true}
+	s, err := apple.WithSignInPolicy(policy)
+	must(t, err)
+	if got := s.SignInMethods(); got.Password || !got.Signup || len(got.Providers) != 1 || got.Providers[0].DisplayName != "demo" {
+		t.Fatal("provider-only configuration")
+	}
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(180 * 24 * time.Hour)
+	if len(s.SignInMethods().Providers) != 0 {
+		t.Fatal("expired provider")
+	}
+	_, err = apple.WithSignInPolicy(policy)
+	expectError(t, err, ErrInvalid)
+	for _, enabled := range []bool{false, true} {
+		mail := new(mailbox).config(t.Context())
+		mail.PasswordReset = enabled
+		configured, err := base.WithMail(mail)
+		must(t, err)
+		configured.oidc = &oidcService{providers: map[string]*provider{
+			"z": {OIDCProvider: OIDCProvider{ID: "z", DisplayName: "A"}},
+			"a": {OIDCProvider: OIDCProvider{ID: "a", DisplayName: "Z"}},
+		}}
+		got := configured.SignInMethods()
+		if got.PasswordReset != enabled || len(got.Providers) != 2 || got.Providers[0].Id != "a" || got.Providers[0].DisplayName != "Z" || got.Providers[1].Id != "z" {
+			t.Fatal("provider order or reset policy")
+		}
+	}
+}
+
+func TestIdentityPages(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	base, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	open, f := testProvider(t, base, "https://accounts.google.com")
+	s, err := open.WithSignInPolicy(SignInPolicy{DisablePasswordLogin: true, DisableSignup: true})
+	must(t, err)
+	_, err = f.login(t, s)
+	expectError(t, err, ErrUnauthorized)
+	original, err := f.login(t, open)
+	must(t, err)
+	f.claims["email"] = "changed@example.org"
+	g, err := f.login(t, s)
+	must(t, err)
+	if g.Account != original.Account {
+		t.Fatal("changed owner")
+	}
+	for _, tc := range []struct{ sub, email string }{{"a", "a@example.org"}, {"b", "invalid"}, {"c", ""}} {
+		link, err := s.StartOIDCLink(ctx, "demo", g.Token, g.CSRF, CredentialProof{})
+		must(t, err)
+		f.prepare(t, link.URL)
+		f.claims["sub"] = tc.sub
+		f.claims["email"] = tc.email
+		_, err = s.CompleteOIDC(ctx, "demo", link.Browser, f.params.Get("state"), "approved")
+		must(t, err)
+	}
+	other, err := base.Signup(ctx, "other@example.org", factorPassword)
+	must(t, err)
+	cursor := ""
+	for _, sub := range []string{"a", "b", "c", "person"} {
+		page, err := s.AccountSignInMethods(ctx, g.Token, 1, cursor)
+		must(t, err)
+		if page.PasswordSet || len(page.Identities.Items) != 1 {
+			t.Fatal("unexpected page")
+		}
+		item := page.Identities.Items[0]
+		if item.Provider == nil || item.Provider.Id != "demo" || item.Subject != sub || !item.Removable || !item.LinkedAt.Equal(f.clock.Now()) {
+			t.Fatal("link metadata", sub)
+		}
+		switch sub {
+		case "a", "person":
+			want := "a@example.org"
+			if sub == "person" {
+				want = original.Account.Email
+			}
+			if item.Email == nil || *item.Email != want {
+				t.Fatal("attachment address")
+			}
+		default:
+			if item.Email != nil {
+				t.Fatal("invalid address retained")
+			}
+		}
+		cursor = page.Identities.NextCursor
+		if (cursor == "") != (sub == "person") {
+			t.Fatal("cursor")
+		}
+		if cursor != "" {
+			_, err = s.AccountSignInMethods(ctx, other.Token, 1, cursor)
+			expectError(t, err, ErrInvalid)
+		}
+	}
+	retired, err := base.AccountSignInMethods(ctx, g.Token, 64, "")
+	must(t, err)
+	if len(retired.Identities.Items) != 4 {
+		t.Fatal("missing retired identities")
+	}
+	for _, item := range retired.Identities.Items {
+		if item.Provider != nil || item.Removable {
+			t.Fatal("retired provider")
+		}
+	}
+	for _, sub := range []string{"a", "b", "c"} {
+		must(t, s.UnlinkOIDC(ctx, "demo", sub, g.Token, g.CSRF, CredentialProof{}))
+	}
+	last, err := s.AccountSignInMethods(ctx, g.Token, 64, "")
+	must(t, err)
+	if len(last.Identities.Items) != 1 || last.Identities.Items[0].Removable || last.Identities.Items[0].Subject != "person" {
+		t.Fatal("last link")
+	}
+	var count int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM oidc_identity_emails").Scan(&count))
+	if count != 1 {
+		t.Fatal("retained detached email")
+	}
+	expectError(t, s.UnlinkOIDC(ctx, "demo", "person", g.Token, g.CSRF, CredentialProof{}), ErrConflict)
+	must(t, s.Logout(ctx, g.Token, g.CSRF))
+	_, err = s.AccountSignInMethods(ctx, g.Token, 64, "")
+	expectError(t, err, ErrUnauthorized)
+}
+
+func TestDisabledPasswordFallback(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	base, pool, g, _ := passkeySetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	start, err := s.StartOIDCLink(ctx, "demo", g.Token, g.CSRF, CredentialProof{})
+	must(t, err)
+	f.prepare(t, start.URL)
+	_, err = s.CompleteOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved")
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO passkey_credentials VALUES ('bad',$1,'bad',0,'{}',$2,false,false,false,'none',$3,$3)`, g.Account.ID, make([]byte, 16), s.cfg.Clock.Now())
+	must(t, err)
+	disabled, err := s.WithSignInPolicy(SignInPolicy{DisablePasswordLogin: true})
+	must(t, err)
+	for _, service := range []*Service{disabled, s} {
+		page, err := service.AccountSignInMethods(ctx, g.Token, 64, "")
+		must(t, err)
+		if !page.PasswordSet || len(page.Identities.Items) != 1 || page.Identities.Items[0].Removable != (service == s) {
+			t.Fatal("password fallback")
+		}
+		err = service.UnlinkOIDC(ctx, "demo", "person", g.Token, g.CSRF, CredentialProof{})
+		if service == disabled {
+			expectError(t, err, ErrConflict)
+		} else {
+			must(t, err)
+		}
+	}
+}

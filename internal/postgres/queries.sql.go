@@ -311,6 +311,22 @@ func (q *Queries) CountAPIKeys(ctx context.Context, accountID uuid.UUID) (int64,
 	return count, err
 }
 
+const countIdentities = `-- name: CountIdentities :one
+SELECT count(*) FROM public.oidc_identities WHERE account_id=$1 AND issuer=ANY($2::text[])
+`
+
+type CountIdentitiesParams struct {
+	AccountID uuid.UUID
+	Issuers   []string
+}
+
+func (q *Queries) CountIdentities(ctx context.Context, arg CountIdentitiesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countIdentities, arg.AccountID, arg.Issuers)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAccount = `-- name: CreateAccount :execrows
 
 INSERT INTO public.accounts (id,email,email_key,password_hash,created_at,updated_at)
@@ -636,22 +652,6 @@ func (q *Queries) HasFactor(ctx context.Context, accountID uuid.UUID) (bool, err
 	return exists, err
 }
 
-const hasIdentity = `-- name: HasIdentity :one
-SELECT EXISTS(SELECT 1 FROM public.oidc_identities WHERE account_id=$1 AND issuer=ANY($2::text[]))
-`
-
-type HasIdentityParams struct {
-	AccountID uuid.UUID
-	Issuers   []string
-}
-
-func (q *Queries) HasIdentity(ctx context.Context, arg HasIdentityParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasIdentity, arg.AccountID, arg.Issuers)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const identityBindings = `-- name: IdentityBindings :many
 SELECT issuer,subject,created_at FROM public.oidc_identities WHERE account_id=$1
 ORDER BY issuer,subject LIMIT $2 OFFSET $3
@@ -689,6 +689,29 @@ func (q *Queries) IdentityBindings(ctx context.Context, arg IdentityBindingsPara
 	return items, nil
 }
 
+const identityCursor = `-- name: IdentityCursor :one
+SELECT created_at,issuer,subject FROM public.oidc_identities
+WHERE account_id=$1 AND sha256(record_send(ROW(account_id,created_at,issuer,subject)))=$2::bytea
+`
+
+type IdentityCursorParams struct {
+	AccountID  uuid.UUID
+	CursorHash []byte
+}
+
+type IdentityCursorRow struct {
+	CreatedAt time.Time
+	Issuer    string
+	Subject   string
+}
+
+func (q *Queries) IdentityCursor(ctx context.Context, arg IdentityCursorParams) (IdentityCursorRow, error) {
+	row := q.db.QueryRow(ctx, identityCursor, arg.AccountID, arg.CursorHash)
+	var i IdentityCursorRow
+	err := row.Scan(&i.CreatedAt, &i.Issuer, &i.Subject)
+	return i, err
+}
+
 const identityOwner = `-- name: IdentityOwner :one
 SELECT a.id,a.email,a.email_key,a.password_hash,i.created_at FROM public.accounts a
 JOIN public.oidc_identities i ON i.account_id=a.id WHERE i.issuer=$1 AND i.subject=$2 AND a.deleted_at IS NULL
@@ -718,6 +741,65 @@ func (q *Queries) IdentityOwner(ctx context.Context, arg IdentityOwnerParams) (I
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const identityPage = `-- name: IdentityPage :many
+SELECT i.created_at,i.issuer,i.subject,e.email,
+       sha256(record_send(ROW(i.account_id,i.created_at,i.issuer,i.subject)))::bytea AS position_hash
+FROM public.oidc_identities i LEFT JOIN public.oidc_identity_emails e
+ON e.issuer=i.issuer AND e.subject=i.subject
+WHERE i.account_id=$1 AND ($2::boolean OR (i.created_at,i.issuer,i.subject)>($3::timestamptz,$4::text,$5::text))
+ORDER BY i.created_at,i.issuer,i.subject LIMIT $6
+`
+
+type IdentityPageParams struct {
+	AccountID    uuid.UUID
+	FirstPage    bool
+	AfterTime    time.Time
+	AfterIssuer  string
+	AfterSubject string
+	PageSize     int32
+}
+
+type IdentityPageRow struct {
+	CreatedAt    time.Time
+	Issuer       string
+	Subject      string
+	Email        *string
+	PositionHash []byte
+}
+
+func (q *Queries) IdentityPage(ctx context.Context, arg IdentityPageParams) ([]IdentityPageRow, error) {
+	rows, err := q.db.Query(ctx, identityPage,
+		arg.AccountID,
+		arg.FirstPage,
+		arg.AfterTime,
+		arg.AfterIssuer,
+		arg.AfterSubject,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IdentityPageRow
+	for rows.Next() {
+		var i IdentityPageRow
+		if err := rows.Scan(
+			&i.CreatedAt,
+			&i.Issuer,
+			&i.Subject,
+			&i.Email,
+			&i.PositionHash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const insertAPIKey = `-- name: InsertAPIKey :exec
@@ -1401,6 +1483,19 @@ func (q *Queries) RecentSignIn(ctx context.Context, arg RecentSignInParams) (Rec
 	return i, err
 }
 
+const remainingCodes = `-- name: RemainingCodes :one
+SELECT count(*) FROM public.totp_recovery_codes r
+JOIN public.totp_enrollments e ON e.id=r.enrollment_id
+WHERE e.account_id=$1 AND e.confirmed_at IS NOT NULL AND e.retired_at IS NULL AND r.used_at IS NULL
+`
+
+func (q *Queries) RemainingCodes(ctx context.Context, accountID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, remainingCodes, accountID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const replace = `-- name: Replace :exec
 UPDATE public.accounts SET password_hash=$2,updated_at=$3 WHERE id=$1
 `
@@ -1640,6 +1735,30 @@ func (q *Queries) SaveDeletionChallenge(ctx context.Context, arg SaveDeletionCha
 		arg.CredentialDigest,
 		arg.Verified,
 		arg.ExpiresAt,
+	)
+	return err
+}
+
+const saveIdentityEmail = `-- name: SaveIdentityEmail :exec
+INSERT INTO public.oidc_identity_emails (id,issuer,subject,email,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$5)
+`
+
+type SaveIdentityEmailParams struct {
+	ID        uuid.UUID
+	Issuer    string
+	Subject   string
+	Email     string
+	CreatedAt time.Time
+}
+
+func (q *Queries) SaveIdentityEmail(ctx context.Context, arg SaveIdentityEmailParams) error {
+	_, err := q.db.Exec(ctx, saveIdentityEmail,
+		arg.ID,
+		arg.Issuer,
+		arg.Subject,
+		arg.Email,
+		arg.CreatedAt,
 	)
 	return err
 }

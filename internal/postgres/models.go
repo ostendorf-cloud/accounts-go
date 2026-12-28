@@ -102,6 +102,15 @@ type OidcIdentity struct {
 	CreatedAt time.Time
 }
 
+type OidcIdentityEmail struct {
+	ID        uuid.UUID
+	Issuer    string
+	Subject   string
+	Email     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 type PasskeyCeremony struct {
 	BrowserHash []byte
 	Kind        string

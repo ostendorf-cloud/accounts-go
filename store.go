@@ -39,6 +39,11 @@ type Session struct {
 // Every session insertion must also record full sign-in in the same
 // transaction. Never infer freshness from the session alone.
 type Store interface {
+	// SignInSnapshot rechecks the live session and account in one snapshot.
+	// Resolve the 32-byte cursor only within this account. Use nil Next at
+	// the end. Order links by time, issuer and subject. Count all usable
+	// identities and unused codes for the current confirmed enrollment.
+	SignInSnapshot(context.Context, uuid.UUID, [32]byte, Clock, FirstFactors, int32, []byte) (MethodSnapshot, error)
 	Create(context.Context, Credential, Session) error
 	Find(context.Context, string) (Credential, error)
 	Issue(context.Context, Credential, Session) error
@@ -75,9 +80,10 @@ type TOTPStore interface {
 	StartChallenge(context.Context, Credential, [32]byte, Clock, time.Time) (bool, error)
 	// ChallengeCredential supplies the identity for a fresh admission decision.
 	ChallengeCredential(context.Context, [32]byte) (Credential, error)
+	// Reject a password binding with ErrForbidden when login is disabled.
 	// FinishChallenge rechecks binding and expiry, spends the proof, consumes
 	// the challenge and inserts the session in a single transaction.
-	FinishChallenge(context.Context, Credential, [32]byte, Clock, FactorVerifier, Session) error
+	FinishChallenge(context.Context, Credential, [32]byte, Clock, FactorVerifier, Session, SignInPolicy) error
 	// DisableEnrollment spends the proof and retires the enrollment with all
 	// its challenges and recovery codes in one transaction.
 	DisableEnrollment(context.Context, Credential, [32]byte, Clock, Authorization) error
@@ -118,7 +124,7 @@ type PasskeyStore interface {
 	// in ascending byte order. A zero limit requests all registration exclusions.
 	Passkeys(ctx context.Context, c Credential, hash [32]byte, clock Clock, after []byte, limit int32) (uuid.UUID, []Passkey, error)
 	RegisterPasskey(context.Context, Credential, [32]byte, Clock, Ceremony, webauthn.Credential) (Passkey, error)
-	RemovePasskey(context.Context, Credential, [32]byte, Clock, []byte, Authorization) error
+	RemovePasskey(context.Context, Credential, [32]byte, Clock, []byte, FirstFactors, Authorization) error
 	PasskeyOwner(context.Context, []byte) (Credential, error)
 	AuthenticatePasskey(context.Context, Credential, Clock, PasskeyAttempt, Session) (bool, error)
 }
@@ -152,21 +158,20 @@ type OIDCAttempt struct {
 // unknown owners. Recheck account and ownership under lock on login and
 // challenge completion. Link only under the original active session lock.
 // CreateIdentity must insert the account, identity, session and full sign-in together.
-// RemoveWithIdentities must evaluate the issuer callback with the time
-// read after locking the account and session. A nil callback counts no identities.
+// Both attachment operations save the supplied email in the same transaction.
+// An empty email means the provider supplied no valid address.
 type OIDCStore interface {
 	Store
 	SaveAttempt(context.Context, OIDCAttempt, Credential, [32]byte, Clock, CredentialOperation, Authorization) error
 	VerifyCredentialIdentity(context.Context, Credential, Clock, OIDCAttempt, Identity, [32]byte) error
-	// UnlinkIdentity counts passkeys only when the service enables them (the bool argument).
-	UnlinkIdentity(context.Context, Credential, [32]byte, Clock, Identity, func(time.Time) []string, bool, Authorization) error
+	// Recheck the remaining first factors under lock after removing the exact link.
+	UnlinkIdentity(context.Context, Credential, [32]byte, Clock, Identity, FirstFactors, Authorization) error
 	TakeAttempt(context.Context, string, [32]byte, [32]byte, time.Time) (OIDCAttempt, error)
 	Owner(context.Context, Identity) (Credential, error)
 	LinkTarget(context.Context, uuid.UUID) (Credential, error)
-	LinkIdentity(context.Context, Credential, OIDCAttempt, Identity, Clock) error
-	CreateIdentity(context.Context, Credential, Identity, Session) error
+	LinkIdentity(context.Context, Credential, OIDCAttempt, Identity, string, Clock) error
+	CreateIdentity(context.Context, Credential, Identity, string, Session) error
 	LoginIdentity(context.Context, Credential, Identity, Clock, *[32]byte, Session) (bool, error)
-	RemoveWithIdentities(context.Context, Credential, [32]byte, Clock, []byte, func(time.Time) []string, Authorization) error
 }
 
 // MailPurpose distinguishes mailbox proofs, recovery and informational notices.
@@ -239,4 +244,34 @@ type CeremonyAccess struct {
 	SessionHash   [32]byte
 	Operation     CredentialOperation
 	Authorization Authorization
+}
+
+// FirstFactors describes the installation. Evaluate Issuers at snapshot time
+// or after locking for removal. A nil callback means no usable issuers.
+type FirstFactors struct {
+	Password, Passkey bool
+	Issuers           func(time.Time) []string
+}
+
+// IdentityLink holds the original attachment metadata.
+type IdentityLink struct {
+	Identity
+	Email    *string
+	LinkedAt time.Time
+}
+
+// MethodSnapshot counts usable links across every page. OtherMethod means
+// an enabled, usable password or a parseable key with passkeys enabled.
+type MethodSnapshot struct {
+	PasswordSet, TOTPEnabled, OtherMethod bool
+	RecoveryCodesRemaining, UsableLinks   int64
+	Issuers                               []string
+	Links                                 []IdentityLink
+	Next                                  []byte
+}
+
+// Remains excludes one usable link for previews. After a locked deletion
+// the stored count already excludes the target.
+func (m MethodSnapshot) Remains(excludeUsable bool) bool {
+	return m.OtherMethod || m.UsableLinks > 1 || m.UsableLinks == 1 && !excludeUsable
 }
