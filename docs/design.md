@@ -147,6 +147,9 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    names remain free, move the same inventory back in one transaction
    with `ALTER TABLE accounts_go.accounts SET SCHEMA public` and the
    corresponding statements for every other table including history.
+   In that transaction, reverse the ALTER FUNCTION and EXECUTE statements
+   in move.sql as well. Swap public and accounts_go in both statements
+   so the trigger function moves back and refers to public.email_sign_ins.
    Verify grants and identities before commit. Switch all callers back
    together. If reversal fails, roll back and restore the backup before
    resuming.
@@ -172,8 +175,8 @@ the provider ID. Call WithSignInPolicy with DisablePasswordLogin and
 DisableSignup set to true. Keep the returned service and call Handler on it.
 Configure WithPasskeys before applying the policy if you use passkeys.
 
-Both switches default to false. Disabling password login requires passkeys
-or a usable provider at startup. It also blocks pending password challenges.
+Both switches default to false. Disabling password login requires email sign-in,
+passkeys or a usable provider at startup. It also blocks pending password challenges.
 Either switch blocks password signup with 403. Closing signup also gives
 unknown provider identities the usual 401. Existing links still allow login
 and signed-in people can link more identities. Password changes, proof
@@ -198,7 +201,8 @@ account cleanup erase it. A removed provider gives null and prevents unlink.
 An expired provider still identifies the link. To unlink, send the configured
 provider ID and exact subject with fresh proof. Keep subjects out of logs
 and URLs. The removable flag considers all pages. The locked write returns
-409 if no enabled, usable password, passkey or other provider link remains.
+409 if no enabled, usable password, passkey, verified email sign-in
+or other provider link remains.
 
 ### Deploy the policy
 
@@ -255,7 +259,7 @@ even for the session you keep.
    replaces all codes at once. Save them when shown.
 6. Use ChangePassword for a first password too. It ends all sessions.
    For fixed issuers, pass the configured provider ID and exact subject to UnlinkOIDC.
-   Keep a usable password, passkey or configured identity.
+   Keep a usable password, passkey, verified email sign-in or configured identity.
 
 ### Upgrade before serving
 
@@ -326,17 +330,18 @@ Stop traffic before rollback. Each rollback moves one group of tables.
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
 | 1 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 2 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 3 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 4 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 5 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 6 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 7 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 8 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 9 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 10 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 11 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 12 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 2 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 3 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 4 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 5 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 6 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 7 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 8 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 9 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 10 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 11 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 12 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 13 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
@@ -551,6 +556,53 @@ browser, configuration and expiry when spending the result atomically
 before account work. Recheck session ownership and operation. Limit
 login challenges to the original deadline. Prune expired rows and remove
 account data during cleanup.
+
+## Sign in by email
+
+You can use email as the only sign-in method. The app supplies delivery,
+a bounded queue and admission policy.
+
+1. Reserve accounts_go.email_sign_ins and ag_rb_accounts_go_20261228140000.
+   Pause traffic and workers for Migrate. Apply the serving grants before
+   resuming, even with links disabled. The accounts trigger needs access
+   to email_sign_ins for signup, address changes and deletion.
+   Keep links off while older replicas
+   serve traffic. Stop traffic and workers before rollback. Migrate restores
+   the saved table. Apply the same settings on every replica.
+2. Keep the copies from WithMail, WithEmailSignIn and WithSignInPolicy in
+   that order. Email sign-in defaults to off. DisablePasswordLogin lets you
+   run without passwords. PasswordReset stays independent. DisableSignup
+   restricts links to existing accounts with a confirmed current address.
+   Import verification only with evidence of prior mailbox access.
+3. Show the option when SignInMethods reports email_sign_in. Post the email
+   to `/v1/email-sign-ins` under the app mount. Send JSON and the exact app
+   Origin for both requests. Show “Check your inbox if this address is
+   eligible” for every empty 202. In Allow, limit the source and normalized
+   address separately across replicas. Limit redemption by source using
+   the email_sign_in key.
+4. Enqueue without waiting. Admit runs in the worker and again at redemption
+   with the stored account or the same proposed UUID and address. Render
+   EmailSignIn with the recipient and ExpiresAt. Use a fixed HTTPS app page
+   and put the secret in the fragment. Clear the fragment immediately and
+   hold the secret only in memory. Opening or previewing the page leaves
+   the link usable. Keep tokens out of logs and analytics.
+5. On a confirmation click, post the token to `/v1/email-sign-ins/confirm`.
+   The newest link expires 15 minutes after the request. A 400 means you
+   need a new link. A 202 sets no cookies. Submit the challenge with a TOTP
+   or recovery code to `/v1/sessions/complete` within five minutes. Admission
+   runs again. Only 200 sets cookies. A new account has a verified address
+   and no password. A completed return visit triggers a sign-in notice.
+
+Email links grant no separate proof for credential changes or deletion.
+For custom storage, implement EmailSignInStore. Lock the owner before the
+proof. Order replacements by request time and UUIDv7. Keep the latest
+marker through consumption and delivery failure. Prune expired rows on
+issue. Save only digests and invalidate only the failed delivery. In one
+transaction recheck the owner, verification, address availability and expiry,
+spend the proof and create the account if needed. Commit with a fresh session
+or a challenge bound to the verified mailbox and enrollment. Recheck both
+and the enabled method at completion. Invalidate proofs on address changes
+and deletion. See [the adapter example](../example_test.go) for both locales.
 
 ## Account mail
 

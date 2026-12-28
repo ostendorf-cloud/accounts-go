@@ -89,7 +89,10 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    ursprünglichen Namen frei sind, verschiebe die Tabellen einschließlich
    der Historie in einer Transaktion zurück. Führe dafür
    `ALTER TABLE accounts_go.accounts SET SCHEMA public` entsprechend für
-   jede Tabelle aus. Prüfe vor dem Commit Rechte und Objektkennungen.
+   jede Tabelle aus. Vertausche in ALTER FUNCTION und EXECUTE für die
+   Triggerfunktion in move.sql die Schemanamen public und accounts_go.
+   Führe beide Anweisungen in derselben Transaktion aus, damit die
+   Funktion wieder auf public.email_sign_ins zugreift. Prüfe vor dem Commit Rechte und Objektkennungen.
    Stelle alle Aufrufer zusammen zurück. Wenn das scheitert, brich die
    Transaktion ab und spiele vor dem Start die Sicherung ein.
 
@@ -196,7 +199,8 @@ WithPasskeys ein. Setze dann in WithSignInPolicy beide Schalter auf true
 und rufe Handler auf dem zurückgegebenen Dienst auf.
 
 DisablePasswordLogin und DisableSignup stehen anfangs auf false.
-Um die Anmeldung per Passwort abzuschalten, brauchst du beim Start Passkeys
+Um die Anmeldung per Passwort abzuschalten, brauchst du beim Start die
+Anmeldung per E-Mail, Passkeys
 oder einen nutzbaren Anbieter. Auch offene Anmeldungen per Passwort kannst
 du danach nicht mehr abschließen. Jeder der beiden Schalter sperrt die
 Registrierung per Passwort mit 403. Bei geschlossener Registrierung erhalten
@@ -230,8 +234,8 @@ gesperrt. Abgelaufene Anbieter bleiben erkennbar. Zum Lösen brauchst du
 die konfigurierte Anbieter-ID, den exakten Wert von subject und einen
 frischen Nachweis. Halte subject aus URLs und Protokollen heraus.
 Für removable zählen alle Seiten. Der Dienst prüft unter Sperre erneut,
-ob ein nutzbares und zugelassenes Passwort, ein Passkey oder eine weitere
-Anbieterverknüpfung bleibt. Sonst erhältst du 409.
+ob ein nutzbares und zugelassenes Passwort, ein Passkey, die Anmeldung
+über eine bestätigte E-Mail-Adresse oder eine weitere Verknüpfung bleibt. Sonst erhältst du 409.
 
 ### Richtlinie einführen
 
@@ -350,17 +354,18 @@ Tabellen einer Migration in das zugehörige Schema.
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
 | 1 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 2 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 3 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 4 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 5 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 6 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 7 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 8 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 9 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 10 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 11 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 12 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 2 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 3 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 4 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 5 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 6 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 7 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 8 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 9 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 10 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 11 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 12 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 13 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
 Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
@@ -555,6 +560,61 @@ Kontoaktion ID, Browser, Konfiguration und Frist. Prüfe Sitzung, Konto
 und Vorgang erneut. Die ursprüngliche Frist gilt auch für den zweiten
 Faktor. Entferne abgelaufene Einträge und lösche Kontodaten bei der
 Bereinigung.
+
+## Anmeldung per E-Mail
+
+Du kannst die Anmeldung allein per E-Mail anbieten. Deine App entscheidet,
+wer sich anmelden darf, und übernimmt Warteschlange und Versand.
+
+1. Reserviere accounts_go.email_sign_ins und ag_rb_accounts_go_20261228140000.
+   Stoppe für Migrate den Verkehr und die Hintergrundjobs. Vergib vor dem
+   Neustart auch bei deaktivierten Links die Rechte aus serve.sql. Der
+   Trigger braucht Zugriff auf email_sign_ins für Registrierung,
+   Adressänderung und Löschung.
+   Führe Migrate aus und aktiviere die Links erst, wenn alle Instanzen
+   aktualisiert und gleich eingerichtet sind. Stoppe vor dem Rollback
+   Anfragen und Versand. Migrate stellt die gesicherte Tabelle wieder her.
+2. Verwende jeweils den Rückgabewert von WithMail, WithEmailSignIn und
+   WithSignInPolicy in dieser Reihenfolge. Anfangs ist die Anmeldung per
+   E-Mail aus. Mit DisablePasswordLogin kannst du auf Passwörter verzichten.
+   PasswordReset bleibt unabhängig davon. Bei DisableSignup erhalten nur
+   bestehende Konten mit bestätigter aktueller Adresse einen Link. Übernimm
+   die Bestätigung beim Import nur bei nachgewiesenem Zugriff aufs Postfach.
+3. Zeige die Option, wenn SignInMethods für email_sign_in true meldet.
+   Sende die Adresse per POST an `/v1/email-sign-ins` unter dem Pfad der
+   App. Verwende bei beiden Anfragen JSON und die genaue Origin der App.
+   Zeige bei jeder leeren Antwort mit 202 „Prüfe dein Postfach, falls du
+   dich mit dieser Adresse anmelden darfst.“ Begrenze in Allow die Anfragen
+   je Quelle und je normalisierter Adresse getrennt über alle Instanzen.
+   Beim Einlösen gilt das Limit je Quelle mit dem Schlüssel email_sign_in.
+4. Reihe den Auftrag ohne Wartezeit ein. Admit prüft beim Versand und beim
+   Einlösen das Konto oder dieselbe vorgeschlagene UUID samt Adresse.
+   Verwende für EmailSignIn den Empfänger und ExpiresAt. Setze das Geheimnis
+   ins Fragment einer festen HTTPS-Adresse der App. Entferne das Fragment
+   sofort und behalte den Wert nur im Arbeitsspeicher. Beim Öffnen und in
+   der Vorschau bleibt der Link gültig. Halte ihn aus Protokollen und
+   Nutzungsstatistiken heraus.
+5. Sende den Wert als token erst nach einem Klick zur Bestätigung per POST
+   an `/v1/email-sign-ins/confirm`. Der jüngste Link gilt ab der Anfrage
+   15 Minuten. Fordere bei 400 einen neuen an. Bei 202 bleiben die Cookies
+   aus. Sende die Challenge binnen fünf Minuten mit einem TOTP oder
+   Wiederherstellungscode an `/v1/sessions/complete`. Admit prüft den Zugang
+   erneut. Erst bei 200 erhältst du Cookies. Ein neues Konto hat eine
+   bestätigte Adresse und kein Passwort. Bei einer erneuten Anmeldung
+   erhältst du nach Abschluss eine Nachricht.
+
+Für Änderungen an Zugangsdaten und zum Löschen gilt der Link als Anmeldung
+ohne eigenen weiteren Nachweis. Implementiere bei eigener Speicherung
+EmailSignInStore. Sperre zuerst das Konto und dann den Nachweis. Ordne
+Anfragen nach Zeitpunkt und UUIDv7. Behalte den jüngsten Stand auch nach
+dem Einlösen und bei Versandfehlern. Entferne abgelaufene Einträge bei der
+Ausgabe. Speichere nur Prüfsummen und sperre bei Fehlern nur den betroffenen
+Link. Prüfe Konto, Bestätigung, freie Adresse und Frist in derselben
+Transaktion, in der du den Link verbrauchst und bei Bedarf das Konto
+anlegst. Speichere dabei eine frische Sitzung oder binde die Challenge an
+Postfach und zweiten Faktor. Prüfe beim Abschluss beides und die Freigabe
+der Methode erneut. Sperre Nachweise bei Adressänderung und Löschung.
+Das [Beispiel](../../example_test.go) enthält beide Sprachfassungen.
 
 ## E-Mails für Benutzerkonten einrichten
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package accounts manages password accounts and browser sessions.
+// Package accounts manages accounts and browser sessions.
 // Run Migrate explicitly on an application-owned pool. Pass NewPostgres
 // and application policies to New, then mount Service.Handler behind TLS.
 // Use NewWithTOTP with versioned keys to enable second factors. Handle
@@ -12,6 +12,9 @@
 // factor and check admission independently of provider email.
 // Keep grants, provisioning URIs, challenges and codes private. Signup leaves email unverified.
 // Use NewWithMail or Service.WithMail for confirmation and sign-in notices.
+// Call Service.WithEmailSignIn after WithMail and before WithSignInPolicy
+// for single-use links. Existing accounts need verified addresses. An
+// admitted signup through a link creates a verified passwordless account.
 // Enable PasswordReset only if mailbox access should allow password recovery.
 // Supply bounded background dispatch and keep mail tokens private.
 // Service.WithAPIKeys enables session-only key management. Give the

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Give a Go app passwords, passkeys, OpenID Connect, authenticators and browser sessions that it can mount alongside
+Give a Go app email links, passwords, passkeys, OpenID Connect, authenticators and browser sessions that it can mount alongside
 its own routes. The app keeps its database and decides who may enter.
 
 ## Users
@@ -11,6 +11,10 @@ Go developers integrate the library. People using their apps create accounts,
 sign in, inspect their current account, sign out and change passwords.
 
 ## What it does
+
+Apps can enable single-use sign-in links for previously confirmed addresses.
+If signup is open, a link can create an admitted passwordless account and
+confirm its address. An enrolled authenticator still requires a code.
 
 A password signup creates an account and a session together. Login checks the
 stored password. Signed-in users can add and list passkeys and remove one
@@ -52,7 +56,7 @@ passkeys and linked identities. Only the UUID and lifecycle timestamps remain.
 
 The app controls invitations, tenant membership and authorization because a
 valid account alone grants no business permissions. It owns presentation,
-language, retention and deployment. Signup proves no mailbox ownership.
+language, retention and deployment. Password and provider signup prove no mailbox ownership.
 The app supplies encryption keys and displays recovery codes.
 The app renders and delivers email. The app schedules cleanup and handles external revocation.
 
