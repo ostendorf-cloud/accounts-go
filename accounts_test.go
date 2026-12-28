@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ostendorf-cloud/accounts-go/internal/session"
 	"github.com/pquerna/otp/hotp"
 
 	"github.com/google/uuid"
@@ -1229,6 +1230,25 @@ func TestSignupAddressCaseMapping(t *testing.T) {
 	const allowed = "Éva@Example.org"
 	must(t, s.RequestEmailSignIn(ctx, allowed))
 	b.take(t, EmailSignIn, allowed)
+}
+
+func TestInvitedEmailPruning(t *testing.T) {
+	ctx := t.Context()
+	s, pool, _ := invitationSetup(t)
+	b := new(mailbox)
+	s = emailService(t, s, b)
+	const address = "expired@example.org"
+	must(t, s.RequestEmailSignIn(ctx, address))
+	b.take(t, EmailSignIn, address)
+	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(15 * time.Minute)
+
+	// A missing invitation rolls back issuance but must leave cleanup committed.
+	must(t, s.RequestEmailSignInInvited(ctx, "other@example.org", InvitedSignup{Token: session.New()}))
+	var count int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM email_sign_ins").Scan(&count))
+	if count != 0 || len(b.messages) != 0 {
+		t.Fatal("expected expired proof removed and new issuance rolled back")
+	}
 }
 
 func TestInvitedEmailSignIn(t *testing.T) {

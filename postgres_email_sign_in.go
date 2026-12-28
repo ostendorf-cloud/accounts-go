@@ -43,11 +43,18 @@ func lockEmailTarget(ctx context.Context, q *db.Queries, t EmailSignInTarget) (t
 	return a.EmailVerifiedAt.Time, nil
 }
 
+// Prune outside the owner transaction so cleanup never holds a proof
+// lock while waiting for an account. Older jobs expire no later.
+func (p postgresStore) pruneEmailSignIns(ctx context.Context, now time.Time) error {
+	return p.schema.Queries(p.pool).PruneEmailSignIns(ctx, now)
+}
+
 func (p postgresStore) IssueEmailSignIn(ctx context.Context, t EmailSignInTarget, id uuid.UUID, l MailLink, clock Clock) error {
-	// Prune outside the owner transaction so cleanup never holds a proof
-	// lock while waiting for an account. Older jobs expire no later.
-	if err := p.schema.Queries(p.pool).PruneEmailSignIns(ctx, clock.Now()); err != nil {
-		return err
+	// Invited requests already pruned before opening the outer transaction.
+	if _, bound := p.pool.(invitationTx); !bound {
+		if err := p.pruneEmailSignIns(ctx, clock.Now()); err != nil {
+			return err
+		}
 	}
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		q := p.schema.Queries(tx)

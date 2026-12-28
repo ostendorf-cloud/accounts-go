@@ -273,6 +273,13 @@ func (s *Service) requestEmailSignIn(ctx context.Context, email string, input *I
 		}
 		var issueErr error
 		if input != nil {
+			if cleaner, ok := s.emailLinks.(interface {
+				pruneEmailSignIns(context.Context, time.Time) error
+			}); ok {
+				if err := cleaner.pruneEmailSignIns(ctx, s.cfg.Clock.Now()); err != nil {
+					return
+				}
+			}
 			issueErr = s.bindLogin(ctx, ref, "email", key, digest, msg.ExpiresAt, save)
 		} else {
 			issueErr = save(s.cfg.Store)
