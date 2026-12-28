@@ -463,3 +463,42 @@ DELETE FROM public.microsoft_identity_imports WHERE id=$1;
 
 -- name: IdentityExists :one
 SELECT EXISTS(SELECT 1 FROM public.oidc_identities WHERE issuer=$1 AND subject=$2);
+
+-- name: EmailOwner :one
+SELECT id,email,email_verified_at,deleted_at FROM public.accounts WHERE email_key=$1;
+
+-- name: LockEmailOwner :one
+SELECT id,email,email_verified_at,deleted_at FROM public.accounts WHERE email_key=$1 FOR UPDATE;
+
+-- name: PruneEmailSignIns :exec
+DELETE FROM public.email_sign_ins WHERE expires_at <= $1;
+
+-- name: SaveEmailSignIn :execrows
+INSERT INTO public.email_sign_ins AS old
+(id,email_key,email,account_id,proposed_id,token_hash,created_at,updated_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8)
+ON CONFLICT (email_key) DO UPDATE SET
+id=excluded.id,email=excluded.email,account_id=excluded.account_id,proposed_id=excluded.proposed_id,
+token_hash=excluded.token_hash,created_at=excluded.created_at,updated_at=excluded.updated_at,
+expires_at=excluded.expires_at,consumed_at=NULL
+WHERE (old.created_at,old.id) < (excluded.created_at,excluded.id);
+
+-- name: EmailSignInCandidate :one
+SELECT email,email_key,account_id,proposed_id FROM public.email_sign_ins
+WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>$2;
+
+-- name: CancelEmailSignIn :exec
+UPDATE public.email_sign_ins SET consumed_at=now(),updated_at=now()
+WHERE token_hash=$1 AND consumed_at IS NULL;
+
+-- name: SpendEmailSignIn :one
+UPDATE public.email_sign_ins SET consumed_at=$2::timestamptz,updated_at=$2,
+account_id=coalesce(account_id,proposed_id),proposed_id=NULL
+WHERE token_hash=$1 AND consumed_at IS NULL AND email_key=$3 AND email=$4
+AND coalesce(account_id,proposed_id)=sqlc.arg(owner)::uuid
+AND (account_id IS NULL)=sqlc.arg(signup)::boolean
+RETURNING expires_at;
+
+-- name: CreateEmailAccount :execrows
+INSERT INTO public.accounts (id,email,email_key,email_verified_at,created_at,updated_at)
+VALUES ($1,$2,$3,$4::timestamptz,$4,$4) ON CONFLICT (email_key) DO NOTHING;

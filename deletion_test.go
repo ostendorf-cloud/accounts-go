@@ -92,7 +92,7 @@ func TestDeletionLifecycle(t *testing.T) {
 		t.Fatal("partial cleanup")
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	for range 6 {
+	for range 7 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -443,7 +443,7 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
-	for range 6 {
+	for range 7 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))

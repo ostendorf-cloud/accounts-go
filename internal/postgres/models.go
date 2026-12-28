@@ -87,6 +87,19 @@ type DeletionChallenge struct {
 	ExpiresAt        time.Time
 }
 
+type EmailSignIn struct {
+	ID         uuid.UUID
+	EmailKey   string
+	Email      string
+	AccountID  pgtype.UUID
+	ProposedID pgtype.UUID
+	TokenHash  []byte
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	ExpiresAt  time.Time
+	ConsumedAt pgtype.Timestamptz
+}
+
 type MicrosoftIdentityImport struct {
 	ID          uuid.UUID
 	AccountID   uuid.UUID
