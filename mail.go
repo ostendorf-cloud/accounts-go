@@ -22,11 +22,12 @@ type Mail interface {
 // Message carries a single-use secret for confirmation, sign-in or password reset.
 // Build links from a trusted app origin. Never log the fields.
 type Message struct {
-	Purpose   MailPurpose
-	Recipient string
-	EventTime time.Time
-	Token     string `json:"-"`
-	ExpiresAt time.Time
+	Subject, Body, Link string `json:"-"`
+	Purpose             MailPurpose
+	Recipient           string
+	EventTime           time.Time
+	Token               string `json:"-"`
+	ExpiresAt           time.Time
 }
 
 // String hides the recipient and bearer secret.
@@ -128,7 +129,7 @@ func (s *Service) deliver(ctx context.Context, c Credential, purpose MailPurpose
 		lifetime = 30 * time.Minute
 	}
 	now := s.cfg.Clock.Now().UTC()
-	msg := Message{purpose, c.Email, now, session.New(), now.Add(lifetime)}
+	msg := Message{Purpose: purpose, Recipient: c.Email, EventTime: now, Token: session.New(), ExpiresAt: now.Add(lifetime)}
 	digest, _ := session.Digest(msg.Token)
 	m := s.notices
 	if m.IssueMail(ctx, c, MailLink{purpose, digest, now, msg.ExpiresAt}, h, s.cfg.Clock) != nil {
@@ -205,6 +206,15 @@ func (s Service) WithEmailSignIn() (*Service, error) {
 // RequestEmailSignIn queues a link without revealing eligibility or queue state.
 // Allow must limit both the client and the normalized address.
 func (s *Service) RequestEmailSignIn(ctx context.Context, email string) error {
+	return s.requestEmailSignIn(ctx, email, nil)
+}
+
+// RequestEmailSignInInvited binds the proposal or existing login to a link.
+func (s *Service) RequestEmailSignInInvited(ctx context.Context, email string, v InvitedSignup) error {
+	return s.requestEmailSignIn(ctx, email, &v)
+}
+
+func (s *Service) requestEmailSignIn(ctx context.Context, email string, input *InvitedSignup) error {
 	if len(email) > 254 {
 		return ErrInvalid
 	}
@@ -215,6 +225,14 @@ func (s *Service) RequestEmailSignIn(ctx context.Context, email string) error {
 	key := strings.ToLower(email)
 	if !s.cfg.Allow(ctx, key) || s.emailLinks == nil {
 		return nil
+	}
+	var ref invitationRef
+	if input != nil {
+		var err error
+		ref, err = s.invitationReference(ctx, *input)
+		if err != nil {
+			return nil
+		}
 	}
 	now := s.cfg.Clock.Now().UTC().Truncate(time.Microsecond)
 	id, err := uuid.NewV7()
@@ -228,7 +246,7 @@ func (s *Service) RequestEmailSignIn(ctx context.Context, email string) error {
 		}
 		signup := a.ID == uuid.Nil
 		if signup {
-			if s.policy.DisableSignup {
+			if !s.canSignup(input != nil) {
 				return
 			}
 			a.ID, err = uuid.NewV7()
@@ -240,10 +258,26 @@ func (s *Service) RequestEmailSignIn(ctx context.Context, email string) error {
 		if !s.cfg.Admit(ctx, a) {
 			return
 		}
-		msg := Message{EmailSignIn, a.Email, now, session.New(), now.Add(15 * time.Minute)}
+		msg := Message{Purpose: EmailSignIn, Recipient: a.Email, EventTime: now, Token: session.New(), ExpiresAt: now.Add(15 * time.Minute)}
 		digest, _ := session.Digest(msg.Token)
+		if input != nil {
+			digest = invitedBinding(digest)
+		}
 		link := MailLink{EmailSignIn, digest, now, msg.ExpiresAt}
-		if s.emailLinks.IssueEmailSignIn(ctx, EmailSignInTarget{a, key, signup}, id, link, s.cfg.Clock) == nil {
+		save := func(store Store) error {
+			links, ok := store.(EmailSignInStore)
+			if !ok {
+				return ErrInvalid
+			}
+			return links.IssueEmailSignIn(ctx, EmailSignInTarget{a, key, signup}, id, link, s.cfg.Clock)
+		}
+		var issueErr error
+		if input != nil {
+			issueErr = s.bindLogin(ctx, ref, "email", key, digest, msg.ExpiresAt, save)
+		} else {
+			issueErr = save(s.cfg.Store)
+		}
+		if issueErr == nil {
 			s.sendLink(ctx, msg, digest, s.emailLinks.ForgetEmailSignIn)
 		}
 	})
@@ -261,27 +295,43 @@ func (s *Service) ConfirmEmailSignIn(ctx context.Context, token string) (Grant, 
 		return Grant{}, ErrInvalid
 	}
 	target, err := s.emailLinks.EmailSignInCandidate(ctx, digest, s.cfg.Clock.Now())
+	var ref *invitationRef
+	if errors.Is(err, ErrUnauthorized) && s.invitations != nil {
+		digest = invitedBinding(digest)
+		target, err = s.emailLinks.EmailSignInCandidate(ctx, digest, s.cfg.Clock.Now())
+		ref = &invitationRef{kind: "email", digest: digest}
+	}
 	if err != nil {
 		return Grant{}, emailLinkError(err)
 	}
-	if target.Signup && s.policy.DisableSignup || !s.cfg.Admit(ctx, target.Account) {
+	if target.Signup && !s.canSignup(ref != nil) || !s.cfg.Admit(ctx, target.Account) {
 		return Grant{}, ErrInvalid
 	}
-	return s.issue(ctx, !target.Signup, Credential{Account: target.Account, EmailKey: target.EmailKey}, func(ctx context.Context, _ Credential, g Session) error {
-		challenge := session.New()
-		var h *[32]byte
-		if s.factors != nil {
-			d, _ := session.Digest(challenge)
-			h = &d
+	return s.issue(ctx, !target.Signup, Credential{Account: target.Account, EmailKey: target.EmailKey}, func(ctx context.Context, c Credential, g Session) error {
+		save := func(store Store) error {
+			links, ok := store.(EmailSignInStore)
+			if !ok {
+				return ErrInvalid
+			}
+			challenge := session.New()
+			var h *[32]byte
+			if s.factors != nil {
+				d, _ := session.Digest(challenge)
+				h = &d
+			}
+			pending, err := links.RedeemEmailSignIn(ctx, target, digest, s.cfg.Clock, h, g)
+			if err != nil {
+				return emailLinkError(err)
+			}
+			if pending {
+				return &ChallengeRequired{challenge, g.CreatedAt.Add(5 * time.Minute)}
+			}
+			return nil
 		}
-		pending, err := s.emailLinks.RedeemEmailSignIn(ctx, target, digest, s.cfg.Clock, h, g)
-		if err != nil {
-			return emailLinkError(err)
+		if ref != nil {
+			return emailLinkError(s.invitedLogin(ctx, *ref, c, g, target.Signup, save))
 		}
-		if pending {
-			return &ChallengeRequired{challenge, g.CreatedAt.Add(5 * time.Minute)}
-		}
-		return nil
+		return save(s.cfg.Store)
 	})
 }
 
@@ -290,4 +340,27 @@ func emailLinkError(err error) error {
 		return ErrInvalid
 	}
 	return err
+}
+
+func invitationMessage(p MailPurpose, email, secret, link string, locale InvitationLocale, m InvitationMetadata, now, expiry time.Time) Message {
+	msg := Message{Purpose: p, Recipient: email, Token: secret, Link: link, EventTime: now, ExpiresAt: expiry}
+	deadline := expiry.UTC().Format(time.RFC3339)
+	msg.Subject = "Invitation from " + m.Inviter
+	action := "Open the invitation and choose Accept."
+	if p == InvitationConfirmation {
+		msg.Subject = "Confirm your email for " + m.Inviter
+		action = "Open the confirmation link and confirm your email."
+	}
+	if locale == "de" {
+		msg.Subject = "Einladung von " + m.Inviter
+		action = "Öffne die Einladung und wähle „Annehmen“."
+		if p == InvitationConfirmation {
+			msg.Subject = "Bestätige deine E-Mail-Adresse für " + m.Inviter
+			action = "Öffne den Link und bestätige deine E-Mail-Adresse."
+		}
+		msg.Body = fmt.Sprintf("%s lädt dich ein (%s). %s Der Link gilt bis %s.", m.Inviter, m.Purpose, action, deadline)
+	} else {
+		msg.Body = fmt.Sprintf("%s invited you to %s. %s The link expires at %s.", m.Inviter, m.Purpose, action, deadline)
+	}
+	return msg
 }

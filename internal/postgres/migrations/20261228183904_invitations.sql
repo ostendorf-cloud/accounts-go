@@ -6,6 +6,13 @@ BEGIN
     IF to_regclass('public.invitations') IS NOT NULL
        OR to_regclass('public.invitation_acceptances') IS NOT NULL
        OR to_regclass('public.invitation_flows') IS NOT NULL
+       OR to_regclass('public.invitations_pkey') IS NOT NULL
+       OR to_regclass('public.invitations_token_hash_key') IS NOT NULL
+       OR to_regclass('public.invitations_confirmation_hash_key') IS NOT NULL
+       OR to_regclass('public.invitation_acceptances_pkey') IS NOT NULL
+       OR to_regclass('public.invitation_acceptances_invitation_id_account_id_key') IS NOT NULL
+       OR to_regclass('public.invitation_flows_pkey') IS NOT NULL
+       OR to_regclass('public.invitation_flows_binding_hash_key') IS NOT NULL
        OR to_regclass('public.invitations_issuer_idx') IS NOT NULL
        OR to_regclass('public.invitation_acceptances_account_idx') IS NOT NULL
        OR to_regclass('public.invitation_flows_invitation_idx') IS NOT NULL

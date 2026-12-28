@@ -1767,3 +1767,57 @@ func TestEmailProposalDuringSignup(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 	expectError(t, issueErr, ErrUnauthorized)
 }
+
+func TestInvitationExpiryUnderLock(t *testing.T) {
+	s, pool, g := invitationSetup(t)
+	clock := &removalClock{before: s.cfg.Clock.Now()}
+	s.cfg.Clock = clock
+	v := invitationInput(s)
+	v.ExpiresAt = clock.before.Add(time.Second)
+	input := handLink(t, s, g, v)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SELECT id FROM invitations FOR UPDATE")
+	must(t, err)
+	result := make(chan error, 1)
+	go func() { result <- s.AcceptInvitation(ctx, g.Token, g.CSRF, input) }()
+	for waiting := false; !waiting; {
+		must(t, pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting))
+	}
+	clock.expired.Store(true)
+	must(t, tx.Commit(ctx))
+	expectError(t, <-result, ErrInvitationExpired)
+	var intact bool
+	must(t, pool.QueryRow(ctx, "SELECT uses=0 AND NOT EXISTS(TABLE grants) FROM invitations").Scan(&intact))
+	if !intact {
+		t.Fatal("spent expired invitation")
+	}
+}
+
+func TestInvitationUpgrade(t *testing.T) {
+	ctx := t.Context()
+	pool := databaseAt(t, 20261228154000)
+	s, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	must(t, Migrate(ctx, pool))
+	s, err = s.WithInvitations(invitationPolicy())
+	must(t, err)
+	input := handLink(t, s, g, invitationInput(s))
+	var stored bool
+	must(t, pool.QueryRow(ctx, "SELECT strpos(to_json(invitations)::text,$1)=0 FROM invitations", input.Token).Scan(&stored))
+	if !stored {
+		t.Fatal("stored invitation secret")
+	}
+	must(t, Rollback(ctx, pool))
+	must(t, Migrate(ctx, pool))
+	preview, err := s.PreviewInvitation(ctx, g.Token, input)
+	must(t, err)
+	if preview.Status != "open" {
+		t.Fatal("lost upgraded invitation")
+	}
+}

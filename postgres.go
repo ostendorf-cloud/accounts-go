@@ -21,7 +21,11 @@ import (
 type PostgresConfig struct{ Schema string }
 
 type postgresStore struct {
-	pool   *pgxpool.Pool
+	pool interface {
+		db.DBTX
+		Begin(context.Context) (pgx.Tx, error)
+		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	}
 	schema db.Schema
 }
 
@@ -283,6 +287,9 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 			}
 		}
 		if err = q.ConsumeChallenge(ctx, db.ConsumeChallengeParams{ID: ch.ID, AtTime: now}); err != nil {
+			return err
+		}
+		if err = q.MoveInvitationBinding(ctx, db.MoveInvitationBindingParams{Previous: h[:], Replacement: a.session.TokenHash[:], AtTime: now}); err != nil {
 			return err
 		}
 		return insert(ctx, q, c.ID, *a.session)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // Account contains only the public identity.
@@ -365,4 +366,11 @@ type EmailSignInStore interface {
 	ForgetEmailSignIn(context.Context, [32]byte) error
 	EmailSignInCandidate(context.Context, [32]byte, time.Time) (EmailSignInTarget, error)
 	RedeemEmailSignIn(context.Context, EmailSignInTarget, [32]byte, Clock, *[32]byte, Session) (bool, error)
+}
+
+// InvitationStore runs work with the migrated accounts schema and a Store
+// bound to the same read-committed transaction, including enabled extensions.
+// Roll back on any callback error. Never retain the callback or transaction.
+type InvitationStore interface {
+	InvitationTransaction(context.Context, func(pgx.Tx, Store, string) error) error
 }

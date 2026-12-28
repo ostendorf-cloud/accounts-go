@@ -64,6 +64,22 @@ func (q *Queries) AcceptFactor(ctx context.Context, arg AcceptFactorParams) erro
 	return err
 }
 
+const acceptedContinuation = `-- name: AcceptedContinuation :one
+SELECT EXISTS(SELECT FROM public.invitation_acceptances WHERE id=$1 AND account_id=$2::uuid)
+`
+
+type AcceptedContinuationParams struct {
+	ID    uuid.UUID
+	Owner uuid.UUID
+}
+
+func (q *Queries) AcceptedContinuation(ctx context.Context, arg AcceptedContinuationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, acceptedContinuation, arg.ID, arg.Owner)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const active = `-- name: Active :one
 SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash FROM public.sessions s
 JOIN public.accounts a ON a.id=s.account_id
@@ -1281,6 +1297,35 @@ func (q *Queries) InvitationBinding(ctx context.Context, arg InvitationBindingPa
 	return i, err
 }
 
+const invitationByID = `-- name: InvitationByID :one
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
+FROM public.invitations WHERE id=$1
+`
+
+func (q *Queries) InvitationByID(ctx context.Context, id uuid.UUID) (Invitation, error) {
+	row := q.db.QueryRow(ctx, invitationByID, id)
+	var i Invitation
+	err := row.Scan(
+		&i.ID,
+		&i.IssuerID,
+		&i.TokenHash,
+		&i.Delivery,
+		&i.EmailKey,
+		&i.Inviter,
+		&i.Purpose,
+		&i.Payload,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.MaxUses,
+		&i.Uses,
+		&i.ConfirmationHash,
+		&i.ConfirmationExpiresAt,
+	)
+	return i, err
+}
+
 const invitationPage = `-- name: InvitationPage :many
 SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
 FROM public.invitations WHERE issuer_id=$1 AND id>$2 AND
@@ -1940,6 +1985,22 @@ func (q *Queries) MicrosoftImport(ctx context.Context, arg MicrosoftImportParams
 	var i MicrosoftImportRow
 	err := row.Scan(&i.ID, &i.AccountID)
 	return i, err
+}
+
+const moveInvitationBinding = `-- name: MoveInvitationBinding :exec
+UPDATE public.invitation_flows SET binding_hash=$1,updated_at=$2
+WHERE binding_hash=$3 AND kind='session' AND expires_at>$2
+`
+
+type MoveInvitationBindingParams struct {
+	Replacement []byte
+	AtTime      time.Time
+	Previous    []byte
+}
+
+func (q *Queries) MoveInvitationBinding(ctx context.Context, arg MoveInvitationBindingParams) error {
+	_, err := q.db.Exec(ctx, moveInvitationBinding, arg.Replacement, arg.AtTime, arg.Previous)
+	return err
 }
 
 const passkeyOwner = `-- name: PasskeyOwner :one
@@ -3083,20 +3144,6 @@ type VerifyAddressParams struct {
 
 func (q *Queries) VerifyAddress(ctx context.Context, arg VerifyAddressParams) error {
 	_, err := q.db.Exec(ctx, verifyAddress, arg.ID, arg.UpdatedAt)
-	return err
-}
-
-const verifyInvitee = `-- name: VerifyInvitee :exec
-UPDATE public.accounts SET email_verified_at=$2,updated_at=$2 WHERE id=$1 AND email_verified_at IS NULL
-`
-
-type VerifyInviteeParams struct {
-	ID              uuid.UUID
-	EmailVerifiedAt pgtype.Timestamptz
-}
-
-func (q *Queries) VerifyInvitee(ctx context.Context, arg VerifyInviteeParams) error {
-	_, err := q.db.Exec(ctx, verifyInvitee, arg.ID, arg.EmailVerifiedAt)
 	return err
 }
 

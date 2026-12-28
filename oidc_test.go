@@ -21,6 +21,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/ostendorf-cloud/accounts-go/internal/session"
 	"golang.org/x/oauth2"
 )
 
@@ -824,4 +825,64 @@ func TestMicrosoftPolicyChange(t *testing.T) {
 		expectError(t, err, ErrUnauthorized)
 	}
 	must(t, open.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}))
+}
+
+func TestInvitedProvider(t *testing.T) {
+	ctx := t.Context()
+	base, pool, g := invitationSetup(t)
+	s, f := testProvider(t, base, "https://accounts.google.com")
+	s, err := s.WithOIDCReturn("/resume")
+	must(t, err)
+	only, err := s.WithSignInPolicy(SignInPolicy{SignupMode: SignupInvitationOnly})
+	must(t, err)
+	_, err = f.login(t, only)
+	expectError(t, err, ErrUnauthorized)
+	email := "new@example.org"
+	v := invitationInput(s)
+	v.Email = &email
+	login := func(input InvitedSignup) (Grant, error) {
+		t.Helper()
+		start, err := only.StartOIDCInvited(ctx, "demo", input)
+		must(t, err)
+		if strings.Contains(start.URL, input.Token) {
+			t.Fatal("link in redirect")
+		}
+		f.prepare(t, start.URL)
+		return only.CompleteOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved")
+	}
+	_, err = login(handLink(t, s, g, v))
+	expectError(t, err, ErrInvitationConfirmation)
+	input := handLink(t, s, g, invitationInput(s))
+	start, err := only.StartOIDCInvited(ctx, "demo", input)
+	must(t, err)
+	f.prepare(t, start.URL)
+	_, err = pool.Exec(ctx, "DELETE FROM invitation_flows")
+	must(t, err)
+	_, err = s.CompleteOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved")
+	expectError(t, err, ErrInvitationInvalid)
+	member, err := login(input)
+	must(t, err)
+	var verified bool
+	must(t, pool.QueryRow(ctx, "SELECT email_verified_at IS NOT NULL FROM accounts WHERE id=$1", member.Account.ID).Scan(&verified))
+	if verified {
+		t.Fatal("provider claim verified a mailbox")
+	}
+	input = handLink(t, s, g, invitationInput(s))
+	var id uuid.UUID
+	start, _, err = only.startProvider(ctx, "demo", "", nil, "login", "", CredentialProof{}, &id, &input)
+	must(t, err)
+	f.prepare(t, start.URL)
+	_, _, err = only.completeOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved", url.Values{})
+	must(t, err)
+	_, err = only.takeResult(ctx, id, session.New(), "", "")
+	expectError(t, err, errStale)
+	result, err := only.takeResult(ctx, id, start.Browser, "", "")
+	must(t, err)
+	signed, err := only.applyIdentity(ctx, result.Attempt, result.Identity, result.Email, nil, result.Attempt.ExpiresAt)
+	must(t, err)
+	if signed.Account.ID != member.Account.ID {
+		t.Fatal("identity changed")
+	}
+	expectError(t, only.AcceptInvitation(ctx, member.Token, member.CSRF, InvitedSignup{}), ErrInvitationInvalid)
+	must(t, only.AcceptInvitation(ctx, signed.Token, signed.CSRF, InvitedSignup{}))
 }

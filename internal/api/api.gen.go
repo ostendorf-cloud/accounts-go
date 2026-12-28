@@ -6,6 +6,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -84,54 +85,183 @@ func (e CredentialOperation) Valid() bool {
 	}
 }
 
+// Defines values for InvitationConfirmationInputLocale.
+const (
+	InvitationConfirmationInputLocaleDe InvitationConfirmationInputLocale = "de"
+	InvitationConfirmationInputLocaleEn InvitationConfirmationInputLocale = "en"
+)
+
+// Valid indicates whether the value is a known member of the InvitationConfirmationInputLocale enum.
+func (e InvitationConfirmationInputLocale) Valid() bool {
+	switch e {
+	case InvitationConfirmationInputLocaleDe:
+		return true
+	case InvitationConfirmationInputLocaleEn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for InvitationInputDelivery.
+const (
+	Link InvitationInputDelivery = "link"
+	Mail InvitationInputDelivery = "mail"
+)
+
+// Valid indicates whether the value is a known member of the InvitationInputDelivery enum.
+func (e InvitationInputDelivery) Valid() bool {
+	switch e {
+	case Link:
+		return true
+	case Mail:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for InvitationInputLocale.
+const (
+	InvitationInputLocaleDe InvitationInputLocale = "de"
+	InvitationInputLocaleEn InvitationInputLocale = "en"
+)
+
+// Valid indicates whether the value is a known member of the InvitationInputLocale enum.
+func (e InvitationInputLocale) Valid() bool {
+	switch e {
+	case InvitationInputLocaleDe:
+		return true
+	case InvitationInputLocaleEn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for InvitationPreviewStatus.
+const (
+	InvitationPreviewStatusAccepted     InvitationPreviewStatus = "accepted"
+	InvitationPreviewStatusConfirmation InvitationPreviewStatus = "confirmation"
+	InvitationPreviewStatusExhausted    InvitationPreviewStatus = "exhausted"
+	InvitationPreviewStatusExpired      InvitationPreviewStatus = "expired"
+	InvitationPreviewStatusInvalid      InvitationPreviewStatus = "invalid"
+	InvitationPreviewStatusMismatch     InvitationPreviewStatus = "mismatch"
+	InvitationPreviewStatusOpen         InvitationPreviewStatus = "open"
+	InvitationPreviewStatusRevoked      InvitationPreviewStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the InvitationPreviewStatus enum.
+func (e InvitationPreviewStatus) Valid() bool {
+	switch e {
+	case InvitationPreviewStatusAccepted:
+		return true
+	case InvitationPreviewStatusConfirmation:
+		return true
+	case InvitationPreviewStatusExhausted:
+		return true
+	case InvitationPreviewStatusExpired:
+		return true
+	case InvitationPreviewStatusInvalid:
+		return true
+	case InvitationPreviewStatusMismatch:
+		return true
+	case InvitationPreviewStatusOpen:
+		return true
+	case InvitationPreviewStatusRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OfferedMethodsSignupMode.
+const (
+	OfferedMethodsSignupModeClosed         OfferedMethodsSignupMode = "closed"
+	OfferedMethodsSignupModeInvitationOnly OfferedMethodsSignupMode = "invitation_only"
+	OfferedMethodsSignupModeOpen           OfferedMethodsSignupMode = "open"
+)
+
+// Valid indicates whether the value is a known member of the OfferedMethodsSignupMode enum.
+func (e OfferedMethodsSignupMode) Valid() bool {
+	switch e {
+	case OfferedMethodsSignupModeClosed:
+		return true
+	case OfferedMethodsSignupModeInvitationOnly:
+		return true
+	case OfferedMethodsSignupModeOpen:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProblemCode.
 const (
-	Conflict                    ProblemCode = "conflict"
-	Forbidden                   ProblemCode = "forbidden"
-	FreshAuthenticationRequired ProblemCode = "fresh_authentication_required"
-	Internal                    ProblemCode = "internal"
-	Invalid                     ProblemCode = "invalid"
-	Large                       ProblemCode = "large"
-	Limited                     ProblemCode = "limited"
-	Media                       ProblemCode = "media"
-	Method                      ProblemCode = "method"
-	Missing                     ProblemCode = "missing"
-	OidcFailed                  ProblemCode = "oidc_failed"
-	OidcRefused                 ProblemCode = "oidc_refused"
-	OidcStale                   ProblemCode = "oidc_stale"
-	Unauthorized                ProblemCode = "unauthorized"
+	ProblemCodeConflict                    ProblemCode = "conflict"
+	ProblemCodeForbidden                   ProblemCode = "forbidden"
+	ProblemCodeFreshAuthenticationRequired ProblemCode = "fresh_authentication_required"
+	ProblemCodeInternal                    ProblemCode = "internal"
+	ProblemCodeInvalid                     ProblemCode = "invalid"
+	ProblemCodeInvitationConfirmation      ProblemCode = "invitation_confirmation"
+	ProblemCodeInvitationExhausted         ProblemCode = "invitation_exhausted"
+	ProblemCodeInvitationExpired           ProblemCode = "invitation_expired"
+	ProblemCodeInvitationInvalid           ProblemCode = "invitation_invalid"
+	ProblemCodeInvitationMismatch          ProblemCode = "invitation_mismatch"
+	ProblemCodeInvitationRevoked           ProblemCode = "invitation_revoked"
+	ProblemCodeLarge                       ProblemCode = "large"
+	ProblemCodeLimited                     ProblemCode = "limited"
+	ProblemCodeMedia                       ProblemCode = "media"
+	ProblemCodeMethod                      ProblemCode = "method"
+	ProblemCodeMissing                     ProblemCode = "missing"
+	ProblemCodeOidcFailed                  ProblemCode = "oidc_failed"
+	ProblemCodeOidcRefused                 ProblemCode = "oidc_refused"
+	ProblemCodeOidcStale                   ProblemCode = "oidc_stale"
+	ProblemCodeUnauthorized                ProblemCode = "unauthorized"
 )
 
 // Valid indicates whether the value is a known member of the ProblemCode enum.
 func (e ProblemCode) Valid() bool {
 	switch e {
-	case Conflict:
+	case ProblemCodeConflict:
 		return true
-	case Forbidden:
+	case ProblemCodeForbidden:
 		return true
-	case FreshAuthenticationRequired:
+	case ProblemCodeFreshAuthenticationRequired:
 		return true
-	case Internal:
+	case ProblemCodeInternal:
 		return true
-	case Invalid:
+	case ProblemCodeInvalid:
 		return true
-	case Large:
+	case ProblemCodeInvitationConfirmation:
 		return true
-	case Limited:
+	case ProblemCodeInvitationExhausted:
 		return true
-	case Media:
+	case ProblemCodeInvitationExpired:
 		return true
-	case Method:
+	case ProblemCodeInvitationInvalid:
 		return true
-	case Missing:
+	case ProblemCodeInvitationMismatch:
 		return true
-	case OidcFailed:
+	case ProblemCodeInvitationRevoked:
 		return true
-	case OidcRefused:
+	case ProblemCodeLarge:
 		return true
-	case OidcStale:
+	case ProblemCodeLimited:
 		return true
-	case Unauthorized:
+	case ProblemCodeMedia:
+		return true
+	case ProblemCodeMethod:
+		return true
+	case ProblemCodeMissing:
+		return true
+	case ProblemCodeOidcFailed:
+		return true
+	case ProblemCodeOidcRefused:
+		return true
+	case ProblemCodeOidcStale:
+		return true
+	case ProblemCodeUnauthorized:
 		return true
 	default:
 		return false
@@ -153,6 +283,24 @@ func (e ReturnChallengeKind) Valid() bool {
 	case Deletion:
 		return true
 	case Login:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListInvitationsParamsStatus.
+const (
+	ListInvitationsParamsStatusOpen ListInvitationsParamsStatus = "open"
+	ListInvitationsParamsStatusUsed ListInvitationsParamsStatus = "used"
+)
+
+// Valid indicates whether the value is a known member of the ListInvitationsParamsStatus enum.
+func (e ListInvitationsParamsStatus) Valid() bool {
+	switch e {
+	case ListInvitationsParamsStatusOpen:
+		return true
+	case ListInvitationsParamsStatusUsed:
 		return true
 	default:
 		return false
@@ -378,6 +526,14 @@ type Confirmation struct {
 	TotpCode AuthenticatorCode `json:"totp_code"`
 }
 
+// CreatedInvitation defines model for CreatedInvitation.
+type CreatedInvitation struct {
+	Invitation InvitationMetadata `json:"invitation"`
+
+	// Link Copy once for hand delivery only.
+	Link *string `json:"link,omitempty"`
+}
+
 // CreationOptions Pass the decoded options to navigator.credentials.create.
 //
 // Example: {"publicKey":{"attestation":"none","authenticatorSelection":{"residentKey":"required","userVerification":"required"},"challenge":"AQID","pubKeyCredParams":[{"alg":-7,"type":"public-key"}],"rp":{"id":"example.org","name":"Example"},"user":{"displayName":"Reader","id":"AAAAAAAAAAAAAAAAAAAAAA","name":"reader@example.org"}}}
@@ -481,6 +637,97 @@ type DeletionProof struct {
 // Example: reader@example.org
 type Email = string
 
+// EmailLoginInput defines model for EmailLoginInput.
+type EmailLoginInput struct {
+	// Email At most 254 UTF-8 bytes before trimming whitespace.
+	//
+	// Example: reader@example.org
+	Email Email `json:"email"`
+
+	// InvitedSignup After preview and an explicit click, submit the fragment token and any independent confirmation. For existing identities finish login and any challenge, then preview and accept with an empty object in the new session.
+	InvitedSignup *InvitedSignup `json:"invited_signup,omitempty"`
+}
+
+// InvitationConfirmationInput defines model for InvitationConfirmationInput.
+type InvitationConfirmationInput struct {
+	Locale *InvitationConfirmationInputLocale `json:"locale,omitempty"`
+
+	// Token Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Token string `json:"token"`
+}
+
+// InvitationConfirmationInputLocale defines model for InvitationConfirmationInput.Locale.
+type InvitationConfirmationInputLocale string
+
+// InvitationInput defines model for InvitationInput.
+type InvitationInput struct {
+	Delivery InvitationInputDelivery `json:"delivery"`
+
+	// Email Required for mail.
+	Email *string `json:"email,omitempty"`
+
+	// ExpiresAt Example: 2031-02-01T10:00:00Z
+	ExpiresAt time.Time              `json:"expires_at"`
+	Inviter   string                 `json:"inviter"`
+	Locale    *InvitationInputLocale `json:"locale,omitempty"`
+	MaxUses   *int32                 `json:"max_uses,omitempty"`
+
+	// Payload Opaque JSON up to 2048 bytes.
+	Payload json.RawMessage `json:"payload"`
+	Purpose string          `json:"purpose"`
+}
+
+// InvitationInputDelivery defines model for InvitationInput.Delivery.
+type InvitationInputDelivery string
+
+// InvitationInputLocale defines model for InvitationInput.Locale.
+type InvitationInputLocale string
+
+// InvitationMetadata defines model for InvitationMetadata.
+type InvitationMetadata struct {
+	CreatedAt time.Time          `json:"created_at"`
+	Delivery  string             `json:"delivery"`
+	ExpiresAt time.Time          `json:"expires_at"`
+	Id        openapi_types.UUID `json:"id"`
+	Inviter   string             `json:"inviter"`
+	MaxUses   int32              `json:"max_uses"`
+	Purpose   string             `json:"purpose"`
+	RevokedAt *time.Time         `json:"revoked_at,omitempty"`
+	Uses      int32              `json:"uses"`
+}
+
+// InvitationPage defines model for InvitationPage.
+type InvitationPage struct {
+	Items      []InvitationMetadata `json:"items"`
+	NextCursor string               `json:"next_cursor"`
+}
+
+// InvitationPreview defines model for InvitationPreview.
+type InvitationPreview struct {
+	Inviter *string                 `json:"inviter,omitempty"`
+	Purpose *string                 `json:"purpose,omitempty"`
+	Status  InvitationPreviewStatus `json:"status"`
+}
+
+// InvitationPreviewStatus defines model for InvitationPreview.Status.
+type InvitationPreviewStatus string
+
+// InvitationProof Omit token only to resume in the full session issued for this invitation.
+type InvitationProof struct {
+	Confirmation *string `json:"confirmation,omitempty"`
+
+	// Token Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Token *string `json:"token,omitempty"`
+}
+
+// InvitedSignup After preview and an explicit click, submit the fragment token and any independent confirmation. For existing identities finish login and any challenge, then preview and accept with an empty object in the new session.
+type InvitedSignup struct {
+	Confirmation *string `json:"confirmation,omitempty"`
+
+	// Token Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Token string `json:"token"`
+}
+
 // LinkInput defines model for LinkInput.
 type LinkInput struct {
 	// Challenge Opaque proof bound to the first credential and operation.
@@ -550,7 +797,13 @@ type OfferedMethods struct {
 
 	// Signup Example: false
 	Signup bool `json:"signup"`
+
+	// SignupMode Example: open
+	SignupMode OfferedMethodsSignupMode `json:"signup_mode"`
 }
+
+// OfferedMethodsSignupMode Example: open
+type OfferedMethodsSignupMode string
 
 // Passkey Public credential metadata for the current account.
 type Passkey struct {
@@ -607,6 +860,20 @@ type ProviderChoice struct {
 	Redirect *bool `json:"redirect,omitempty"`
 }
 
+// ProviderLogin defines model for ProviderLogin.
+type ProviderLogin struct {
+	// InvitedSignup After preview and an explicit click, submit the fragment token and any independent confirmation. For existing identities finish login and any challenge, then preview and accept with an empty object in the new session.
+	InvitedSignup *InvitedSignup `json:"invited_signup,omitempty"`
+
+	// Provider Example: google
+	Provider string `json:"provider"`
+
+	// Redirect Request a fixed application landing page and redeem the result within one minute of verification.
+	//
+	// Example: true
+	Redirect *bool `json:"redirect,omitempty"`
+}
+
 // Provisioning Private setup material for the authenticator.
 type Provisioning struct {
 	// ExpiresAt Example: 2027-01-01T10:05:00Z
@@ -628,6 +895,9 @@ type Registration struct {
 	//
 	// Example: reader@example.org
 	Email Email `json:"email"`
+
+	// InvitedSignup After preview and an explicit click, submit the fragment token and any independent confirmation. For existing identities finish login and any challenge, then preview and accept with an empty object in the new session.
+	InvitedSignup *InvitedSignup `json:"invited_signup,omitempty"`
 
 	// Password Example: synthetic example
 	Password string `json:"password"`
@@ -953,6 +1223,51 @@ type ConfirmEmailSignInParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// ListInvitationsParams defines parameters for ListInvitations.
+type ListInvitationsParams struct {
+	// Status Select open or previously used invitations.
+	Status *ListInvitationsParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+
+	// Limit Maximum number of invitations to return.
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor The nonempty next_cursor from the previous page.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListInvitationsParamsStatus defines parameters for ListInvitations.
+type ListInvitationsParamsStatus string
+
+// CreateInvitationParams defines parameters for CreateInvitation.
+type CreateInvitationParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// AcceptInvitationParams defines parameters for AcceptInvitation.
+type AcceptInvitationParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// RequestInvitationConfirmationParams defines parameters for RequestInvitationConfirmation.
+type RequestInvitationConfirmationParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// PreviewInvitationParams defines parameters for PreviewInvitation.
+type PreviewInvitationParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// RevokeInvitationParams defines parameters for RevokeInvitation.
+type RevokeInvitationParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // TakeOIDCResultJSONBody defines body for TakeOIDCResult for application/json ContentType.
 type TakeOIDCResultJSONBody struct {
 	// AttemptId Example: 01942ae0-65ad-7111-8111-123456789abc
@@ -1099,10 +1414,22 @@ type RegenerateRecoveryCodesJSONRequestBody = CredentialProof
 type ConfirmEmailJSONRequestBody = ConfirmEmailInput
 
 // RequestEmailSignInJSONRequestBody defines body for RequestEmailSignIn for application/json ContentType.
-type RequestEmailSignInJSONRequestBody = RequestPasswordResetInput
+type RequestEmailSignInJSONRequestBody = EmailLoginInput
 
 // ConfirmEmailSignInJSONRequestBody defines body for ConfirmEmailSignIn for application/json ContentType.
 type ConfirmEmailSignInJSONRequestBody = ConfirmEmailInput
+
+// CreateInvitationJSONRequestBody defines body for CreateInvitation for application/json ContentType.
+type CreateInvitationJSONRequestBody = InvitationInput
+
+// AcceptInvitationJSONRequestBody defines body for AcceptInvitation for application/json ContentType.
+type AcceptInvitationJSONRequestBody = InvitationProof
+
+// RequestInvitationConfirmationJSONRequestBody defines body for RequestInvitationConfirmation for application/json ContentType.
+type RequestInvitationConfirmationJSONRequestBody = InvitationConfirmationInput
+
+// PreviewInvitationJSONRequestBody defines body for PreviewInvitation for application/json ContentType.
+type PreviewInvitationJSONRequestBody = InvitationProof
 
 // TakeOIDCResultJSONRequestBody defines body for TakeOIDCResult for application/json ContentType.
 type TakeOIDCResultJSONRequestBody TakeOIDCResultJSONBody
@@ -1123,7 +1450,7 @@ type LoginJSONRequestBody = Credentials
 type CompleteLoginJSONRequestBody = Completion
 
 // StartOIDCJSONRequestBody defines body for StartOIDC for application/json ContentType.
-type StartOIDCJSONRequestBody = ProviderChoice
+type StartOIDCJSONRequestBody = ProviderLogin
 
 // FinishPasskeyLoginJSONRequestBody defines body for FinishPasskeyLogin for application/json ContentType.
 type FinishPasskeyLoginJSONRequestBody = Assertion
@@ -1226,6 +1553,24 @@ type ServerInterface interface {
 	// ConfirmEmailSignIn Sign in with an email link
 	// (POST /v1/email-sign-ins/confirm)
 	ConfirmEmailSignIn(w http.ResponseWriter, r *http.Request, params ConfirmEmailSignInParams)
+	// ListInvitations List your invitations
+	// (GET /v1/invitations)
+	ListInvitations(w http.ResponseWriter, r *http.Request, params ListInvitationsParams)
+	// CreateInvitation Create an invitation
+	// (POST /v1/invitations)
+	CreateInvitation(w http.ResponseWriter, r *http.Request, params CreateInvitationParams)
+	// AcceptInvitation Accept for the current account
+	// (POST /v1/invitations/accept)
+	AcceptInvitation(w http.ResponseWriter, r *http.Request, params AcceptInvitationParams)
+	// RequestInvitationConfirmation Request independent confirmation
+	// (POST /v1/invitations/confirmations)
+	RequestInvitationConfirmation(w http.ResponseWriter, r *http.Request, params RequestInvitationConfirmationParams)
+	// PreviewInvitation Check an invitation
+	// (POST /v1/invitations/preview)
+	PreviewInvitation(w http.ResponseWriter, r *http.Request, params PreviewInvitationParams)
+	// RevokeInvitation Revoke an invitation
+	// (DELETE /v1/invitations/{id})
+	RevokeInvitation(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, params RevokeInvitationParams)
 	// TakeOIDCResult Redeem a provider result once
 	// (POST /v1/oidc/results)
 	TakeOIDCResult(w http.ResponseWriter, r *http.Request, params TakeOIDCResultParams)
@@ -2720,6 +3065,299 @@ func (siw *ServerInterfaceWrapper) ConfirmEmailSignIn(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// ListInvitations operation middleware
+func (siw *ServerInterfaceWrapper) ListInvitations(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListInvitationsParams
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListInvitations(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateInvitation operation middleware
+func (siw *ServerInterfaceWrapper) CreateInvitation(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateInvitationParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateInvitation(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AcceptInvitation operation middleware
+func (siw *ServerInterfaceWrapper) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AcceptInvitationParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AcceptInvitation(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RequestInvitationConfirmation operation middleware
+func (siw *ServerInterfaceWrapper) RequestInvitationConfirmation(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RequestInvitationConfirmationParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RequestInvitationConfirmation(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PreviewInvitation operation middleware
+func (siw *ServerInterfaceWrapper) PreviewInvitation(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PreviewInvitationParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PreviewInvitation(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeInvitation operation middleware
+func (siw *ServerInterfaceWrapper) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RevokeInvitationParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeInvitation(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // TakeOIDCResult operation middleware
 func (siw *ServerInterfaceWrapper) TakeOIDCResult(w http.ResponseWriter, r *http.Request) {
 
@@ -3395,6 +4033,12 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 		ErrorHandlerFunc:   options.ErrorHandlerFunc,
 	}
 
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/invitations", wrapper.ListInvitations)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/invitations", wrapper.CreateInvitation)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/invitations/{id}", wrapper.RevokeInvitation)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/invitations/preview", wrapper.PreviewInvitation)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/invitations/confirmations", wrapper.RequestInvitationConfirmation)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/invitations/accept", wrapper.AcceptInvitation)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/profile", wrapper.GetProfile)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/v1/accounts/current/profile", wrapper.SetDisplayName)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/profile/picture", wrapper.DeletePicture)

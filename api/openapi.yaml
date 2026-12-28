@@ -38,6 +38,267 @@ tags:
   - name: Accounts
     description: Password accounts and browser sessions.
 paths:
+  /v1/invitations:
+    get:
+      tags: [Accounts]
+      operationId: ListInvitations
+      summary: List your invitations
+      description: List invitations from the admitted issuer in ascending UUID order. Pass next_cursor as cursor. An empty next_cursor ends the list. A partially used open link appears in both lists.
+      security:
+        - Session: []
+      parameters:
+        - name: status
+          in: query
+          description: Select open or previously used invitations.
+          schema: {type: string, enum: [open, used], default: open}
+          example: used
+        - name: limit
+          in: query
+          description: Maximum number of invitations to return.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 64
+            default: 64
+          example: 10
+        - name: cursor
+          in: query
+          description: The nonempty next_cursor from the previous page.
+          schema:
+            type: string
+          example: 54e54171-64ac-4739-a5b1-bb88ee9a78a3
+      responses:
+        '200':
+          description: List your invitations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationPage'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Accounts]
+      operationId: CreateInvitation
+      summary: Create an invitation
+      description: Requires app authorization, an admitted session, Origin and CSRF proof. Use a future UTC expiry. Only the trusted adapter receives a mailed link. Limit the body to 4096 bytes.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationInput'
+            example: {delivery: link, inviter: Alex, purpose: Workshop, payload: {}, expires_at: '2031-02-01T10:00:00Z'}
+      responses:
+        '201':
+          description: Create an invitation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedInvitation'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/invitations/{id}:
+    delete:
+      tags: [Accounts]
+      operationId: RevokeInvitation
+      summary: Revoke an invitation
+      description: Send Origin and CSRF proof for the issuing session. Ignore absent and foreign IDs.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - name: id
+          in: path
+          required: true
+          description: Invitation UUID.
+          schema:
+            type: string
+            format: uuid
+          example: 54e54171-64ac-4739-a5b1-bb88ee9a78a3
+      responses:
+        '204':
+          description: Revoke an invitation.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/invitations/preview:
+    post:
+      tags: [Accounts]
+      operationId: PreviewInvitation
+      summary: Check an invitation
+      description: Read without spending. Supply the session to check the current address or resume after login.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationProof'
+            example: {}
+      responses:
+        '200':
+          description: Check an invitation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationPreview'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/invitations/confirmations:
+    post:
+      tags: [Accounts]
+      operationId: RequestInvitationConfirmation
+      summary: Request independent confirmation
+      description: Send to the bound address of a hand link only. Return the same result for unknown links.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationConfirmationInput'
+            example: {token: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, locale: en}
+      responses:
+        '202':
+          description: Request independent confirmation.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/invitations/accept:
+    post:
+      tags: [Accounts]
+      operationId: AcceptInvitation
+      summary: Accept for the current account
+      description: |
+        Send Origin and CSRF proof after full sign-in. Repeat for the same account without spending another use.
+        A 400 with invitation_invalid means the token or session continuation is unavailable.
+        For invitation_mismatch switch accounts. For invitation_confirmation obtain independent proof.
+        A 410 means invitation_revoked, invitation_expired or invitation_exhausted. Request another invitation.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationProof'
+            example: {}
+      responses:
+        '204':
+          description: Accept for the current account.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /v1/accounts/current/profile:
     get:
       tags: [Accounts]
@@ -266,6 +527,7 @@ paths:
                 password: false
                 passkey: false
                 signup: false
+                signup_mode: closed
                 password_reset: false
                 email_sign_in: false
                 providers:
@@ -917,7 +1179,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RequestPasswordResetInput'
+              $ref: '#/components/schemas/EmailLoginInput'
             example: {email: reader@example.com}
       responses:
         '202':
@@ -966,6 +1228,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Challenge'
+        '410':
+          $ref: '#/components/responses/Error'
         '400':
           $ref: '#/components/responses/Error'
         '403':
@@ -1041,7 +1305,7 @@ paths:
       tags: [Accounts]
       operationId: Signup
       summary: Create an account
-      description: Start a session without verifying the mailbox. Return 403 if password login or signup is disabled.
+      description: Ordinary signup leaves the mailbox unverified. Only submit invited_signup after explicit confirmation. Return 403 if password login or signup is disabled.
       security: []
       parameters:
         - $ref: '#/components/parameters/Origin'
@@ -1064,6 +1328,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Account'
+        '410':
+          $ref: '#/components/responses/Error'
         '400':
           $ref: '#/components/responses/Error'
         '413':
@@ -1652,7 +1918,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProviderChoice'
+              $ref: '#/components/schemas/ProviderLogin'
       responses:
         '200':
           description: Authorization URL and a five-minute browser proof.
@@ -1665,6 +1931,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Authorization'
+        '410':
+          $ref: '#/components/responses/Error'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -1870,6 +2138,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Challenge'
+        '410':
+          $ref: '#/components/responses/Error'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -1946,6 +2216,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Challenge'
+        '410':
+          $ref: '#/components/responses/Error'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -2016,6 +2288,88 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    EmailLoginInput:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email:
+          $ref: '#/components/schemas/Email'
+        invited_signup:
+          $ref: '#/components/schemas/InvitedSignup'
+    InvitedSignup:
+      type: object
+      description: After preview and an explicit click, submit the fragment token and any independent confirmation. For existing identities finish login and any challenge, then preview and accept with an empty object in the new session.
+      additionalProperties: false
+      required: [token]
+      properties:
+        token: {type: string, minLength: 43, maxLength: 43, example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+        confirmation: {type: string, minLength: 43, maxLength: 43}
+    InvitationConfirmationInput:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token: {type: string, minLength: 43, maxLength: 43, example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+        locale: {type: string, enum: [de, en], default: en}
+    InvitationProof:
+      type: object
+      description: Omit token only to resume in the full session issued for this invitation.
+      additionalProperties: false
+      properties:
+        token: {type: string, minLength: 43, maxLength: 43, example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+        confirmation: {type: string, minLength: 43, maxLength: 43}
+    InvitationInput:
+      type: object
+      additionalProperties: false
+      required: [delivery, expires_at, inviter, purpose, payload]
+      properties:
+        delivery: {type: string, enum: [link, mail]}
+        email: {type: string, maxLength: 254, description: Required for mail.}
+        locale: {type: string, enum: [de, en], default: en}
+        max_uses: {type: integer, format: int32, minimum: 1, default: 1}
+        expires_at: {type: string, format: date-time, example: '2031-02-01T10:00:00Z'}
+        inviter: {type: string, minLength: 1, maxLength: 100}
+        purpose: {type: string, minLength: 1, maxLength: 100}
+        payload:
+          description: Opaque JSON up to 2048 bytes.
+          x-go-type: json.RawMessage
+    InvitationMetadata:
+      type: object
+      required: [id, delivery, inviter, purpose, uses, max_uses, expires_at, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        delivery: {type: string}
+        inviter: {type: string}
+        purpose: {type: string}
+        uses: {type: integer, format: int32}
+        max_uses: {type: integer, format: int32}
+        expires_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        revoked_at: {type: string, format: date-time}
+    CreatedInvitation:
+      type: object
+      required: [invitation]
+      properties:
+        invitation:
+          $ref: '#/components/schemas/InvitationMetadata'
+        link: {type: string, description: Copy once for hand delivery only.}
+    InvitationPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvitationMetadata'
+        next_cursor: {type: string}
+    InvitationPreview:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, enum: [open, invalid, expired, revoked, exhausted, mismatch, confirmation, accepted]}
+        inviter: {type: string}
+        purpose: {type: string}
     Profile:
       type: object
       required: [account_id, email, display_name, picture_version]
@@ -2036,7 +2390,7 @@ components:
           example: Work
     OfferedMethods:
       type: object
-      required: [password, passkey, signup, password_reset, email_sign_in, providers]
+      required: [password, passkey, signup, signup_mode, password_reset, email_sign_in, providers]
       properties:
         password:
           type: boolean
@@ -2044,6 +2398,7 @@ components:
         passkey:
           type: boolean
           example: true
+        signup_mode: {type: string, enum: [open, invitation_only, closed], example: open}
         signup:
           type: boolean
           example: false
@@ -2245,6 +2600,21 @@ components:
           type: string
           format: date-time
           example: '2026-01-01T12:05:00Z'
+    ProviderLogin:
+      type: object
+      additionalProperties: false
+      required: [provider]
+      properties:
+        invited_signup:
+          $ref: '#/components/schemas/InvitedSignup'
+        redirect:
+          type: boolean
+          default: false
+          example: true
+          description: Request a fixed application landing page and redeem the result within one minute of verification.
+        provider:
+          type: string
+          example: google
     ProviderChoice:
       type: object
       additionalProperties: false
@@ -2649,6 +3019,8 @@ components:
       additionalProperties: false
       required: [email, password]
       properties:
+        invited_signup:
+          $ref: '#/components/schemas/InvitedSignup'
         email:
           $ref: '#/components/schemas/Email'
         password:
@@ -2704,7 +3076,7 @@ components:
           example: 401
         code:
           type: string
-          enum: [invalid, unauthorized, forbidden, fresh_authentication_required, missing, method, conflict, large, media, limited, internal, oidc_stale, oidc_failed, oidc_refused]
+          enum: [invalid, unauthorized, forbidden, fresh_authentication_required, missing, method, conflict, large, media, limited, internal, oidc_stale, oidc_failed, oidc_refused, invitation_invalid, invitation_expired, invitation_revoked, invitation_exhausted, invitation_mismatch, invitation_confirmation]
           example: unauthorized
         detail:
           type: string

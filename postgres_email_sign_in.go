@@ -81,12 +81,18 @@ func (p postgresStore) IssueEmailSignIn(ctx context.Context, t EmailSignInTarget
 				return err
 			}
 		}
-		return nil
+		return q.PruneBindings(ctx, clock.Now())
 	})
 }
 
 func (p postgresStore) ForgetEmailSignIn(ctx context.Context, h [32]byte) error {
-	return p.schema.Queries(p.pool).CancelEmailSignIn(ctx, h[:])
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		q := p.schema.Queries(tx)
+		if err := q.CancelEmailSignIn(ctx, h[:]); err != nil {
+			return err
+		}
+		return q.ForgetBinding(ctx, h[:])
+	})
 }
 
 func (p postgresStore) EmailSignInCandidate(ctx context.Context, h [32]byte, now time.Time) (EmailSignInTarget, error) {

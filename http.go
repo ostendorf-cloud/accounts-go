@@ -112,6 +112,9 @@ func localCookie(name string) bool {
 // Keep generated registrations so route errors have the same JSON shape.
 func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
 	method, path, _ := strings.Cut(pattern, " ")
+	if a.service.invitations == nil && strings.HasPrefix(path, "/v1/invitations") {
+		return
+	}
 	if a.service.profiles == nil && (strings.Contains(path, "/profile") || strings.Contains(path, "/pictures/")) {
 		return
 	}
@@ -183,6 +186,12 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if routes == nil {
+		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/invitations/"); ok && id != "" && !strings.Contains(id, "/") {
+			routes = a.routes["/v1/invitations/{id}"]
+			r.SetPathValue("id", id)
+		}
+	}
+	if routes == nil {
 		problem(w, 404, "missing")
 		return
 	}
@@ -211,7 +220,19 @@ func problem(w http.ResponseWriter, status int, code api.ProblemCode) {
 }
 
 func failure(w http.ResponseWriter, err error) {
+	var refusal InvitationError
 	switch {
+	case errors.As(err, &refusal):
+		status := 410
+		switch refusal {
+		case ErrInvitationMismatch, ErrInvitationConfirmation:
+			status = 403
+		case ErrInvitationInvalid:
+			status = 400
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(api.Problem{Status: status, Code: api.ProblemCode(refusal.Error()), Detail: invitationDetail(refusal)})
 	case errors.Is(err, ErrPictureLarge):
 		problem(w, 413, "large")
 	case errors.Is(err, ErrPictureMedia):
@@ -308,16 +329,21 @@ func accountJSON(w http.ResponseWriter, status int, c Account) {
 }
 
 func (a *adapter) start(w http.ResponseWriter, r *http.Request, signup bool) {
+	if signup {
+		var v api.Registration
+		if !readBody(w, r, &v, "email", "password", "invited_signup") {
+			return
+		}
+		g, err := a.service.signup(r.Context(), v.Email, v.Password, invitedInput(v.InvitedSignup))
+		a.loginResult(w, g, err, 201)
+		return
+	}
 	var v api.Credentials
 	if !readBody(w, r, &v) {
 		return
 	}
-	fn, status := a.service.Login, 200
-	if signup {
-		fn, status = a.service.Signup, 201
-	}
-	g, err := fn(r.Context(), v.Email, v.Password)
-	a.loginResult(w, g, err, status)
+	g, err := a.service.Login(r.Context(), v.Email, v.Password)
+	a.loginResult(w, g, err, 200)
 }
 
 func (a *adapter) loginResult(w http.ResponseWriter, g Grant, err error, status int) {
@@ -390,7 +416,20 @@ func validFields(body []byte, fields []string) bool {
 			return false
 		}
 		delete(allowed, name)
+		if name == "invited_signup" || name == "payload" {
+			var raw json.RawMessage
+			if d.Decode(&raw) != nil || name == "invited_signup" && !validFields(raw, []string{"token", "confirmation"}) {
+				return false
+			}
+			continue
+		}
 		value, err := d.Token()
+		if name == "max_uses" {
+			if _, ok := value.(float64); !ok {
+				return false
+			}
+			continue
+		}
 		if name == "redirect" {
 			if _, ok := value.(bool); err != nil || !ok {
 				return false
@@ -630,8 +669,12 @@ func (a *adapter) StartOIDCLink(w http.ResponseWriter, r *http.Request, _ api.St
 }
 
 func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, kind string) {
-	var choice api.ProviderChoice
-	if kind != "link" && kind != "credential" && !readBody(w, r, &choice, "redirect", "provider") {
+	var choice api.ProviderLogin
+	fields := []string{"redirect", "provider"}
+	if kind == "login" {
+		fields = append(fields, "invited_signup")
+	}
+	if kind != "link" && kind != "credential" && !readBody(w, r, &choice, fields...) {
 		return
 	}
 	var op CredentialOperation
@@ -666,7 +709,7 @@ func (a *adapter) providerStart(w http.ResponseWriter, r *http.Request, kind str
 		}
 		id = new(uuid.UUID)
 	}
-	start, deadline, err := a.service.startOIDC(r.Context(), choice.Provider, cookie(r, a.token), csrf, kind, op, proof, id)
+	start, deadline, err := a.service.startProvider(r.Context(), choice.Provider, cookie(r, a.token), csrf, kind, op, proof, id, invitedInput(choice.InvitedSignup))
 	if err != nil {
 		failure(w, err)
 		return
@@ -1052,8 +1095,8 @@ func (a *adapter) TakeOIDCResult(w http.ResponseWriter, r *http.Request, _ api.T
 
 func (a *adapter) RequestEmailSignIn(w http.ResponseWriter, r *http.Request, _ api.RequestEmailSignInParams) {
 	var v api.RequestEmailSignInJSONRequestBody
-	if readBody(w, r, &v, "email") {
-		mailResult(w, 202, a.service.RequestEmailSignIn(r.Context(), v.Email))
+	if readBody(w, r, &v, "email", "invited_signup") {
+		mailResult(w, 202, a.service.requestEmailSignIn(r.Context(), v.Email, invitedInput(v.InvitedSignup)))
 	}
 }
 
