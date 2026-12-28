@@ -1313,6 +1313,40 @@ func TestCoexistence(t *testing.T) {
 	must(t, err)
 }
 
+func TestEmailSignInSchemas(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := emptyDatabase(t)
+	cfg := PostgresConfig{}
+	must(t, cfg.Migrate(ctx, pool))
+	store, err := cfg.NewPostgres(pool)
+	must(t, err)
+	checkEmailSignup(t, store, "alone@example.org")
+	must(t, Migrate(ctx, pool))
+	const email = "isolated@example.org"
+	checkEmailSignup(t, store, email)
+	_, err = NewPostgres(pool).Find(ctx, email)
+	expectError(t, err, ErrUnauthorized)
+}
+
+func checkEmailSignup(t *testing.T, store Store, email string) {
+	t.Helper()
+	ctx := t.Context()
+	base, err := New(config(store))
+	must(t, err)
+	box := new(mailbox)
+	s := emailService(t, base, box)
+	must(t, s.RequestEmailSignIn(ctx, email))
+	link := box.take(t, EmailSignIn, email)
+	g, err := s.ConfirmEmailSignIn(ctx, link.Token)
+	must(t, err)
+	c, err := store.Find(ctx, email)
+	must(t, err)
+	if c.Account != g.Account {
+		t.Fatal("email account outside selected schema")
+	}
+}
+
 func TestMove(t *testing.T) {
 	ctx := t.Context()
 	script, err := os.ReadFile("docs/move.sql")
@@ -1371,6 +1405,11 @@ func TestMove(t *testing.T) {
 		t.Fatal("changed identity")
 	}
 	checkServingFlows(t, store, g)
+	checkEmailSignup(t, store, "moved@example.org")
+	_, err = app.Exec(ctx, "UPDATE accounts_go.accounts SET email=$1,email_key=$1 WHERE id=$2", "changed@example.org", g.Account.ID)
+	must(t, err)
+	_, err = store.Find(ctx, "changed@example.org")
+	must(t, err)
 }
 
 func TestMoveRefusesConflict(t *testing.T) {
@@ -1620,7 +1659,7 @@ func TestEmailProposalDuringSignup(t *testing.T) {
 	pool := database(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	store := postgresStore{pool}
+	store := postgresStore{pool, db.Public}
 	clock := config(store).Clock
 	now := clock.Now()
 	tx, err := pool.Begin(ctx)
