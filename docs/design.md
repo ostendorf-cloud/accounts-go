@@ -7,6 +7,26 @@ attempt limiter and admission policy. Use Clock.Now for expiration tests.
 Check invitations before signup and membership on each request. Use the UUID
 for app data. Never grant membership solely from a self-asserted email.
 
+## Browser sessions
+
+The browser sends both SameSite=Lax cookies on the first top-level GET
+from an external link. Both use Secure and Path=/ without a Domain.
+Only the session is HttpOnly. Expires records the fixed UTC deadline.
+Max-Age counts whole seconds left. Reads never extend the session.
+Signing in again issues fresh values. The server enforces revocation
+and expiry. Logout, password change and accepted deletion clear both
+values with a past Expires date and Max-Age=0. The same applies when
+less than a second remains.
+
+Require one exact Origin on writes and check the CSRF cookie and header
+against the session for authenticated changes. The only GET that changes
+state is `/v1/oidc/{provider}/callback`. It can sign in, link an identity
+or issue a credential or deletion challenge. Links and proofs depend on
+the original session. The Secure HttpOnly host proof at / uses the same
+expiry rules with a five-minute deadline. Only a match on provider, state
+and browser proof consumes the attempt and clears the cookie, even on
+denial or exchange failure.
+
 ## Storage
 
 Store creates an account with its first session, finds credentials by trimmed
@@ -244,8 +264,9 @@ serve enrolled accounts.
 
 Complete each ceremony within five minutes in the same browser and origin.
 Registration also requires the same session. A new begin replaces the
-HttpOnly ceremony cookie. A finish spends it even on failure. Retry from
-begin. Finish accepts up to 64 KiB. See the [HTTP contract](../api/openapi.yaml).
+Strict HttpOnly ceremony cookie. A rejected Origin leaves it intact.
+Once Origin passes, a finish spends it even on failure. Retry from begin.
+Finish accepts up to 64 KiB. See the [HTTP contract](../api/openapi.yaml).
 
 Custom stores implement PasskeyStore. Save only the browser cookie digest.
 Use the 16 raw account UUID bytes as the handle. Decode unpadded base64url
@@ -302,8 +323,7 @@ ES256 client secret. Supply its public verification key as AppleKey.
 Rotate within six months (at most 180 days here) and rebuild the service.
 Apple uses form_post with its own Origin and a SameSite=None browser
 proof. This flow has no PKCE for Apple. All other providers must enforce
-S256 and return by GET with a SameSite=Lax proof. Session cookies stay
-Strict for every provider.
+S256 and return by GET with a SameSite=Lax proof.
 
 ## Account mail
 

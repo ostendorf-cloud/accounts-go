@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +20,54 @@ import (
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
 
+func checkCookie(t *testing.T, c *http.Cookie, name string, mode http.SameSite, lifetime time.Duration, now time.Time) {
+	t.Helper()
+	age := int(lifetime / time.Second)
+	expires := now.Add(lifetime).UTC().Truncate(time.Second)
+	if age < 1 {
+		age = 0
+		expires = time.Unix(1, 0)
+	}
+	if c.Name != name || c.HttpOnly != (name != "__Host-proof") || !c.Secure || c.Path != "/" || c.Domain != "" || c.SameSite != mode || len(c.Unparsed) != 0 || c.Partitioned {
+		t.Fatal("wrong cookie scope", name)
+	}
+	if !c.Expires.Equal(expires) || (c.Value == "") != (age == 0) || !strings.Contains(c.Raw+";", "; Max-Age="+strconv.Itoa(age)+";") {
+		t.Fatal("wrong cookie lifetime", name)
+	}
+}
+
+func checkPair(t *testing.T, cs []*http.Cookie, s *Service, clear bool) {
+	t.Helper()
+	lifetime := s.cfg.Lifetime
+	if clear {
+		lifetime = 0
+	}
+	if len(cs) != 2 || cs[0].Name == cs[1].Name {
+		t.Fatal("missing session pair")
+	}
+	for _, c := range cs {
+		if c.Name != "__Host-sid" && c.Name != "__Host-proof" {
+			t.Fatal("unexpected cookie")
+		}
+		checkCookie(t, c, c.Name, http.SameSiteLaxMode, lifetime, s.cfg.Clock.Now())
+	}
+}
+
+func TestCookieRemainder(t *testing.T) {
+	for _, d := range []time.Duration{-time.Second, 0, time.Second - 1, time.Second, 1900 * time.Millisecond} {
+		t.Run(d.String(), func(t *testing.T) {
+			now := time.Date(2030, 1, 1, 12, 0, 0, 500000000, time.FixedZone("local", 3600))
+			w := httptest.NewRecorder()
+			setCookie(w, http.Cookie{Name: "__Host-sid", Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Value: "value"}, now, now.Add(d))
+			checkCookie(t, w.Result().Cookies()[0], "__Host-sid", http.SameSiteLaxMode, d, now)
+		})
+	}
+}
+
 func TestHTTP(t *testing.T) {
 	pool := database(t)
 	cfg := config(NewPostgres(pool))
+	cfg.Lifetime += 750 * time.Millisecond
 	admit, allow := true, true
 	cfg.Admit = func(context.Context, Account) bool { return admit }
 	cfg.Allow = func(context.Context, string) bool { return allow }
@@ -67,11 +113,7 @@ func TestHTTP(t *testing.T) {
 			if len(resp.Cookies()) != 2 || w.Body.Len() != 0 {
 				t.Fatal("logout response")
 			}
-			for _, c := range resp.Cookies() {
-				if c.MaxAge >= 0 || c.Value != "" {
-					t.Fatal("cookie retained")
-				}
-			}
+			checkPair(t, resp.Cookies(), s, true)
 		} else {
 			var a map[string]any
 			must(t, json.Unmarshal(w.Body.Bytes(), &a))
@@ -84,14 +126,9 @@ func TestHTTP(t *testing.T) {
 	start := func(path string, status int) {
 		t.Helper()
 		cookies = request("POST", path, body, status, "").Cookies()
-		if len(cookies) != 2 {
-			t.Fatal("cookies missing")
-		}
+		checkPair(t, cookies, s, false)
 		var token string
 		for _, c := range cookies {
-			if c.HttpOnly != (c.Name == "__Host-sid") || c.Domain != "" || c.Path != "/" || !c.Secure || c.SameSite != http.SameSiteStrictMode {
-				t.Fatal("cookie flags")
-			}
 			if c.Name == "__Host-proof" {
 				proof = c.Value
 			} else {
@@ -150,7 +187,15 @@ func TestHTTP(t *testing.T) {
 	request("GET", current, "", 401, "unauthorized")
 	start(login, 200)
 	old := cookies
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(time.Minute)
 	start(login, 200)
+	for _, c := range cookies {
+		for _, prior := range old {
+			if c.Name == prior.Name && (c.Value == prior.Value || !c.Expires.Equal(prior.Expires.Add(time.Minute))) {
+				t.Fatal("grant not refreshed")
+			}
+		}
+	}
 	fresh := cookies
 	cookies = old
 	request("DELETE", current, "", 403, "forbidden")
@@ -161,6 +206,14 @@ func TestHTTP(t *testing.T) {
 	}
 	request("DELETE", current, "", 403, "forbidden")
 	cookies = fresh
+	request("DELETE", current, "", 204, "")
+	for _, c := range fresh {
+		if c.HttpOnly {
+			_, err := s.Current(t.Context(), c.Value)
+			expectError(t, err, ErrUnauthorized)
+		}
+	}
+	start(login, 200)
 	request("POST", change, strings.Replace(replacement, "example", "invalid", 1), 401, "unauthorized")
 	request("POST", change, replacement, 204, "")
 	request("GET", current, "", 401, "unauthorized")
@@ -221,6 +274,7 @@ func TestFactorHTTP(t *testing.T) {
 		}
 		if status < 300 && (path == "/v1/accounts" || path == complete || path == login && status == 200) {
 			cookies = resp.Cookies()
+			checkPair(t, cookies, s, false)
 			if len(cookies) != 2 {
 				t.Fatal("missing cookies")
 			}
@@ -364,6 +418,11 @@ func TestPasskeyHTTP(t *testing.T) {
 				}
 				browser = c.Value
 			} else {
+				lifetime := s.cfg.Lifetime
+				if status == 204 {
+					lifetime = 0
+				}
+				checkCookie(t, c, c.Name, http.SameSiteLaxMode, lifetime, s.cfg.Clock.Now())
 				sessionCookies++
 				switch c.Name {
 				case "__Host-sid":
@@ -375,7 +434,7 @@ func TestPasskeyHTTP(t *testing.T) {
 				}
 			}
 		}
-		if binding != (strings.HasSuffix(path, "/begin") && status == 200 || strings.HasSuffix(path, "/finish")) {
+		if binding != (strings.HasSuffix(path, "/begin") && status == 200 || strings.HasSuffix(path, "/finish") && len(origins) == 1 && origins[0] == rpOrigin) {
 			t.Fatal("cookie binding")
 		}
 		want := 0
@@ -393,22 +452,18 @@ func TestPasskeyHTTP(t *testing.T) {
 	csrf = ""
 	request("POST", reg+"/begin", nil, 403)
 	csrf = g.CSRF
-	checkFinishOrigin := func(path string, flags byte) {
+	checkFinishOrigin := func(path string, flags byte) []byte {
 		t.Helper()
+		opts := request("POST", path+"/begin", nil, 200)
+		body := f.response(t, opts, flags, 0)
 		for _, invalid := range [][]string{nil, {rpOrigin, rpOrigin}, {"https://other.example.org"}} {
-			opts := request("POST", path+"/begin", nil, 200)
-			body := f.response(t, opts, flags, 0)
-			saved := browser
 			origins = invalid
 			request("POST", path+"/finish", body, 403)
-			origins = []string{rpOrigin}
-			browser = saved
-			request("POST", path+"/finish", body, 401)
 		}
+		origins = []string{rpOrigin}
+		return body
 	}
-	checkFinishOrigin(reg, 77)
-	opts := request("POST", reg+"/begin", nil, 200)
-	body := append(f.response(t, opts, 77, 0), bytes.Repeat([]byte(" "), 5000)...)
+	body := append(checkFinishOrigin(reg, 77), bytes.Repeat([]byte(" "), 5000)...)
 	var key api.Passkey
 	must(t, json.Unmarshal(request("POST", reg+"/finish", body, 201), &key))
 	if key.Id != encodeID(f.id) || !key.CreatedAt.Equal(s.cfg.Clock.Now()) {
@@ -438,7 +493,7 @@ func TestPasskeyHTTP(t *testing.T) {
 	target := keys + "/" + encodeID(extra.id)
 	request("DELETE", target, nil, 403)
 	request("POST", proofPath+"/begin", []byte(`{"operation":"unknown"}`), 400)
-	opts = request("POST", proofPath+"/begin", []byte(`{"operation":"remove_passkey"}`), 200)
+	opts := request("POST", proofPath+"/begin", []byte(`{"operation":"remove_passkey"}`), 200)
 	var challenge api.Challenge
 	must(t, json.Unmarshal(request("POST", proofPath+"/finish", f.response(t, opts, 13, 0), 202), &challenge))
 	proofBody := []byte(`{"challenge":"` + challenge.Challenge + `"}`)
@@ -474,9 +529,12 @@ func TestPasskeyHTTP(t *testing.T) {
 		}
 		return ""
 	}
-	request("POST", login+"/begin", nil, 200)
+	failedOptions := request("POST", login+"/begin", nil, 200)
+	failedBrowser := browser
 	request("POST", login+"/finish", make([]byte, 65537), 413)
-	checkFinishOrigin(login, 9)
+	browser = failedBrowser
+	request("POST", login+"/finish", f.response(t, failedOptions, 9, 0), 401)
+	request("POST", login+"/finish", checkFinishOrigin(login, 9), 200)
 	signIn(9, 200)
 	setup, err := s.BeginTOTP(ctx, token, csrf, CredentialProof{})
 	must(t, err)
@@ -516,7 +574,7 @@ func TestOIDCHTTP(t *testing.T) {
 			s, f := testProvider(t, base, issuer)
 			_, err = s.Handler(appOrigin, "__Host-oidc", "__Host-proof")
 			expectError(t, err, ErrInvalid)
-			h, err := s.Handler(appOrigin, "__Host-session", "__Host-proof")
+			h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
 			must(t, err)
 			const login = "/v1/sessions/oidc/start"
 			const link = "/v1/accounts/current/oidc/start"
@@ -524,9 +582,14 @@ func TestOIDCHTTP(t *testing.T) {
 			const choice = `{"provider":"demo"}`
 			var current Grant
 			var browser *http.Cookie
+			var pair []*http.Cookie
+			mode := http.SameSiteLaxMode
+			if issuer == appleIssuer {
+				mode = http.SameSiteNoneMode
+			}
 			call := func(method, target, origin, body string, want int) *http.Response {
 				t.Helper()
-				r := httptest.NewRequest(method, target, strings.NewReader(body))
+				r := httptest.NewRequest(method, appOrigin+target, strings.NewReader(body))
 				r.Header.Set("Content-Type", "application/json")
 				if method == "POST" && strings.HasPrefix(target, path) {
 					r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -534,11 +597,15 @@ func TestOIDCHTTP(t *testing.T) {
 				if origin != "" {
 					r.Header.Set("Origin", origin)
 				}
-				if browser != nil {
-					r.AddCookie(browser)
+				if strings.HasPrefix(target, path) {
+					for _, c := range append(pair, browser) {
+						if c != nil && c.Secure && (c.SameSite == http.SameSiteNoneMode || method == "GET" && c.SameSite == http.SameSiteLaxMode) {
+							r.AddCookie(c)
+						}
+					}
 				}
 				if strings.HasPrefix(target, "/v1/accounts/current/") && current.Token != "" {
-					r.AddCookie(&http.Cookie{Name: "__Host-session", Value: current.Token})
+					r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: current.Token})
 					r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: current.CSRF})
 					r.Header.Set("X-CSRF-Token", current.CSRF)
 				}
@@ -549,6 +616,9 @@ func TestOIDCHTTP(t *testing.T) {
 				}
 				res := w.Result()
 				t.Cleanup(func() { must(t, res.Body.Close()) })
+				if strings.HasPrefix(target, path) && (want == 400 || want == 403 || want == 405 || want == 413) && len(res.Header.Values("Set-Cookie")) != 0 {
+					t.Fatal("rejected callback changed cookies")
+				}
 				return res
 			}
 			call("POST", login, "https://other.example.org", choice, 403)
@@ -572,16 +642,10 @@ func TestOIDCHTTP(t *testing.T) {
 					t.Fatal("start cookie")
 				}
 				browser = res.Cookies()[0]
-				mode := http.SameSiteLaxMode
-				if issuer == appleIssuer {
-					mode = http.SameSiteNoneMode
-				}
-				if browser.Name != "__Host-oidc" || !browser.HttpOnly || !browser.Secure || browser.Path != "/" || browser.MaxAge != 300 || browser.SameSite != mode {
-					t.Fatal("proof attributes")
-				}
+				checkCookie(t, browser, "__Host-oidc", mode, 5*time.Minute, s.cfg.Clock.Now())
 				return "state=" + f.params.Get("state")
 			}
-			finish := func(data string, want int) *http.Response {
+			callback := func(data string, want int, consumed bool) *http.Response {
 				t.Helper()
 				var res *http.Response
 				if issuer == appleIssuer {
@@ -590,11 +654,19 @@ func TestOIDCHTTP(t *testing.T) {
 					res = call("GET", path+"?"+data, "", "", want)
 				}
 				cookies := res.Cookies()
+				if !consumed {
+					if len(res.Header.Values("Set-Cookie")) != 0 {
+						t.Fatal("unmatched callback changed cookies")
+					}
+					return res
+				}
 				if len(cookies) == 0 || cookies[0].Name != "__Host-oidc" || cookies[0].MaxAge != -1 || want != 200 && len(cookies) != 1 {
 					t.Fatal("callback cookies")
 				}
+				checkCookie(t, cookies[0], "__Host-oidc", mode, 0, s.cfg.Clock.Now())
 				return res
 			}
+			finish := func(data string, want int) *http.Response { t.Helper(); return callback(data, want, true) }
 			state := start(login)
 			if issuer == appleIssuer {
 				call("GET", path, "", "", 405)
@@ -602,28 +674,42 @@ func TestOIDCHTTP(t *testing.T) {
 				call("POST", path, issuer, strings.Repeat("x", 8193), 413)
 			} else {
 				call("POST", path, appleIssuer, state, 405)
+				call("GET", path+"?"+strings.Repeat("x", 8193), "", "", 413)
 			}
-			finish(state+"&code=approved&error=refused", 400)
-			finish(state+"&code=approved&code=other", 400)
+			callback(state+"&code=approved&error=refused", 400, false)
+			callback(state+"&code=approved&code=other", 400, false)
 			finish(state+"&error=refused", 401)
-			finish(state+"&code=approved", 401)
+			callback(state+"&code=approved", 401, false)
+			finish(start(login)+"&code=bad", 401)
 			state = start(login)
 			proof := browser
+			callback("state="+session.New()+"&code=approved", 401, false)
+			callback(state+"&code="+strings.Repeat("x", 4097), 400, false)
+			other := *browser
+			other.Value = session.New()
+			browser = &other
+			callback(state+"&code=approved", 401, false)
 			browser = nil
-			finish(state+"&code=approved", 401)
+			callback(state+"&code=approved", 401, false)
 			browser = proof
 			result := finish(state+"&code=approved", 200)
-			for _, c := range result.Cookies()[1:] {
-				if c.SameSite != http.SameSiteStrictMode {
-					t.Fatal("session cookie")
-				}
-				if c.Name == "__Host-session" {
+			pair = result.Cookies()[1:]
+			checkPair(t, pair, s, false)
+			for _, c := range pair {
+				if c.Name == "__Host-sid" {
 					current.Token = c.Value
 				} else {
 					current.CSRF = c.Value
 				}
 			}
-			finish(state+"&code=approved", 401)
+			callback(state+"&code=approved", 401, false)
+			account, err := s.Current(ctx, current.Token)
+			must(t, err)
+			var returned api.Account
+			must(t, json.NewDecoder(result.Body).Decode(&returned))
+			if account.ID != returned.Id || !strings.EqualFold(account.Email, "new@example.org") {
+				t.Fatal("wrong provider account")
+			}
 			call("POST", "/v1/accounts/current/oidc/unlink", appOrigin, `{"provider":"demo","subject":"person"}`, 409)
 			f.claims["sub"] = "second"
 			state = start(link)
@@ -651,7 +737,7 @@ func TestOIDCHTTP(t *testing.T) {
 			state = start(login)
 			c := s.cfg.Clock.(*clock)
 			c.now = c.now.Add(5 * time.Minute)
-			finish(state+"&code=approved", 401)
+			callback(state+"&code=approved", 401, false)
 		})
 	}
 }
@@ -995,14 +1081,7 @@ func TestDeletionHTTP(t *testing.T) {
 		}
 		cookies := w.Result().Cookies()
 		if want == 202 {
-			if len(cookies) != 2 {
-				t.Fatal("missing clears")
-			}
-			for _, c := range cookies {
-				if c.MaxAge >= 0 || c.Value != "" {
-					t.Fatal("cookie retained")
-				}
-			}
+			checkPair(t, cookies, s, true)
 		} else {
 			if w.Header().Get("Content-Type") != "application/problem+json" {
 				t.Fatal("expected problem")

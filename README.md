@@ -65,6 +65,17 @@ clears both cookies. Replay returns 401. Login returns 200. Password change
 returns 204 and ends all sessions. The old password returns 401 and the new
 one returns 200. Stop the example and remove the temporary directory.
 
+Session and CSRF cookies use SameSite=Lax so the browser sends them on
+the first top-level GET from an external link. Max-Age and Expires reflect
+the fixed session lifetime. Signing in again issues a fresh pair. Logout
+clears both. Check Origin and session-bound CSRF proofs on app writes.
+
+Only the OIDC callback can change state on GET. It requires a matching
+state and browser proof. Apple uses an Origin-checked form POST with a
+SameSite=None proof. The callback clears the proof after consuming the
+attempt. A passkey finish spends its Strict cookie once Origin passes,
+even if verification fails.
+
 ## 🔐 Add an authenticator
 
 The example reads a base64 string with 32 random bytes from
