@@ -456,7 +456,10 @@ paths:
       tags: [Accounts]
       operationId: StartDeletionOIDC
       summary: Reauthenticate for deletion
-      description: Choose a linked provider. The callback returns a challenge for DeleteAccount. Navigate to the returned authorization URL.
+      description: |
+        Choose a linked provider and navigate to the returned authorization URL.
+        In direct mode the callback returns 202 with a challenge for DeleteAccount.
+        In redirect mode the callback returns 303. POST /v1/oidc/results returns 202 with the challenge.
       security:
         - Session: []
           CSRF: []
@@ -591,7 +594,10 @@ paths:
       tags: [Accounts]
       operationId: StartCredentialOIDC
       summary: Reauthenticate for a credential change
-      description: Choose a linked provider. The callback returns a challenge for the chosen operation. Navigate to the returned authorization URL.
+      description: |
+        Choose a linked provider and navigate to the returned authorization URL.
+        In direct mode the callback returns 202 with a challenge for the chosen operation.
+        In redirect mode the callback returns 303. POST /v1/oidc/results returns 202 with the challenge.
       security:
         - Session: []
           CSRF: []

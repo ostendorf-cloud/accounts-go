@@ -162,7 +162,9 @@ even for the session you keep.
    Use the same browser steps as for deletion under
    `/v1/accounts/current/credential-changes`. The provider must sign
    auth_time within the flow. CompleteOIDC returns a *CredentialChallenge
-   error. HTTP returns 202. Send the challenge in CredentialProof.Challenge
+   error. In direct mode the callback returns 202 with the challenge.
+   In redirect mode the callback returns 303 and the result POST returns
+   202 with the challenge. Send it in CredentialProof.Challenge
    or JSON `challenge` in the same session before five minutes elapse
    from the start. Deletion always needs its own proof.
 4. If enrolled, add a fresh code in CredentialProof.Factor or JSON
@@ -520,8 +522,10 @@ writes and coordinate app cleanup with in-flight work.
 4. For a linked provider, use StartDeletionOIDC or POST the provider ID
    as JSON to `/oidc/start` under the deletion path. Navigate to the
    authorization URL. CompleteOIDC returns a *DeletionChallenge error
-   on successful verification. The browser callback returns 202 with
-   the challenge. The issuer and subject must match. The signed auth_time
+   on successful verification. In direct mode the callback returns
+   202 with the challenge. In redirect mode the callback returns 303
+   and the result POST returns 202 with the challenge.
+   The issuer and subject must match. The signed auth_time
    must fall between the start of the flow and verification. Providers
    that cannot establish freshness cannot authorize deletion.
 5. Call DeleteAccount or POST JSON to the deletion path itself. For a

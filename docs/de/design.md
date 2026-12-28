@@ -50,13 +50,15 @@ Datum. Das gilt auch bei weniger als einer Sekunde Restlaufzeit.
 
 Schreibzugriffe verlangen genau eine passende Origin, Änderungen mit
 Sitzung zusätzlich das zugehörige CSRF-Cookie und den CSRF-Header.
-Nur `GET /v1/oidc/{provider}/callback` darf Daten ändern. Der Rückruf
-meldet dich an, verknüpft eine Identität oder liefert eine Challenge für
+Nur `GET /v1/oidc/{provider}/callback` darf Daten ändern. Im direkten Modus
+meldet dich der Rückruf an, verknüpft eine Identität oder liefert eine Challenge für
 eine Änderung oder Löschung. Verknüpfungen und Nachweise bleiben an die
 ursprüngliche Sitzung gebunden. Der Browsernachweis gilt fünf Minuten
-mit denselben Ablaufregeln. Erst wenn Anbieter, state und Nachweis
-übereinstimmen, verbraucht der Server den Versuch und löscht das Cookie,
-auch bei Ablehnung oder fehlgeschlagenem Codeaustausch. Für GET gelten
+mit denselben Ablaufregeln. Stimmen Anbieter, state und Nachweis
+überein, verbraucht der Server den Versuch. Im direkten Modus löscht
+er dabei das Cookie, auch bei Ablehnung oder fehlgeschlagenem
+Codeaustausch. Bei einer Weiterleitung speichert der Server das Ergebnis
+und antwortet mit 303. Das Cookie läuft von selbst ab. Für GET gelten
 SameSite=Lax und PKCE mit S256. Apple sendet ein Formular per POST mit
 der Origin `https://appleid.apple.com`. Nur dafür gilt SameSite=None.
 
@@ -179,7 +181,10 @@ die Frist auch für die verbleibende Sitzung.
    Löschen vor und verwende `/v1/accounts/current/credential-changes`.
    Der Anbieter muss den Anmeldezeitpunkt innerhalb des Vorgangs mit
    auth_time signieren. CompleteOIDC liefert *CredentialChallenge als
-   Fehler, der Browser erhält HTTP 202. Übergib die Challenge vor Ablauf
+   Fehler. Im direkten Modus liefert der Rückruf die Challenge mit
+   Status 202. Bei einer Weiterleitung antwortet der Rückruf mit 303
+   und der POST an `/v1/oidc/results` mit 202 und der Challenge.
+   Übergib die Challenge vor Ablauf
    von fünf Minuten ab Beginn in derselben Sitzung als
    CredentialProof.Challenge oder `challenge`. Zum Löschen brauchst du
    immer einen eigenen Nachweis.
@@ -530,8 +535,10 @@ laufende Schreibzugriffe.
 4. Für einen verknüpften Anbieter rufst du StartDeletionOIDC auf oder
    sendest die Anbieterkennung als JSON per POST an `/oidc/start` unter dem
    Löschpfad. Öffne die zurückgegebene URL. Bei Erfolg liefert CompleteOIDC
-   einen Fehler vom Typ *DeletionChallenge, der Browser erhält die Challenge
-   mit Status 202. Issuer und Subject müssen übereinstimmen. Fehlt im
+   einen Fehler vom Typ *DeletionChallenge. Im direkten Modus liefert
+   der Rückruf die Challenge mit Status 202. Bei einer Weiterleitung
+   antwortet der Rückruf mit 303 und der POST an `/v1/oidc/results`
+   mit 202 und der Challenge. Issuer und Subject müssen übereinstimmen. Fehlt im
    signierten Token auth_time oder liegt der Zeitpunkt außerhalb des
    laufenden Vorgangs, lehnt der Dienst den Nachweis ab.
 5. Rufe DeleteAccount auf oder sende JSON per POST direkt an den Löschpfad.
