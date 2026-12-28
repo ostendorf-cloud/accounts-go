@@ -85,6 +85,7 @@ func TestDeletionLifecycle(t *testing.T) {
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	must(t, restarted.RunPendingDeletions(ctx))
@@ -184,7 +185,8 @@ func TestDeletionPasskey(t *testing.T) {
 
 func TestDeletionOIDC(t *testing.T) {
 	ctx := t.Context()
-	base, err := New(config(NewPostgres(database(t))))
+	pool := database(t)
+	base, err := New(config(NewPostgres(pool)))
 	must(t, err)
 	s, f := testProvider(t, deleting(t, base), "https://accounts.google.com")
 	g, err := f.login(t, s)
@@ -222,7 +224,14 @@ func TestDeletionOIDC(t *testing.T) {
 			t.Fatal(err)
 		}
 		must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: proof.Challenge}))
+		_, err = s.AccountSignInMethods(ctx, g.Token, 64, "")
+		expectError(t, err, ErrUnauthorized)
 		must(t, s.RunPendingDeletions(ctx))
+		var left bool
+		must(t, pool.QueryRow(ctx, "SELECT EXISTS(TABLE oidc_identity_emails)").Scan(&left))
+		if left {
+			t.Fatal("identity metadata survived deletion")
+		}
 	}
 	replacement, err := f.login(t, s)
 	must(t, err)
@@ -413,6 +422,7 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Migrate(ctx, pool))

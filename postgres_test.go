@@ -176,6 +176,8 @@ func TestStorage(t *testing.T) {
 	must(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO oidc_identities VALUES ('issuer','subject',$1,$2)`, c.ID, now)
 	must(t, err)
+	_, err = pool.Exec(ctx, "INSERT INTO oidc_identity_emails VALUES (gen_random_uuid(),'issuer','subject','a@example.org',$1,$1)", now)
+	must(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO oidc_attempts VALUES ($1,$1,$1,'demo','issuer','client','redirect',$1,'credential','S256','proof',$2,$3,$4,$5)`, make([]byte, 32), c.ID, s.ID, now, now.Add(5*time.Minute))
 	must(t, err)
 	_, err = pool.Exec(ctx, "INSERT INTO account_mail_tokens VALUES ($1,'confirmation',$2,$3,$4,$5)", c.ID, c.EmailKey, make([]byte, 32), now, s.ExpiresAt)
@@ -197,6 +199,7 @@ func TestStorage(t *testing.T) {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(l) ORDER BY id) FROM oidc_identity_emails l),
  (SELECT jsonb_agg(to_jsonb(z) ORDER BY id) FROM credential_authorizations z),
  (SELECT jsonb_agg(to_jsonb(d) ORDER BY account_id) FROM account_deletions d),
  (SELECT jsonb_agg(to_jsonb(k)) FROM api_keys k),
@@ -211,9 +214,9 @@ func TestStorage(t *testing.T) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c) ORDER BY table_name, ordinal_position)
- FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema='public' AND table_name IN ('oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	var indices int
@@ -223,6 +226,14 @@ func TestStorage(t *testing.T) {
 	}
 	before := snapshot()
 	must(t, Rollback(ctx, pool))
+	var hiddenEmail bool
+	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.oidc_identity_emails') IS NULL AND EXISTS(TABLE accounts_go_identity_emails_rollback.oidc_identity_emails)").Scan(&hiddenEmail))
+	must(t, Migrate(ctx, pool))
+	if !hiddenEmail || before != snapshot() {
+		t.Fatal("identity email rollback changed storage")
+	}
+	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenAuth bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.credential_authorizations') IS NULL AND EXISTS(TABLE accounts_go_credential_authorizations_rollback.credential_authorizations) AND NOT EXISTS(TABLE passkey_ceremonies) AND NOT EXISTS(TABLE oidc_attempts)").Scan(&hiddenAuth))
 	must(t, Migrate(ctx, pool))
@@ -231,12 +242,14 @@ func TestStorage(t *testing.T) {
 	}
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var deletionHidden bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_deletions') IS NULL AND to_regclass('accounts_go_account_deletions_rollback.account_deletions') IS NOT NULL AND to_regclass('public.api_keys') IS NOT NULL").Scan(&deletionHidden))
 	must(t, Migrate(ctx, pool))
 	if !deletionHidden || before != snapshot() {
 		t.Fatal("deletion rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -251,6 +264,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var moved bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.account_mail_tokens') IS NULL AND to_regclass('public.oidc_identities') IS NOT NULL").Scan(&moved))
 	must(t, Migrate(ctx, pool))
@@ -259,6 +273,7 @@ func TestStorage(t *testing.T) {
 		t.Fatal("mail rollback")
 	}
 
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -280,6 +295,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("passkey rollback")
@@ -295,6 +311,7 @@ func TestStorage(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
 	if !hidden {
 		t.Fatal("partial rollback")
@@ -303,6 +320,7 @@ func TestStorage(t *testing.T) {
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -489,7 +507,7 @@ func TestOIDCRaces(t *testing.T) {
 	create := func(email string) func() error {
 		return func() error {
 			_, err := s.issue(ctx, false, Credential{Account: Account{uuid.New(), email}, EmailKey: email}, func(ctx context.Context, c Credential, g Session) error {
-				return store.CreateIdentity(ctx, c, identity, g)
+				return store.CreateIdentity(ctx, c, identity, c.Email, g)
 			})
 			return err
 		}
@@ -515,7 +533,9 @@ func TestOIDCRaces(t *testing.T) {
 		must(t, store.SaveAttempt(ctx, a, c, [32]byte(h), s.cfg.Clock, LinkOIDC, Authorization{MaxAge: time.Minute}))
 		a, err := store.TakeAttempt(ctx, "demo", state, a.Browser, now)
 		must(t, err)
-		return func() error { return store.LinkIdentity(ctx, c, a, Identity{f.config.Issuer, subject}, s.cfg.Clock) }
+		return func() error {
+			return store.LinkIdentity(ctx, c, a, Identity{f.config.Issuer, subject}, "", s.cfg.Clock)
+		}
 	}
 	race(link(left, "shared"), link(right, "shared"))
 	for _, tc := range []struct {
@@ -604,6 +624,11 @@ func TestAppleExpiryDuringPasskeyRemoval(t *testing.T) {
 	clock.expired.Store(true)
 	must(t, tx.Commit(ctx))
 	expectError(t, <-result, ErrConflict)
+	page, err := s.AccountSignInMethods(ctx, g.Token, 1, "")
+	must(t, err)
+	if len(s.SignInMethods().Providers) != 0 || len(page.Identities.Items) != 1 || page.Identities.Items[0].Provider == nil || !page.Identities.Items[0].Removable {
+		t.Fatal("expired provider with passkey fallback")
+	}
 	keys, _, err := s.ListPasskeys(ctx, g.Token, 1, "")
 	must(t, err)
 	if len(keys) != 1 || keys[0].ID != encodeID(key.id) {
@@ -845,7 +870,50 @@ func TestAuthorizationUpgrade(t *testing.T) {
 	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
 	must(t, err)
+}
+
+func TestIdentityEmailUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261227215002)
+	s, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	_, err = pool.Exec(ctx, "INSERT INTO oidc_identities VALUES ('old','person',$1,$2)", g.Account.ID, s.cfg.Clock.Now())
+	must(t, err)
+	for _, kind := range []string{"TABLE oidc_identity_emails", "SCHEMA accounts_go_identity_emails_rollback"} {
+		create := "CREATE " + kind
+		if kind[0] == 'T' {
+			create += "(id int)"
+		}
+		_, err = pool.Exec(ctx, create)
+		must(t, err)
+		if Migrate(ctx, pool) == nil {
+			t.Fatal("adopted existing object", kind)
+		}
+		_, err = pool.Exec(ctx, "DROP "+kind)
+		must(t, err)
+	}
+	must(t, Migrate(ctx, pool))
+	page, err := s.AccountSignInMethods(ctx, g.Token, 64, "")
+	must(t, err)
+	if len(page.Identities.Items) != 1 || page.Identities.Items[0].Email != nil || page.Identities.Items[0].Provider != nil {
+		t.Fatal("backfilled legacy link")
+	}
+	const insertEmail = "INSERT INTO oidc_identity_emails VALUES (gen_random_uuid(),'old','person','old@example.org',now(),now())"
+	_, err = pool.Exec(ctx, insertEmail)
+	must(t, err)
+	_, err = pool.Exec(ctx, insertEmail)
+	var duplicate *pgconn.PgError
+	if !errors.As(err, &duplicate) || duplicate.Code != "23505" {
+		t.Fatal("duplicate email row", err)
+	}
+	s.cfg.Clock.(*clock).now = g.ExpiresAt
+	_, err = s.AccountSignInMethods(ctx, g.Token, 64, "")
+	expectError(t, err, ErrUnauthorized)
 }

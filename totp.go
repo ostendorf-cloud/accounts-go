@@ -150,7 +150,7 @@ func (s *Service) CompleteLogin(ctx context.Context, challenge string, p Proof) 
 	}
 	verify := s.verifier(c, p)
 	return s.issue(ctx, true, c, func(ctx context.Context, c Credential, g Session) error {
-		return factorError(s.factors.FinishChallenge(ctx, c, h, s.cfg.Clock, verify, g))
+		return factorError(s.factors.FinishChallenge(ctx, c, h, s.cfg.Clock, verify, g, s.policy))
 	})
 }
 

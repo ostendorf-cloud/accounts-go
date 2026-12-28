@@ -34,6 +34,7 @@ const (
 // client_secret_basic or client_secret_post. For Apple supply the public
 // key for the ES256 client secret. Never log the secret.
 type OIDCProvider struct {
+	DisplayName                                   string
 	ID, Issuer, ClientID, RedirectURI, AuthMethod string
 	ClientSecret                                  string `json:"-"`
 	AppleKey                                      *ecdsa.PublicKey
@@ -99,6 +100,9 @@ func (s *Service) WithOIDC(ctx context.Context, cookie string, providers ...OIDC
 	registry := &oidcService{store, make(map[string]*provider), cookie, client}
 	seen := make(map[string]bool)
 	for _, c := range providers {
+		if strings.TrimSpace(c.DisplayName) == "" {
+			c.DisplayName = c.ID
+		}
 		if registry.providers[c.ID] != nil || seen[c.Issuer] {
 			return nil, ErrInvalid
 		}
@@ -329,7 +333,10 @@ func (s *Service) CompleteOIDC(ctx context.Context, id, browser, state, code str
 			}
 			return Grant{}, &DeletionChallenge{challenge, a.ExpiresAt}
 		}
-		return Grant{}, s.oidc.LinkIdentity(ctx, c, a, i, s.cfg.Clock)
+		if !validAddress(email) {
+			email = ""
+		}
+		return Grant{}, s.oidc.LinkIdentity(ctx, c, a, i, email, s.cfg.Clock)
 	}
 	if a.Kind != "login" {
 		return Grant{}, ErrUnauthorized
@@ -389,7 +396,7 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string) (
 	c, err := s.oidc.Owner(ctx, i)
 	create := errors.Is(err, ErrUnauthorized)
 	if create {
-		if !validAddress(email) {
+		if s.policy.DisableSignup || !validAddress(email) {
 			return Grant{}, ErrUnauthorized
 		}
 		id, err := uuid.NewV7()
@@ -405,7 +412,7 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string) (
 	}
 	return s.issue(ctx, !create, c, func(ctx context.Context, c Credential, g Session) error {
 		if create {
-			return s.oidc.CreateIdentity(ctx, c, i, g)
+			return s.oidc.CreateIdentity(ctx, c, i, email, g)
 		}
 		challenge := session.New()
 		var h *[32]byte
@@ -446,5 +453,5 @@ func (s *Service) UnlinkOIDC(ctx context.Context, id, subject, token, csrf strin
 	if err != nil {
 		return err
 	}
-	return factorError(s.oidc.UnlinkIdentity(ctx, c, h, s.cfg.Clock, Identity{s.oidc.providers[id].Issuer, subject}, s.oidc.usableIssuers, s.passkeys != nil, a))
+	return factorError(s.oidc.UnlinkIdentity(ctx, c, h, s.cfg.Clock, Identity{s.oidc.providers[id].Issuer, subject}, s.firstFactors(), a))
 }

@@ -342,6 +342,8 @@ func TestPasskeyBatches(t *testing.T) {
 	must(t, err)
 	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(spare.id), CredentialProof{}))
 	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}), ErrConflict)
+	s, err = s.WithSignInPolicy(SignInPolicy{DisablePasswordLogin: true})
+	must(t, err)
 	_, err = assertion(t, s, f, 9, 0)()
 	var pending *ChallengeRequired
 	if !errors.As(err, &pending) {

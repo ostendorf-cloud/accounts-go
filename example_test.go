@@ -148,3 +148,16 @@ func ExampleService_WithDeletion() {
 	}
 	_, _ = configure, run
 }
+
+// Fetch installation settings before login and the first page after login.
+func ExampleService_AccountSignInMethods() {
+	inspect := func(ctx context.Context, s *Service, token string) (OfferedMethods, AccountMethods, error) {
+		offered := s.SignInMethods()
+		if token == "" {
+			return offered, AccountMethods{}, nil
+		}
+		current, err := s.AccountSignInMethods(ctx, token, 64, "")
+		return offered, current, err
+	}
+	_ = inspect
+}

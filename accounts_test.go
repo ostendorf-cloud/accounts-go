@@ -685,6 +685,14 @@ func TestFactorReplacement(t *testing.T) {
 	ctx := t.Context()
 	s, _, g, _ := passkeySetup(t)
 	old := confirmForDeletion(t, s, g)
+	check := func(token string, enabled bool, n int64) {
+		t.Helper()
+		page, err := s.AccountSignInMethods(ctx, token, 64, "")
+		must(t, err)
+		if page.TotpEnabled != enabled || page.RecoveryCodesRemaining != n {
+			t.Fatal("replacement state")
+		}
+	}
 	proof := func(i int) CredentialProof {
 		return CredentialProof{Password: factorPassword, Factor: Proof{RecoveryCode: old.Codes[i]}}
 	}
@@ -692,6 +700,7 @@ func TestFactorReplacement(t *testing.T) {
 	expectError(t, err, ErrFreshAuthenticationRequired)
 	pending, err := s.BeginTOTP(ctx, g.Token, g.CSRF, proof(0))
 	must(t, err)
+	check(g.Token, true, 9)
 	now := s.cfg.Clock.Now()
 	_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, wrongAuthenticatorCode(t, pending.URI, now))
 	expectError(t, err, ErrUnauthorized)
@@ -702,6 +711,7 @@ func TestFactorReplacement(t *testing.T) {
 	must(t, err)
 	_, err = s.Current(ctx, other.Token)
 	expectError(t, err, ErrUnauthorized)
+	check(g.Token, true, 10)
 	_, err = s.CompleteLogin(ctx, before, proof(2).Factor)
 	expectError(t, err, ErrUnauthorized)
 	_, err = s.RegenerateRecoveryCodes(ctx, g.Token, g.CSRF, proof(2))
@@ -716,6 +726,7 @@ func TestFactorReplacement(t *testing.T) {
 	_, err = s.RegenerateRecoveryCodes(ctx, fresh.Token, fresh.CSRF, CredentialProof{})
 	must(t, err)
 	must(t, s.DisableTOTP(ctx, fresh.Token, fresh.CSRF, CredentialProof{}))
+	check(fresh.Token, false, 0)
 	_, err = s.BeginTOTP(ctx, fresh.Token, fresh.CSRF, CredentialProof{})
 	expectError(t, err, ErrFreshAuthenticationRequired)
 }
@@ -897,4 +908,40 @@ func TestPruneExpiredSetup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMethodFactors(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, key := passkeySetup(t)
+	closed, err := s.WithSignInPolicy(SignInPolicy{DisablePasswordLogin: true})
+	must(t, err)
+	must(t, enrollKey(t, s, g, key))
+	expectError(t, closed.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}), ErrConflict)
+	check := func(enabled bool, count int64) {
+		t.Helper()
+		got, err := closed.AccountSignInMethods(ctx, g.Token, 64, "")
+		must(t, err)
+		if !got.PasswordSet || got.TotpEnabled != enabled || got.RecoveryCodesRemaining != count {
+			t.Fatal("factor state", got.TotpEnabled, got.RecoveryCodesRemaining)
+		}
+	}
+	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+	must(t, err)
+	check(false, 0)
+	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+	must(t, err)
+	check(true, 10)
+	challenge := challengeFor(t, s)
+	proof := Proof{RecoveryCode: codes.Codes[0]}
+	_, err = closed.CompleteLogin(ctx, challenge, proof)
+	expectError(t, err, ErrForbidden)
+	check(true, 10)
+	_, err = s.CompleteLogin(ctx, challenge, proof)
+	must(t, err)
+	check(true, 9)
+	_, err = pool.Exec(ctx, `INSERT INTO totp_recovery_codes(id,enrollment_id,code_hash,created_at,updated_at)
+ SELECT gen_random_uuid(),id,sha256(int4send(i)),created_at,created_at FROM totp_enrollments CROSS JOIN generate_series(1,3) i WHERE confirmed_at IS NOT NULL AND retired_at IS NULL`)
+	must(t, err)
+	check(true, 12)
 }

@@ -156,8 +156,8 @@ SELECT expires_at FROM public.sessions WHERE account_id=$1 AND id=$2 AND revoked
 SELECT issuer,subject,created_at FROM public.oidc_identities WHERE account_id=$1
 ORDER BY issuer,subject LIMIT $2 OFFSET $3;
 
--- name: HasIdentity :one
-SELECT EXISTS(SELECT 1 FROM public.oidc_identities WHERE account_id=$1 AND issuer=ANY(sqlc.arg(issuers)::text[]));
+-- name: CountIdentities :one
+SELECT count(*) FROM public.oidc_identities WHERE account_id=$1 AND issuer=ANY(sqlc.arg(issuers)::text[]);
 
 -- name: MailAddress :one
 SELECT email,(email_verified_at IS NOT NULL)::boolean AS verified
@@ -352,3 +352,24 @@ AND enrollment_id IN (SELECT id FROM public.totp_enrollments WHERE account_id=$2
 
 -- name: ForgetCredentialDeletion :exec
 DELETE FROM public.deletion_challenges WHERE account_id=$1 AND credential_digest=$2;
+
+-- name: SaveIdentityEmail :exec
+INSERT INTO public.oidc_identity_emails (id,issuer,subject,email,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$5);
+
+-- name: RemainingCodes :one
+SELECT count(*) FROM public.totp_recovery_codes r
+JOIN public.totp_enrollments e ON e.id=r.enrollment_id
+WHERE e.account_id=$1 AND e.confirmed_at IS NOT NULL AND e.retired_at IS NULL AND r.used_at IS NULL;
+
+-- name: IdentityCursor :one
+SELECT created_at,issuer,subject FROM public.oidc_identities
+WHERE account_id=sqlc.arg(account_id) AND sha256(record_send(ROW(account_id,created_at,issuer,subject)))=sqlc.arg(cursor_hash)::bytea;
+
+-- name: IdentityPage :many
+SELECT i.created_at,i.issuer,i.subject,e.email,
+       sha256(record_send(ROW(i.account_id,i.created_at,i.issuer,i.subject)))::bytea AS position_hash
+FROM public.oidc_identities i LEFT JOIN public.oidc_identity_emails e
+ON e.issuer=i.issuer AND e.subject=i.subject
+WHERE i.account_id=sqlc.arg(account_id) AND (sqlc.arg(first_page)::boolean OR (i.created_at,i.issuer,i.subject)>(sqlc.arg(after_time)::timestamptz,sqlc.arg(after_issuer)::text,sqlc.arg(after_subject)::text))
+ORDER BY i.created_at,i.issuer,i.subject LIMIT sqlc.arg(page_size);

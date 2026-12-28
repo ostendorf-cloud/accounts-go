@@ -505,14 +505,7 @@ func (a *adapter) ListPasskeys(w http.ResponseWriter, r *http.Request, params ap
 		failure(w, ErrInvalid)
 		return
 	}
-	limit := int32(maxPasskeyPage)
-	if params.Limit != nil {
-		limit = *params.Limit
-	}
-	cursor := ""
-	if params.Cursor != nil {
-		cursor = *params.Cursor
-	}
+	limit, cursor := pageValues(params.Limit, params.Cursor)
 	keys, next, err := a.service.ListPasskeys(r.Context(), cookie(r, a.token), limit, cursor)
 	if err != nil {
 		failure(w, err)
@@ -736,6 +729,18 @@ func (a *adapter) RevokeAPIKey(w http.ResponseWriter, r *http.Request, id uuid.U
 	w.WriteHeader(204)
 }
 
+func pageValues(size *int32, after *string) (int32, string) {
+	limit := int32(maxPasskeyPage)
+	if size != nil {
+		limit = *size
+	}
+	cursor := ""
+	if after != nil {
+		cursor = *after
+	}
+	return limit, cursor
+}
+
 func validPage(r *http.Request) bool {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	return err == nil && len(query["limit"]) <= 1 && len(query["cursor"]) <= 1 &&
@@ -855,4 +860,22 @@ func (a *adapter) RegenerateRecoveryCodes(w http.ResponseWriter, r *http.Request
 		return
 	}
 	respond(w, 200, api.RecoveryCodes{RecoveryCodes: codes.Codes})
+}
+
+func (a *adapter) SignInMethods(w http.ResponseWriter, _ *http.Request) {
+	respond(w, 200, a.service.SignInMethods())
+}
+
+func (a *adapter) AccountSignInMethods(w http.ResponseWriter, r *http.Request, params api.AccountSignInMethodsParams) {
+	if !validPage(r) {
+		failure(w, ErrInvalid)
+		return
+	}
+	limit, cursor := pageValues(params.Limit, params.Cursor)
+	result, err := a.service.AccountSignInMethods(r.Context(), cookie(r, a.token), limit, cursor)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 200, result)
 }

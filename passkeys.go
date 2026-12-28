@@ -277,10 +277,7 @@ func (s *Service) RemovePasskey(ctx context.Context, token, csrf, id string, pro
 	if err != nil {
 		return err
 	}
-	if s.oidc != nil {
-		return factorError(s.oidc.RemoveWithIdentities(ctx, c, h, s.cfg.Clock, raw, s.oidc.usableIssuers, auth))
-	}
-	return factorError(s.passkeys.RemovePasskey(ctx, c, h, s.cfg.Clock, raw, auth))
+	return factorError(s.passkeys.RemovePasskey(ctx, c, h, s.cfg.Clock, raw, s.firstFactors(), auth))
 }
 
 // BeginPasskeyLogin requests a discoverable credential without an account hint.

@@ -153,6 +153,7 @@ func (p postgresStore) ChallengeCredential(ctx context.Context, h [32]byte) (Cre
 }
 
 type factorAttempt struct {
+	policy    SignInPolicy
 	deletion  bool
 	deadline  time.Time
 	challenge *[32]byte
@@ -160,8 +161,8 @@ type factorAttempt struct {
 	verify    FactorVerifier
 }
 
-func (p postgresStore) FinishChallenge(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, s Session) error {
-	return p.attempt(ctx, c, h, clock, factorAttempt{session: &s, verify: v})
+func (p postgresStore) FinishChallenge(ctx context.Context, c Credential, h [32]byte, clock Clock, v FactorVerifier, s Session, policy SignInPolicy) error {
+	return p.attempt(ctx, c, h, clock, factorAttempt{policy: policy, session: &s, verify: v})
 }
 
 func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, clock Clock, a factorAttempt) error {
@@ -203,7 +204,7 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 			if err != nil {
 				return lookupError(err)
 			}
-			if err = checkBinding(ctx, q, c, ch.PasswordDigest); err != nil {
+			if err = checkLoginBinding(ctx, q, c, ch.PasswordDigest, a.policy); err != nil {
 				return err
 			}
 		}
