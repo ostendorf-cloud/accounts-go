@@ -147,7 +147,7 @@ paths:
                 account_id: 01945000-1234-7000-8000-012345678901
                 email: ada@example.org
                 display_name: Ada
-                picture_version: null
+                picture_version: 01945000-1234-7001-8000-012345678902
         '400':
           $ref: '#/components/responses/Error'
         '401':
