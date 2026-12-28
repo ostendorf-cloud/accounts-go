@@ -161,3 +161,36 @@ func ExampleService_AccountSignInMethods() {
 	}
 	_ = inspect
 }
+
+// The app chooses the locale and renders the button on a trusted page.
+// Opening the email link only loads that page.
+func ExampleService_WithEmailSignIn() {
+	configure := func(s *Service, mail MailConfig) (*Service, error) {
+		s, err := s.WithMail(mail)
+		if err != nil {
+			return nil, err
+		}
+		s, err = s.WithEmailSignIn()
+		if err != nil {
+			return nil, err
+		}
+		return s.WithSignInPolicy(SignInPolicy{DisablePasswordLogin: true})
+	}
+	_ = configure
+	render := func(m Message, locale string) (subject, body, button string) {
+		if m.Purpose != EmailSignIn {
+			return "", "", ""
+		}
+		until := m.ExpiresAt.UTC().Format("15:04 UTC")
+		if locale == "de" {
+			return "Deine Anmeldung", "Bestätige die Anmeldung bis " + until + ". Falls du den Link nicht angefordert hast, ignoriere diese E-Mail.", "Anmeldung bestätigen"
+		}
+		return "Your sign-in link", "Confirm your sign-in by " + until + ". If you did not request this link, ignore this email.", "Confirm sign-in"
+	}
+	for _, locale := range []string{"en", "de"} {
+		fmt.Println(render(Message{Purpose: EmailSignIn, ExpiresAt: time.Date(2030, 1, 1, 12, 15, 0, 0, time.UTC)}, locale))
+	}
+	// Output:
+	// Your sign-in link Confirm your sign-in by 12:15 UTC. If you did not request this link, ignore this email. Confirm sign-in
+	// Deine Anmeldung Bestätige die Anmeldung bis 12:15 UTC. Falls du den Link nicht angefordert hast, ignoriere diese E-Mail. Anmeldung bestätigen
+}

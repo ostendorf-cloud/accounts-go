@@ -1049,3 +1049,18 @@ func (a *adapter) TakeOIDCResult(w http.ResponseWriter, r *http.Request, _ api.T
 	}
 	respond(w, 202, v)
 }
+
+func (a *adapter) RequestEmailSignIn(w http.ResponseWriter, r *http.Request, _ api.RequestEmailSignInParams) {
+	var v api.RequestEmailSignInJSONRequestBody
+	if readBody(w, r, &v, "email") {
+		mailResult(w, 202, a.service.RequestEmailSignIn(r.Context(), v.Email))
+	}
+}
+
+func (a *adapter) ConfirmEmailSignIn(w http.ResponseWriter, r *http.Request, _ api.ConfirmEmailSignInParams) {
+	var v api.ConfirmEmailSignInJSONRequestBody
+	if readBody(w, r, &v, "token") {
+		g, err := a.service.ConfirmEmailSignIn(r.Context(), v.Token)
+		a.loginResult(w, g, err, 200)
+	}
+}

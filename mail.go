@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/ostendorf-cloud/accounts-go/internal/password"
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
@@ -18,7 +19,7 @@ type Mail interface {
 	Send(context.Context, Message) error
 }
 
-// Message carries a single-use secret only for confirmation and password reset.
+// Message carries a single-use secret for confirmation, sign-in or password reset.
 // Build links from a trusted app origin. Never log the fields.
 type Message struct {
 	Purpose   MailPurpose
@@ -133,12 +134,16 @@ func (s *Service) deliver(ctx context.Context, c Credential, purpose MailPurpose
 	if m.IssueMail(ctx, c, MailLink{purpose, digest, now, msg.ExpiresAt}, h, s.cfg.Clock) != nil {
 		return
 	}
+	s.sendLink(ctx, msg, digest, m.ForgetMail)
+}
+
+func (s *Service) sendLink(ctx context.Context, msg Message, digest [32]byte, forget func(context.Context, [32]byte) error) {
 	// A transport timeout can leave delivery uncertain. Invalidate this
 	// digest with a separate deadline and let the user request a fresh link.
-	if m.Mail.Send(ctx, msg) != nil {
+	if s.notices.Mail.Send(ctx, msg) != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = m.ForgetMail(cleanup, digest)
+		_ = forget(cleanup, digest)
 	}
 }
 
@@ -181,6 +186,107 @@ func (s *Service) redeem(ctx context.Context, token string, purpose MailPurpose,
 	}
 	err = m.RedeemMail(ctx, c, h, purpose, hash, s.cfg.Clock)
 	if errors.Is(err, ErrUnauthorized) {
+		return ErrInvalid
+	}
+	return err
+}
+
+// WithEmailSignIn enables 15-minute links on a copy. Call after WithMail
+// and before WithSignInPolicy. Existing accounts require prior verification.
+func (s Service) WithEmailSignIn() (*Service, error) {
+	store, ok := s.cfg.Store.(EmailSignInStore)
+	if !ok || s.notices == nil {
+		return nil, ErrInvalid
+	}
+	s.emailLinks = store
+	return &s, nil
+}
+
+// RequestEmailSignIn queues a link without revealing eligibility or queue state.
+// Allow must limit both the client and the normalized address.
+func (s *Service) RequestEmailSignIn(ctx context.Context, email string) error {
+	if len(email) > 254 {
+		return ErrInvalid
+	}
+	email = strings.TrimSpace(email)
+	if !validAddress(email) {
+		return ErrInvalid
+	}
+	key := strings.ToLower(email)
+	if !s.cfg.Allow(ctx, key) || s.emailLinks == nil {
+		return nil
+	}
+	now := s.cfg.Clock.Now().UTC().Truncate(time.Microsecond)
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil
+	}
+	s.notices.Submit(func(ctx context.Context) {
+		a, err := s.emailLinks.ResolveEmailSignIn(ctx, key)
+		if err != nil {
+			return
+		}
+		signup := a.ID == uuid.Nil
+		if signup {
+			if s.policy.DisableSignup {
+				return
+			}
+			a.ID, err = uuid.NewV7()
+			if err != nil {
+				return
+			}
+			a.Email = email
+		}
+		if !s.cfg.Admit(ctx, a) {
+			return
+		}
+		msg := Message{EmailSignIn, a.Email, now, session.New(), now.Add(15 * time.Minute)}
+		digest, _ := session.Digest(msg.Token)
+		link := MailLink{EmailSignIn, digest, now, msg.ExpiresAt}
+		if s.emailLinks.IssueEmailSignIn(ctx, EmailSignInTarget{a, key, signup}, id, link, s.cfg.Clock) == nil {
+			s.sendLink(ctx, msg, digest, s.emailLinks.ForgetEmailSignIn)
+		}
+	})
+	return nil
+}
+
+// ConfirmEmailSignIn consumes a link for a session or *ChallengeRequired.
+// Limit this operation by client. Unusable links return ErrInvalid.
+func (s *Service) ConfirmEmailSignIn(ctx context.Context, token string) (Grant, error) {
+	if !s.cfg.Allow(ctx, string(EmailSignIn)) {
+		return Grant{}, ErrLimited
+	}
+	digest, ok := session.Digest(token)
+	if !ok || s.emailLinks == nil {
+		return Grant{}, ErrInvalid
+	}
+	target, err := s.emailLinks.EmailSignInCandidate(ctx, digest, s.cfg.Clock.Now())
+	if err != nil {
+		return Grant{}, emailLinkError(err)
+	}
+	if target.Signup && s.policy.DisableSignup || !s.cfg.Admit(ctx, target.Account) {
+		return Grant{}, ErrInvalid
+	}
+	return s.issue(ctx, !target.Signup, Credential{Account: target.Account, EmailKey: target.EmailKey}, func(ctx context.Context, _ Credential, g Session) error {
+		challenge := session.New()
+		var h *[32]byte
+		if s.factors != nil {
+			d, _ := session.Digest(challenge)
+			h = &d
+		}
+		pending, err := s.emailLinks.RedeemEmailSignIn(ctx, target, digest, s.cfg.Clock, h, g)
+		if err != nil {
+			return emailLinkError(err)
+		}
+		if pending {
+			return &ChallengeRequired{challenge, g.CreatedAt.Add(5 * time.Minute)}
+		}
+		return nil
+	})
+}
+
+func emailLinkError(err error) error {
+	if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrConflict) {
 		return ErrInvalid
 	}
 	return err

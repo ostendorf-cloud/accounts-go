@@ -51,6 +51,10 @@ func TestDeletionLifecycle(t *testing.T) {
 	must(t, err)
 	proof := DeletionProof{Password: factorPassword}
 	exec := func(sql string) { t.Helper(); _, err := pool.Exec(ctx, sql); must(t, err) }
+	b := new(mailbox)
+	s = verifiedEmailService(t, s, g, b)
+	must(t, s.RequestEmailSignIn(ctx, factorEmail))
+	link := b.take(t, EmailSignIn, factorEmail)
 	exec("ALTER TABLE account_deletions ADD CONSTRAINT refuse CHECK (false)")
 	if s.DeleteAccount(ctx, g.Token, g.CSRF, proof) == nil {
 		t.Fatal("accepted without durable request")
@@ -65,6 +69,12 @@ func TestDeletionLifecycle(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 	_, err = s.profiles.ReadPicture(ctx, g.Account.ID, *profile.PictureVersion)
 	expectError(t, err, ErrPictureMissing)
+	_, err = s.ConfirmEmailSignIn(ctx, link.Token)
+	expectError(t, err, ErrInvalid)
+	must(t, s.RequestEmailSignIn(ctx, factorEmail))
+	if len(b.messages) != 0 {
+		t.Fatal("sent to deleted account")
+	}
 	if calls != 0 {
 		t.Fatal("premature cleanup")
 	}
@@ -92,7 +102,7 @@ func TestDeletionLifecycle(t *testing.T) {
 		t.Fatal("partial cleanup")
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	for range 6 {
+	for range 7 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -110,6 +120,12 @@ func TestDeletionLifecycle(t *testing.T) {
 	must(t, err)
 	if retained || fresh.PictureVersion != nil || fresh.DisplayName != nil {
 		t.Fatal("profile survived cleanup")
+	}
+	_, err = s.ConfirmEmailSignIn(ctx, link.Token)
+	expectError(t, err, ErrInvalid)
+	must(t, pool.QueryRow(ctx, "SELECT NOT EXISTS(TABLE email_sign_ins)").Scan(&intact))
+	if !intact {
+		t.Fatal("retained old address")
 	}
 	if replacement.Account.ID == g.Account.ID {
 		t.Fatal("reused old account")
@@ -443,7 +459,7 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
-	for range 6 {
+	for range 7 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))

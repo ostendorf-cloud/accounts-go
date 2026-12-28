@@ -566,10 +566,11 @@ func TestDisabledPasswordFallback(t *testing.T) {
 	must(t, err)
 	disabled, err := s.WithSignInPolicy(SignInPolicy{DisablePasswordLogin: true})
 	must(t, err)
-	for _, service := range []*Service{disabled, s} {
+	withEmail := verifiedEmailService(t, disabled, g, new(mailbox))
+	for _, service := range []*Service{disabled, withEmail} {
 		page, err := service.AccountSignInMethods(ctx, g.Token, 64, "")
 		must(t, err)
-		if !page.PasswordSet || len(page.Identities.Items) != 1 || page.Identities.Items[0].Removable != (service == s) {
+		if !page.PasswordSet || len(page.Identities.Items) != 1 || page.Identities.Items[0].Removable != (service == withEmail) {
 			t.Fatal("password fallback")
 		}
 		err = service.UnlinkOIDC(ctx, "demo", "person", g.Token, g.CSRF, CredentialProof{})

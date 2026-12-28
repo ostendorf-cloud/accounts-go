@@ -297,6 +297,8 @@ func TestPasskeyRegistration(t *testing.T) {
 	_, err = pool.Exec(ctx, "UPDATE accounts SET password_hash='invalid' WHERE id=$1", g.Account.ID)
 	must(t, err)
 	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}), ErrConflict)
+	s = verifiedEmailService(t, s, g, new(mailbox))
+	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}))
 }
 
 func TestPasskeyBatches(t *testing.T) {

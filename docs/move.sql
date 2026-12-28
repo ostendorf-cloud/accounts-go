@@ -21,6 +21,7 @@ DECLARE
         "api_keys": "account_id uuid!,created_at timestamptz!,expires_at timestamptz,id uuid!,last_used_at timestamptz,name text!,revoked_at timestamptz,scope text!,token_hash bytea!,updated_at timestamptz!",
         "credential_authorizations": "account_id uuid!,binding bytea,created_at timestamptz!,credential_digest bytea,expires_at timestamptz!,failed_attempts int4!,id uuid!,key_version text,locked_until timestamptz,operation text!,secret_ciphertext bytea,session_id uuid!,stage text!,updated_at timestamptz!,verified bool",
         "deletion_challenges": "account_id uuid!,challenge_hash bytea!,credential_digest bytea!,expires_at timestamptz!,session_id uuid!,verified bool!",
+        "email_sign_ins": "account_id uuid,consumed_at timestamptz,created_at timestamptz!,email text!,email_key text!,expires_at timestamptz!,id uuid!,proposed_id uuid,token_hash bytea!,updated_at timestamptz!",
         "microsoft_identity_imports": "account_id uuid!,challenge_id uuid,client_id text!,created_at timestamptz!,email text,id uuid!,issuer text,linked_at timestamptz!,subject text!,updated_at timestamptz!",
         "oidc_attempts": "account_id uuid,browser_hash bytea!,client_id text!,config_hash bytea!,created_at timestamptz!,expires_at timestamptz!,issuer text!,kind text!,method text!,nonce_hash bytea!,provider_id text!,redirect_uri text!,session_id uuid,state_hash bytea!,verifier text",
         "oidc_identities": "account_id uuid!,created_at timestamptz!,issuer text!,subject text!",
@@ -54,7 +55,7 @@ BEGIN
     END LOOP;
 
     IF (SELECT array_agg(version_id ORDER BY version_id) FROM public.accounts_go_version)
-       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228154000]::bigint[]
+       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228140000, 20261228154000]::bigint[]
        OR EXISTS (SELECT FROM public.accounts_go_version WHERE NOT is_applied) THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
@@ -70,6 +71,9 @@ BEGIN
             RAISE EXCEPTION 'Table identity changed for %', item.key;
         END IF;
     END LOOP;
+    ALTER FUNCTION public.accounts_go_invalidate_email_sign_ins() SET SCHEMA accounts_go;
+    EXECUTE replace(pg_get_functiondef('accounts_go.accounts_go_invalidate_email_sign_ins()'::regprocedure),
+                    'public.email_sign_ins', 'accounts_go.email_sign_ins');
     IF pg_get_serial_sequence('accounts_go.accounts_go_version', 'id')::regclass
        IS DISTINCT FROM history_sequence OR NOT EXISTS (
         SELECT FROM pg_class WHERE oid = history_sequence AND relnamespace = 'accounts_go'::regnamespace

@@ -149,14 +149,16 @@ func (s *Service) CompleteLogin(ctx context.Context, challenge string, p Proof) 
 		return Grant{}, ErrForbidden
 	}
 	verify := s.verifier(c, p)
+	policy := s.policy
+	policy.EmailSignIn = s.emailLinks != nil
 	return s.issue(ctx, true, c, func(ctx context.Context, c Credential, g Session) error {
 		if store, ok := s.factors.(MicrosoftImportStore); ok {
-			return factorError(store.FinishMicrosoftChallenge(ctx, c, h, s.cfg.Clock, verify, g, s.policy, func(client, issuer string) bool {
+			return factorError(store.FinishMicrosoftChallenge(ctx, c, h, s.cfg.Clock, verify, g, policy, func(client, issuer string) bool {
 				p := s.oidc.providerFor(issuer)
 				return p != nil && p.tenant != "" && p.ClientID == client && p.usable(s.cfg.Clock.Now())
 			}))
 		}
-		return factorError(s.factors.FinishChallenge(ctx, c, h, s.cfg.Clock, verify, g, s.policy))
+		return factorError(s.factors.FinishChallenge(ctx, c, h, s.cfg.Clock, verify, g, policy))
 	})
 }
 

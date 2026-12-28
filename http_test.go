@@ -1384,7 +1384,7 @@ func TestMethodsHTTP(t *testing.T) {
 		request("POST", path, token, 405)
 	}
 	for _, cookie := range []string{"", token, session.New()} {
-		if request("GET", public, cookie, 200) != `{"passkey":false,"password":true,"password_reset":false,"providers":[],"signup":true}` {
+		if request("GET", public, cookie, 200) != `{"email_sign_in":false,"passkey":false,"password":true,"password_reset":false,"providers":[],"signup":true}` {
 			t.Fatal("public projection")
 		}
 	}
@@ -2078,5 +2078,120 @@ func checkServingOIDC(t *testing.T, base *Service, g Grant) {
 			}
 			must(t, s.UnlinkOIDC(t.Context(), "demo", "person", g.Token, g.CSRF, CredentialProof{}))
 		})
+	}
+}
+
+type gatedEmailStore struct {
+	Store
+	MailStore
+	EmailSignInStore
+	entered, release chan struct{}
+}
+
+func (g gatedEmailStore) ResolveEmailSignIn(ctx context.Context, key string) (Account, error) {
+	close(g.entered)
+	<-g.release
+	return g.EmailSignInStore.ResolveEmailSignIn(ctx, key)
+}
+
+func TestEmailSignInHTTP(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := NewPostgres(database(t))
+	cfg := config(store)
+	b := new(mailbox)
+	base, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	s := emailService(t, base, b)
+	const origin = "https://example.org"
+	const path = "/v1/email-sign-ins"
+	const address = `{"email":"reader@example.org"}`
+	call := func(s *Service, method, url, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		h, err := s.Handler(origin, "__Host-sid", "__Host-proof")
+		must(t, err)
+		r := httptest.NewRequest(method, url, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status || status != 200 && w.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("%s %s got %d or unexpected cookie", method, url, w.Code)
+		}
+		return w
+	}
+	call(s, "POST", path, `{"email":"bad"}`, 400)
+	call(s, "POST", path+"/confirm", `{"token":"bad"}`, 400)
+	reference := call(base, "POST", path, address, 202)
+	request := func(s *Service) {
+		t.Helper()
+		w := call(s, "POST", path, address, 202)
+		if w.Body.Len() != 0 || reference.Body.Len() != 0 || !reflect.DeepEqual(reference.Header(), w.Header()) {
+			t.Fatal("request disclosed eligibility")
+		}
+	}
+	for _, reason := range []string{"limit", "full", "denied", "closed"} {
+		local := *s
+		local.cfg.Allow = func(context.Context, string) bool { return reason != "limit" }
+		local.cfg.Admit = func(context.Context, Account) bool { return reason != "denied" }
+		local.policy.DisableSignup = reason == "closed"
+		mc := b.config(ctx)
+		if reason == "full" {
+			mc.Submit = func(func(context.Context)) bool { return false }
+		}
+		svc, err := local.WithMail(mc)
+		must(t, err)
+		request(svc)
+		if reason == "limit" {
+			call(svc, "POST", path+"/confirm", `{"token":"bad"}`, 429)
+		}
+	}
+	if len(b.messages) != 0 {
+		t.Fatal("suppressed delivery")
+	}
+	var codes RecoveryCodes
+	for i := range 2 {
+		gate := gatedEmailStore{store, store.(MailStore), store.(EmailSignInStore), make(chan struct{}), make(chan struct{})}
+		done := make(chan struct{})
+		mc := b.config(ctx)
+		mc.Submit = func(job func(context.Context)) bool {
+			go func() { job(ctx); close(done) }()
+			<-gate.entered
+			return true
+		}
+		worker, err := NewWithMail(config(gate), mc)
+		must(t, err)
+		enabled, err := worker.WithEmailSignIn()
+		must(t, err)
+		request(enabled)
+		close(gate.release)
+		<-done
+		link := b.take(t, EmailSignIn, factorEmail)
+		body := `{"token":"` + link.Token + `"}`
+		call(s, "GET", path+"/confirm", "", 405)
+		if i == 0 {
+			w := call(s, "POST", path+"/confirm", body, 200)
+			cookies := w.Result().Cookies()
+			if len(cookies) != 2 {
+				t.Fatal("missing session cookies")
+			}
+			if !cookies[0].HttpOnly {
+				cookies[0], cookies[1] = cookies[1], cookies[0]
+			}
+			codes = confirmForDeletion(t, s, Grant{Token: cookies[0].Value, CSRF: cookies[1].Value})
+		} else {
+			w := call(s, "POST", path+"/confirm", body, 202)
+			var ch api.Challenge
+			must(t, json.Unmarshal(w.Body.Bytes(), &ch))
+			if ch.Challenge == "" || !ch.ExpiresAt.Equal(cfg.Clock.Now().Add(5*time.Minute)) {
+				t.Fatal("missing challenge")
+			}
+			complete := call(s, "POST", "/v1/sessions/complete", `{"challenge":"`+ch.Challenge+`","recovery_code":"`+codes.Codes[0]+`"}`, 200)
+			if len(complete.Result().Cookies()) != 2 {
+				t.Fatal("missing cookies after factor")
+			}
+			b.take(t, NewSignIn, factorEmail)
+		}
+		call(s, "POST", path+"/confirm", body, 400)
 	}
 }
