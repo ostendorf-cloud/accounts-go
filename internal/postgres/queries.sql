@@ -464,6 +464,9 @@ DELETE FROM public.microsoft_identity_imports WHERE id=$1;
 -- name: IdentityExists :one
 SELECT EXISTS(SELECT 1 FROM public.oidc_identities WHERE issuer=$1 AND subject=$2);
 
+-- name: LockEmailProposal :exec
+SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(email_key)::text, 0));
+
 -- name: EmailOwner :one
 SELECT id,email,email_verified_at,deleted_at FROM public.accounts WHERE email_key=$1;
 

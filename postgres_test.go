@@ -1614,3 +1614,49 @@ func TestEmailSignInUpgrade(t *testing.T) {
 	must(t, Migrate(ctx, pool))
 	must(t, Migrate(ctx, pool))
 }
+
+func TestEmailProposalDuringSignup(t *testing.T) {
+	t.Parallel()
+	pool := database(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	store := postgresStore{pool}
+	clock := config(store).Clock
+	now := clock.Now()
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer tx.Rollback(t.Context())
+	owner := uuid.New()
+	n, err := db.New(tx).CreateEmailAccount(ctx, db.CreateEmailAccountParams{
+		ID: owner, Email: factorEmail, EmailKey: factorEmail, CreatedAt: now,
+	})
+	must(t, err)
+	if n != 1 {
+		t.Fatal("address already taken")
+	}
+	target := EmailSignInTarget{Account{uuid.New(), factorEmail}, factorEmail, true}
+	link := MailLink{Purpose: EmailSignIn, Digest: [32]byte{1}, CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
+	result := make(chan error, 1)
+	go func() { result <- store.IssueEmailSignIn(ctx, target, uuid.New(), link, clock) }()
+	// Keep the claim open until the issuing transaction waits for it.
+	for {
+		select {
+		case err := <-result:
+			t.Fatalf("issuance finished before the claim committed: %v", err)
+		default:
+		}
+		var waiting bool
+		const blocked = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))"
+		must(t, pool.QueryRow(ctx, blocked, tx.Conn().PgConn().PID()).Scan(&waiting))
+		if waiting {
+			break
+		}
+	}
+	must(t, tx.Commit(ctx))
+	issueErr := <-result
+	_, err = pool.Exec(ctx, "UPDATE accounts SET email=$2,email_key=$2 WHERE id=$1", owner, "moved@example.org")
+	must(t, err)
+	_, err = store.EmailSignInCandidate(ctx, link.Digest, now)
+	expectError(t, err, ErrUnauthorized)
+	expectError(t, issueErr, ErrUnauthorized)
+}

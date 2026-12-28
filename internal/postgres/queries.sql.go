@@ -1465,6 +1465,15 @@ func (q *Queries) LockEmailOwner(ctx context.Context, emailKey string) (LockEmai
 	return i, err
 }
 
+const lockEmailProposal = `-- name: LockEmailProposal :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+func (q *Queries) LockEmailProposal(ctx context.Context, emailKey string) error {
+	_, err := q.db.Exec(ctx, lockEmailProposal, emailKey)
+	return err
+}
+
 const lockFactor = `-- name: LockFactor :one
 SELECT id,session_id,key_version,secret_ciphertext,pending_expires_at,confirmed_at,last_used_step,failed_attempts,locked_until
 FROM public.totp_enrollments WHERE account_id=$1 AND retired_at IS NULL FOR UPDATE

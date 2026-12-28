@@ -57,6 +57,9 @@ func (p postgresStore) IssueEmailSignIn(ctx context.Context, t EmailSignInTarget
 		param := db.SaveEmailSignInParams{ID: id, Email: t.Email, EmailKey: t.EmailKey, TokenHash: l.Digest[:], CreatedAt: l.CreatedAt, ExpiresAt: l.ExpiresAt}
 		owner := pgtype.UUID{Bytes: t.ID, Valid: true}
 		if t.Signup {
+			if err := q.LockEmailProposal(ctx, t.EmailKey); err != nil {
+				return err
+			}
 			param.ProposedID = owner
 		} else {
 			param.AccountID = owner
@@ -68,7 +71,7 @@ func (p postgresStore) IssueEmailSignIn(ctx context.Context, t EmailSignInTarget
 		if n == 0 || !clock.Now().Before(l.ExpiresAt) {
 			return ErrUnauthorized
 		}
-		// A concurrent signup may have committed while the upsert waited.
+		// A concurrent signup may have committed while the address lock waited.
 		if t.Signup {
 			_, err = q.EmailOwner(ctx, t.EmailKey)
 			if err == nil {

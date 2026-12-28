@@ -40,6 +40,10 @@ CREATE INDEX IF NOT EXISTS email_sign_ins_expiry ON public.email_sign_ins(expire
 CREATE FUNCTION public.accounts_go_invalidate_email_sign_ins() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    -- Match LockEmailProposal even when there is no proof row to update.
+    IF NEW.email_key IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(NEW.email_key, 0));
+    END IF;
     IF NEW.deleted_at IS NOT NULL THEN
         DELETE FROM public.email_sign_ins WHERE email_key = NEW.email_key AND proposed_id IS NOT NULL;
     END IF;
