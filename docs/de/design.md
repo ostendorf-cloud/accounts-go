@@ -1,9 +1,101 @@
-# Anmeldung mit Authenticator
+# Konten und Sitzungen
+
+## PostgreSQL einrichten
+
+Wähle für alle Server, Hintergrundprozesse und Verwaltungswerkzeuge
+dasselbe Schema. Das lokale Beispiel nutzt einen Pool mit Eigentümerrechten.
+Verwende im Betrieb zwei Pools für dieselbe Datenbank.
+
+```go
+storage := accounts.PostgresConfig{}
+if err := storage.Migrate(ctx, migrationPool); err != nil {
+    return err
+}
+store, err := storage.NewPostgres(pool)
+if err != nil {
+    return err
+}
+```
+
+`Schema` ist ein String. Bleibt er leer, verwendet die Bibliothek
+`accounts_go` und führt die Historie in `accounts_go.accounts_go_version`.
+Bei `accounts.PostgresConfig{Schema: "members"}` liegt die Historie in
+`members.accounts_go_version`. Der Speicher behält das gewählte Schema.
+Die Abfragen ändern den Suchpfad nicht. Verwende für Datenbankfunktionen
+einen vertrauenswürdigen Suchpfad. Die App kann im selben Pool ihre
+eigene Tabelle `public.accounts` weiterverwenden.
+
+Der Name darf 1 bis 42 Zeichen enthalten, damit auch die Namen für den
+Rollback Platz haben. Beginne mit einem kleinen ASCII-Buchstaben. Danach
+sind auch Ziffern und Unterstriche erlaubt. Ausgeschlossen sind Schlüsselwörter
+von PostgreSQL 16, `information_schema`, die Präfixe `pg_` und `ag_rb_`
+sowie Namen, die mit `accounts_go_` beginnen und auf `_rollback` enden.
+Leerzeichen, Anführungszeichen und Punkte sind unzulässig. Die Beispiele
+verwenden das Standardschema. Ersetze bei einem eigenen Schema den Namen
+vor dem Punkt und den Teil `accounts_go` in `ag_rb_accounts_go_<Version>`.
+
+Die Paketfunktionen NewPostgres, Migrate, Rollback und RevokeAccountAPIKeys
+verwenden wie `accounts.PostgresConfig{Schema: "public"}` das Schema
+`public`, die Historie `public.accounts_go_version` und die bisherigen
+Rollback-Namen aus der Tabelle unten. Ein anderes Schema erhält bei
+Migrate eigene Tabellen. Die Daten bleiben im bisherigen Schema.
+Führe Migrationen nacheinander aus. Migrate holt auch ältere Versionen nach.
+Stoppe vor Rollback den Datenverkehr und die Hintergrundprozesse. Jeder
+Aufruf nimmt eine Migration zurück. Starte erst wieder, wenn Migrate alle
+Tabellen wiederhergestellt hat und die Prüfung der Faktoren aktiv ist.
+
+### Datenbankrollen
+
+Die App richtet die Rollen ein. Der Eigentümer braucht CREATE auf der
+Datenbank, damit er das gewählte Schema und die Rollback-Schemas anlegen
+kann. Nur er darf dort Objekte anlegen.
+
+```sql
+GRANT CREATE ON DATABASE example TO accounts_owner;
+```
+
+Gib accounts_owner bei der bisherigen Installation auch CREATE und USAGE
+auf public. Führe vor dem Start als accounts_owner zuerst Migrate aus und
+vergib dann [die Rechte für accounts_app](../serve.sql). Die Rolle erhält
+USAGE auf dem Schema und die nötigen Rechte pro Tabelle. Vergib Rechte für
+App-Tabellen getrennt. Prüfe vor dem Start und nach jedem Upgrade auch
+geerbte Rechte und Standardrechte. Die App darf weder DDL ausführen noch
+auf Historie, Sequenz oder Rollback-Schemas zugreifen, auch nicht über
+PUBLIC. Verschobene Tabellen behalten ihre Rechte. Vergib Rechte für neue
+Tabellen einzeln, ohne pauschale Standardrechte.
+
+### Bestehende Tabellen verschieben
+
+1. Stoppe alle Server, Hintergrundprozesse und Migrationsjobs. Sichere
+   die Datenbank und prüfe, ob du sie wiederherstellen kannst. Gleiche
+   Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
+   Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
+   die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
+   aufhebt und die Datenbank auf Version 20261228135800 bringt.
+2. Führe im Hauptverzeichnis als Eigentümer
+   `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
+   muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
+   Sie verschiebt die aufgeführten Tabellen samt Indizes und Constraints
+   und prüft vor dem Commit die Objektkennungen der Tabellen und der
+   Sequenz. Brich bei Fehlern die offene Transaktion ab und behebe die
+   Ursache vor dem nächsten Versuch.
+3. Vergib die Rechte für accounts_app und prüfe Historie, Fremdschlüssel
+   der App, Anmeldung und eine bestehende Sitzung. Stelle vor dem Start
+   alle Aufrufer samt Transaktionsfunktionen gemeinsam auf den Nullwert um.
+4. Stoppe für den Rückweg erneut alle Dienste und Jobs. Solange alle
+   ursprünglichen Namen frei sind, verschiebe die Tabellen einschließlich
+   der Historie in einer Transaktion zurück. Führe dafür
+   `ALTER TABLE accounts_go.accounts SET SCHEMA public` entsprechend für
+   jede Tabelle aus. Prüfe vor dem Commit Rechte und Objektkennungen.
+   Stelle alle Aufrufer zusammen zurück. Wenn das scheitert, brich die
+   Transaktion ab und spiele vor dem Start die Sicherung ein.
+
+## Anmeldung mit Authenticator
 
 1. Führe Migrate aus, bevor du die neue Version startest. Aktualisiere alle
    Server und Clients, bevor du die Einrichtung freigibst. Reserviere
-   public.totp_enrollments, public.totp_recovery_codes, public.totp_challenges
-   und accounts_go_totp_rollback für die Bibliothek.
+   accounts_go.totp_enrollments, accounts_go.totp_recovery_codes, accounts_go.totp_challenges
+   und ag_rb_accounts_go_20261227101552 für die Bibliothek.
 2. Übergib NewWithTOTP den Aussteller (Issuer, etwa `Example`), die aktuelle
    Schlüsselversion (CurrentVersion, etwa `v1`) und die Funktion Key. Alle
    drei Angaben sind Pflicht. Key muss parallele Zugriffe erlauben und für
@@ -140,8 +232,8 @@ Anbieterverknüpfung bleibt. Sonst erhältst du 409.
 
 ### Richtlinie einführen
 
-Stoppe den Datenverkehr und reserviere public.oidc_identity_emails und
-accounts_go_identity_emails_rollback. Führe Migrate nach der Migration für
+Stoppe den Datenverkehr und reserviere accounts_go.oidc_identity_emails und
+ag_rb_accounts_go_20261228002200. Führe Migrate nach der Migration für
 credential_authorizations aus. Lass auch während der Rücknahme und
 Wiederherstellung keine Anfragen zu. Aktualisiere alle Server, bevor du
 überall dieselben Schalter setzt.
@@ -207,7 +299,7 @@ die Frist auch für die verbleibende Sitzung.
 
 Vor Version 1.0 ändern sich die Aufrufe in Go und die Schnittstellen für
 eigene Speicher. Stoppe den Datenverkehr, reserviere
-public.credential_authorizations und accounts_go_credential_authorizations_rollback
+accounts_go.credential_authorizations und ag_rb_accounts_go_20261227215002
 und führe Migrate aus. Aktualisiere alle Server und Clients gemeinsam.
 Ältere Versionen prüfen die Frist nicht. Bestehende Sitzungen erlauben
 Lesezugriffe, benötigen für Änderungen aber einen Nachweis. Starte offene
@@ -252,19 +344,19 @@ mit je fünf Crockford-Zeichen. Für den Import reichen auch zwei Gruppen.
 Stoppe vor dem Rollback den Datenverkehr. Jeder Schritt verschiebt die
 Tabellen einer Migration in das zugehörige Schema.
 
-| Schritt | Tabellen | Schema |
-| --- | --- | --- |
-| 1 | oidc_returns | accounts_go_oidc_returns_rollback |
-| 2 | account_profiles | accounts_go_account_profiles_rollback |
-| 3 | oidc_identity_emails | accounts_go_identity_emails_rollback |
-| 4 | credential_authorizations | accounts_go_credential_authorizations_rollback |
-| 5 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
-| 6 | api_keys | accounts_go_api_keys_rollback |
-| 7 | account_mail_tokens | accounts_go_mail_rollback |
-| 8 | oidc_identities und oidc_attempts | accounts_go_oidc_rollback |
-| 9 | Passkey-Tabellen | accounts_go_passkey_rollback |
-| 10 | TOTP-Tabellen | accounts_go_totp_rollback |
-| 11 | Basistabellen | accounts_go_rollback |
+| Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
+| --- | --- | --- | --- |
+| 1 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 2 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 3 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 4 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 5 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 6 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 7 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 8 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 9 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 10 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 11 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
 Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
@@ -272,8 +364,8 @@ mit aktivem TOTP bedienen.
 
 ## Passkeys
 
-1. Führe Migrate aus. Reserviere public.passkey_credentials,
-   public.passkey_ceremonies und accounts_go_passkey_rollback. Verwende
+1. Führe Migrate aus. Reserviere accounts_go.passkey_credentials,
+   accounts_go.passkey_ceremonies und ag_rb_accounts_go_20261227104136. Verwende
    pro Speicher eine feste RP-ID, damit die Geräte ihre Passkeys finden.
 2. Rufe nach New oder NewWithTOTP die Methode WithPasskeys auf. Nur der
    zurückgegebene Dienst stellt die Passkey-Routen bereit. Setze wie im
@@ -323,9 +415,12 @@ Konto, prüfe den aktuellen Schlüssel und speichere Zähler und Backup-Status
 mit der Sitzung oder Challenge. Prüfe vor dem zweiten Faktor, ob die Bindung
 in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
 
+Reserviere für OpenID Connect accounts_go.oidc_identities,
+accounts_go.oidc_attempts und ag_rb_accounts_go_20261227111927.
+
 ## Nach der Anmeldung beim Anbieter zur App zurückkehren
 
-Reserviere public.oidc_returns und accounts_go_oidc_returns_rollback.
+Reserviere accounts_go.oidc_returns und ag_rb_accounts_go_20261228135800.
 Führe Migrate aus und aktualisiere alle Server, bevor du die Weiterleitung
 einschaltest. Stoppe vor der Rücknahme den Datenverkehr. Der erste Schritt
 verschiebt die laufenden Vorgänge und Ergebnisse in das geschützte Schema.
@@ -382,8 +477,8 @@ Bereinigung.
 
 ## E-Mails für Benutzerkonten einrichten
 
-1. Führe Migrate aus und reserviere public.account_mail_tokens und
-   accounts_go_mail_rollback. Verwende auf allen Servern dieselben Einstellungen.
+1. Führe Migrate aus und reserviere accounts_go.account_mail_tokens und
+   ag_rb_accounts_go_20261227114539. Verwende auf allen Servern dieselben Einstellungen.
    Rufe NewWithMail auf. Wenn du NewWithTOTP verwendest, rufe anschließend
    WithMail auf und arbeite mit dem zurückgegebenen Dienst weiter.
 2. Übergib im [Beispiel](../../examples/basic/main.go) anstelle von nil
@@ -454,7 +549,7 @@ und alle offenen Nachweise.
 
 ## API-Schlüssel
 
-1. Reserviere public.api_keys und accounts_go_api_keys_rollback. Führe
+1. Reserviere accounts_go.api_keys und ag_rb_accounts_go_20261227135804. Führe
    Migrate aus, bevor du Anfragen zulässt. Aktualisiere alle Instanzen,
    bevor du Schlüssel ausgibst. Ältere Versionen können beim Zurücksetzen
    des Passworts keine Schlüssel widerrufen. Rollback verschiebt die Tabelle
@@ -489,7 +584,7 @@ und alle offenen Nachweise.
    Präfix und die Regeln für die Scopes bei. Importiere keinen Klartext.
 
 Wenn du als Betreiber ein Passwort zurücksetzt, sperre zuerst das Konto.
-Ändere das Passwort, beende die Sitzungen und rufe RevokeAccountAPIKeys
+Ändere das Passwort, beende die Sitzungen und rufe `storage.RevokeAccountAPIKeys(ctx, tx, id, now)`
 in derselben pgx-Transaktion auf. Brich die Transaktion bei einem Fehler ab.
 Die Schlüsselausgabe aktualisiert die Kontozeile. Meldet PostgreSQL einen
 Serialisierungsfehler (SQLSTATE 40001), wiederhole die gesamte Transaktion
@@ -515,8 +610,8 @@ Berechtigung in der Transaktion erneut und warte vor dem Aufräumen auf
 laufende Schreibzugriffe.
 
 1. Führe Migrate aus, bevor du die Funktion aktivierst. Reserviere
-   public.account_deletions, public.deletion_challenges und
-   accounts_go_account_deletions_rollback. Verwende den Dienst, den
+   accounts_go.account_deletions, accounts_go.deletion_challenges und
+   ag_rb_accounts_go_20261227173200. Verwende den Dienst, den
    WithDeletion zurückgibt. Ohne DeletionConfig.Cleanup und DeletionStore
    bleiben die Routen abgeschaltet. NewPostgres implementiert DeletionStore.
    Konfiguriere die Faktoren auf allen Instanzen gleich.
@@ -579,7 +674,7 @@ Betrieb fortsetzt.
 
 ## Profile aktivieren
 
-1. Reserviere public.account_profiles und accounts_go_account_profiles_rollback.
+1. Reserviere accounts_go.account_profiles und ag_rb_accounts_go_20261228134532.
    Rufe Migrate auf, bevor du Profile aktivierst. Bestehende Konten bleiben
    unverändert. Stoppe vor der Rücknahme den Datenverkehr und die
    Löschaufträge, bis die Tabellen wiederhergestellt sind.
@@ -632,7 +727,7 @@ geprüften Namen und den Importzeitpunkt an diese Anweisung. Brich die
 Transaktion bei Fehlern ab.
 
 ```sql
-INSERT INTO public.account_profiles
+INSERT INTO accounts_go.account_profiles
     (id, account_id, display_name, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $4);
 ```

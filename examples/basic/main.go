@@ -81,11 +81,16 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 		return err
 	}
 	defer pool.Close()
-	if err := accounts.Migrate(ctx, pool); err != nil {
+	storage := accounts.PostgresConfig{}
+	if err := storage.Migrate(ctx, pool); err != nil {
+		return err
+	}
+	store, err := storage.NewPostgres(pool)
+	if err != nil {
 		return err
 	}
 	s, err := service(accounts.Config{
-		Store: accounts.NewPostgres(pool), Clock: clock{}, Lifetime: time.Hour,
+		Store: store, Clock: clock{}, Lifetime: time.Hour,
 		Admit: func(context.Context, accounts.Account) bool { return true },
 		Allow: new(budget).allow,
 	})
