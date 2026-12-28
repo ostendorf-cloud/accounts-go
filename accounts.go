@@ -42,6 +42,7 @@ type Config struct {
 
 // Service manages accounts and sessions. Use New to construct one.
 type Service struct {
+	profiles *profileService
 	policy   SignInPolicy
 	deletion *deletionService
 	keys     *apiKeyService

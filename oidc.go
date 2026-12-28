@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
@@ -61,6 +62,7 @@ func (s *oidcService) usableIssuers(now time.Time) []string {
 }
 
 type provider struct {
+	profileScope bool
 	OIDCProvider
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
@@ -90,7 +92,7 @@ func (p OIDCProvider) usable(now time.Time) bool {
 // Configure each issuer once. Use a distinct __Host- cookie for all attempts.
 func (s *Service) WithOIDC(ctx context.Context, cookie string, providers ...OIDCProvider) (*Service, error) {
 	store, ok := s.cfg.Store.(OIDCStore)
-	if !ok || len(providers) == 0 || !hostCookie(cookie) || s.passkeys != nil && s.passkeys.cookie == cookie {
+	if s.profiles != nil && s.profiles.seed == nil || !ok || len(providers) == 0 || !hostCookie(cookie) || s.passkeys != nil && s.passkeys.cookie == cookie {
 		return nil, ErrInvalid
 	}
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -148,10 +150,11 @@ func discover(ctx context.Context, c OIDCProvider, clock Clock) (*provider, erro
 		return nil, ErrInvalid
 	}
 	var meta struct {
-		Keys       string   `json:"jwks_uri"`
-		Methods    []string `json:"code_challenge_methods_supported"`
-		Auth       []string `json:"token_endpoint_auth_methods_supported"`
-		Algorithms []string `json:"id_token_signing_alg_values_supported"`
+		Scopes     json.RawMessage `json:"scopes_supported"`
+		Keys       string          `json:"jwks_uri"`
+		Methods    []string        `json:"code_challenge_methods_supported"`
+		Auth       []string        `json:"token_endpoint_auth_methods_supported"`
+		Algorithms []string        `json:"id_token_signing_alg_values_supported"`
 	}
 	ep := d.Endpoint()
 	if d.Claims(&meta) != nil || !secureURL(meta.Keys) || !secureURL(ep.AuthURL) || !secureURL(ep.TokenURL) {
@@ -162,6 +165,8 @@ func discover(ctx context.Context, c OIDCProvider, clock Clock) (*provider, erro
 		meta.Algorithms != nil && !slices.Contains(meta.Algorithms, oidc.RS256) {
 		return nil, ErrInvalid
 	}
+	var scopes []string
+	p.profileScope = c.Issuer != appleIssuer && json.Unmarshal(meta.Scopes, &scopes) == nil && slices.Contains(scopes, "profile")
 	ep.AuthStyle = style
 	p.oauth = oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, RedirectURL: c.RedirectURI, Endpoint: ep, Scopes: []string{"openid", "email"}}
 	p.binding = sha256.Sum256([]byte(strings.Join([]string{ep.AuthURL, ep.TokenURL, meta.Keys, c.AuthMethod}, "\x00")))
@@ -287,6 +292,9 @@ func (s *Service) startOIDC(ctx context.Context, id, token string, csrf *string,
 	if err := s.oidc.SaveAttempt(ctx, a, c, h, s.cfg.Clock, op, auth); err != nil {
 		return OIDCStart{}, time.Time{}, factorError(err)
 	}
+	if kind == "login" && s.profiles != nil && p.profileScope {
+		opts = append(opts, oauth2.SetAuthURLParam("scope", "openid email profile"))
+	}
 	return OIDCStart{p.oauth.AuthCodeURL(state, opts...), browser}, a.ExpiresAt, nil
 }
 
@@ -320,7 +328,7 @@ func (s *Service) finishOIDC(ctx context.Context, id string, a OIDCAttempt, code
 	if code == "" || len(code) > 4096 || a.Provider != id || a.Config != p.binding || a.Issuer != p.Issuer || a.ClientID != p.ClientID || a.RedirectURI != p.RedirectURI || !p.usable(s.cfg.Clock.Now()) {
 		return Grant{}, ErrUnauthorized
 	}
-	i, email, err := p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock)
+	i, email, name, err := p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock)
 	if err != nil {
 		return Grant{}, ErrUnauthorized
 	}
@@ -357,28 +365,28 @@ func (s *Service) finishOIDC(ctx context.Context, id string, a OIDCAttempt, code
 	if a.Kind != "login" {
 		return Grant{}, ErrUnauthorized
 	}
-	return s.identityLogin(ctx, i, email)
+	return s.identityLogin(ctx, i, email, name)
 }
 
-func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock) (Identity, string, error) {
+func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock) (Identity, string, *string, error) {
 	var opts []oauth2.AuthCodeOption
 	if p.Issuer != appleIssuer {
 		if a.Method != "S256" || a.Verifier == nil || *a.Verifier == "" {
-			return Identity{}, "", ErrUnauthorized
+			return Identity{}, "", nil, ErrUnauthorized
 		}
 		opts = append(opts, oauth2.VerifierOption(*a.Verifier))
 	} else if a.Method != "apple" || a.Verifier != nil {
-		return Identity{}, "", ErrUnauthorized
+		return Identity{}, "", nil, ErrUnauthorized
 	}
 	// A code is single-use. Never retry an exchange.
 	t, err := p.oauth.Exchange(ctx, code, opts...)
 	if err != nil {
-		return Identity{}, "", ErrUnauthorized
+		return Identity{}, "", nil, ErrUnauthorized
 	}
 	raw, _ := t.Extra("id_token").(string)
 	token, err := p.verifier.Verify(ctx, raw)
 	if err != nil || token.Issuer != p.Issuer || !clock.Now().Before(token.Expiry) || strings.TrimSpace(token.Subject) == "" || strings.ContainsRune(token.Subject, 0) || sha256.Sum256([]byte(token.Nonce)) != a.Nonce {
-		return Identity{}, "", ErrUnauthorized
+		return Identity{}, "", nil, ErrUnauthorized
 	}
 	var claims struct {
 		Party  json.RawMessage `json:"azp"`
@@ -386,7 +394,7 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 		Email  json.RawMessage `json:"email"`
 	}
 	if token.Claims(&claims) != nil || p.tenant != "" && claims.Tenant != p.tenant {
-		return Identity{}, "", ErrUnauthorized
+		return Identity{}, "", nil, ErrUnauthorized
 	}
 	if a.Kind == "deletion" || a.Kind == "credential" {
 		var auth struct {
@@ -394,21 +402,43 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 		}
 		now := clock.Now()
 		if a.CreatedAt.IsZero() || !now.Before(a.ExpiresAt) || token.Claims(&auth) != nil || auth.Time <= 0 || time.Unix(auth.Time, 0).Before(a.CreatedAt) || auth.Time > now.Unix() {
-			return Identity{}, "", ErrUnauthorized
+			return Identity{}, "", nil, ErrUnauthorized
 		}
 	}
 	var party string
 	if (claims.Party != nil || len(token.Audience) > 1) && (json.Unmarshal(claims.Party, &party) != nil || party != p.ClientID) {
-		return Identity{}, "", ErrUnauthorized
+		return Identity{}, "", nil, ErrUnauthorized
 	}
 	var email string
 	if json.Unmarshal(claims.Email, &email) != nil {
 		email = ""
 	}
-	return Identity{p.Issuer, token.Subject}, strings.TrimSpace(email), nil
+	var name *string
+	if a.Kind == "login" {
+		name = providerDisplayName(token)
+	}
+	return Identity{p.Issuer, token.Subject}, strings.TrimSpace(email), name, nil
 }
 
-func (s *Service) identityLogin(ctx context.Context, i Identity, email string) (Grant, error) {
+func providerDisplayName(token *oidc.IDToken) *string {
+	// OIDC claim names are case-sensitive. Struct decoding also matches "Name".
+	var claims map[string]json.RawMessage
+	if token.Claims(&claims) != nil {
+		return nil
+	}
+	raw := claims["name"]
+	var value string
+	if !jsontext.Value(raw).IsValid() || json.Unmarshal(raw, &value) != nil {
+		return nil
+	}
+	name, err := ValidateDisplayName(value)
+	if err != nil {
+		return nil
+	}
+	return &name
+}
+
+func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string) (Grant, error) {
 	c, err := s.oidc.Owner(ctx, i)
 	create := errors.Is(err, ErrUnauthorized)
 	if create {
@@ -428,6 +458,9 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string) (
 	}
 	return s.issue(ctx, !create, c, func(ctx context.Context, c Credential, g Session) error {
 		if create {
+			if s.profiles != nil {
+				return s.profiles.seed.CreateIdentityWithProfile(ctx, c, i, email, g, name)
+			}
 			return s.oidc.CreateIdentity(ctx, c, i, email, g)
 		}
 		challenge := session.New()

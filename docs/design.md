@@ -245,15 +245,16 @@ Stop traffic before rollback. Each rollback moves one group of tables.
 
 | Step | Tables | Schema |
 | --- | --- | --- |
-| 1 | oidc_identity_emails | accounts_go_identity_emails_rollback |
-| 2 | credential_authorizations | accounts_go_credential_authorizations_rollback |
-| 3 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
-| 4 | api_keys | accounts_go_api_keys_rollback |
-| 5 | account_mail_tokens | accounts_go_mail_rollback |
-| 6 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
-| 7 | Passkey tables | accounts_go_passkey_rollback |
-| 8 | TOTP tables | accounts_go_totp_rollback |
-| 9 | Foundation tables | accounts_go_rollback |
+| 1 | account_profiles | accounts_go_account_profiles_rollback |
+| 2 | oidc_identity_emails | accounts_go_identity_emails_rollback |
+| 3 | credential_authorizations | accounts_go_credential_authorizations_rollback |
+| 4 | account_deletions, deletion_challenges | accounts_go_account_deletions_rollback |
+| 5 | api_keys | accounts_go_api_keys_rollback |
+| 6 | account_mail_tokens | accounts_go_mail_rollback |
+| 7 | oidc_identities and oidc_attempts | accounts_go_oidc_rollback |
+| 8 | Passkey tables | accounts_go_passkey_rollback |
+| 9 | TOTP tables | accounts_go_totp_rollback |
+| 10 | Foundation tables | accounts_go_rollback |
 
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
@@ -342,7 +343,8 @@ Google uses `https://accounts.google.com`. For Keycloak use the realm issuer,
 for example `https://id.example.org/realms/work`. Microsoft requires a
 separate `https://login.microsoftonline.com/<tenant-uuid>/v2.0` issuer
 per allowed tenant. Check the tenant and signing key issuer. Microsoft
-email needs independent confirmation through a mailbox link. Sign-in requests only openid and email. Calendar access needs
+email needs independent confirmation through a mailbox link. By default, sign-in requests openid
+and email. Calendar access needs
 separate consent.
 
 Apple uses `https://appleid.apple.com`, `client_secret_post` and a signed
@@ -501,3 +503,53 @@ An earlier deleted_at flag alone never queues work. To roll back, stop
 traffic and workers first. Rollback moves deletion state and in-progress
 deletion ceremonies into the restricted schema. Run Migrate to restore
 them before resuming traffic and cleanup.
+
+## Enable profiles
+
+1. Reserve public.account_profiles and accounts_go_account_profiles_rollback.
+   Run Migrate before enabling profiles. Existing accounts keep their data.
+   Stop traffic and cleanup workers throughout rollback and restore.
+2. Keep the service returned by WithProfiles. Pass a policy that checks the
+   viewer against the target UUID on every picture request. The
+   [example](../examples/basic/main.go) allows only the owner.
+   With OIDC, login also requests the profile scope when discovery lists it,
+   except for Apple. This can prompt for consent. Only a new account takes
+   a valid name from the verified ID token. Later logins and links leave
+   the name alone. The library ignores provider pictures.
+3. Read `/v1/accounts/current/profile` under your mount point with the session
+   cookie. Render the name as text. For null, show the full email address,
+   including the domain. Profile.Label implements this fallback.
+4. Send `{"display_name":"Ada"}` as JSON by PUT to the same URL.
+   Send `{"display_name":null}` to clear it. For each write send the trusted
+   Origin, both cookies and the CSRF cookie value in `X-CSRF-Token`.
+5. PUT raw image bytes to the profile URL plus `/picture` with the matching
+   media type from the [contract](../api/openapi.yaml). DELETE there to clear
+   it. Each write returns the profile. For a null picture_version, draw
+   initials locally. Otherwise load
+   `/v1/accounts/{account_id}/pictures/{picture_version}` under the same
+   mount. The JPEG contains only the centered crop on white. Revalidate
+   with If-None-Match. Replacement and removal retire the old URL.
+   Limit concurrent picture uploads in the app. Decoding one image can
+   use more than 100 MiB of memory.
+6. Authorize the app's export before calling ExportProfile with the UUID.
+   Include DisplayName and JPEG from that single read. Disabled accounts
+   disappear from reads immediately. Final cleanup deletes the profile.
+
+Implement ProfileStore for custom storage. Lock the active account and then
+the session. Check owner, expiry and revocation under lock. Update only the
+requested fields and return the resulting profile in the same transaction.
+Match the active target and current version before returning any bytes.
+With OIDC, implement ProfileIdentityStore to commit a new account, optional
+name, identity and session together.
+
+For imports, leave absent names unset. Run ValidateDisplayName before
+inserting a supplied name. It rejects controls before trimming and accepts
+1 to 100 Unicode code points after trimming. Inside the account transaction,
+bind a new UUIDv7, the account UUID, the validated name and the import time
+to this statement. Abort the transaction on error.
+
+```sql
+INSERT INTO public.account_profiles
+    (id, account_id, display_name, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $4);
+```

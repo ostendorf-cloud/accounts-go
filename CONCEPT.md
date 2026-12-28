@@ -33,6 +33,11 @@ ten minutes by default. Signup counts. Apps can set a different interval.
 After that interval, people prove an existing credential and meet the current
 factor policy for each change. A change to the authenticator ends the interval.
 
+Apps can enable display names and profile pictures. People can edit or
+clear either field. A new provider account can start with a name from
+the provider. The app decides who can see each picture and includes
+profile data in its own exports.
+
 Signed-in users can create, list and revoke scoped API keys. Creation
 shows the secret once. The app decides which channels and permissions a
 scope allows. A key cannot start a session or manage accounts or keys.

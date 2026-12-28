@@ -1521,3 +1521,165 @@ func TestHTTPRouteGuards(t *testing.T) {
 		})
 	}
 }
+
+type profileFixture struct {
+	Store
+	users   map[[32]byte]Account
+	proof   [32]byte
+	profile Profile
+	data    []byte
+}
+
+func (f *profileFixture) Active(_ context.Context, h [32]byte, _ time.Time) (Credential, [32]byte, error) {
+	a, ok := f.users[h]
+	if !ok {
+		return Credential{}, [32]byte{}, ErrUnauthorized
+	}
+	return Credential{Account: a}, f.proof, nil
+}
+
+func (f *profileFixture) ReadProfile(_ context.Context, id uuid.UUID) (Profile, error) {
+	if id != f.profile.ID {
+		return Profile{}, ErrUnauthorized
+	}
+	return f.profile, nil
+}
+
+func (f *profileFixture) ReadPicture(_ context.Context, id, v uuid.UUID) ([]byte, error) {
+	if id != f.profile.ID || f.profile.PictureVersion == nil || *f.profile.PictureVersion != v {
+		return nil, ErrPictureMissing
+	}
+	return f.data, nil
+}
+
+func (f *profileFixture) ExportProfile(ctx context.Context, id uuid.UUID) (ProfileExport, error) {
+	p, err := f.ReadProfile(ctx, id)
+	return ProfileExport{p.DisplayName, f.data}, err
+}
+
+func (f *profileFixture) SaveDisplayName(ctx context.Context, c Credential, _ [32]byte, _ Clock, n *string) (Profile, error) {
+	if c.ID != f.profile.ID {
+		return Profile{}, ErrUnauthorized
+	}
+	f.profile.DisplayName = n
+	return f.ReadProfile(ctx, c.ID)
+}
+
+func (f *profileFixture) SavePicture(ctx context.Context, c Credential, _ [32]byte, _ Clock, b []byte, v *uuid.UUID) (Profile, error) {
+	if c.ID != f.profile.ID {
+		return Profile{}, ErrUnauthorized
+	}
+	f.profile.PictureVersion = v
+	f.data = b
+	return f.ReadProfile(ctx, c.ID)
+}
+
+func TestProfileHTTP(t *testing.T) {
+	t.Parallel()
+	owner, viewer, csrf := session.New(), session.New(), session.New()
+	a, _ := session.Digest(owner)
+	b, _ := session.Digest(viewer)
+	proof, _ := session.Digest(csrf)
+	user := Account{uuid.New(), "owner@example.org"}
+	f := &profileFixture{users: map[[32]byte]Account{a: user, b: {uuid.New(), "viewer@example.org"}}, proof: proof, profile: Profile{Account: user}}
+	cfg := config(f)
+	admit, visible := true, true
+	cfg.Admit = func(context.Context, Account) bool { return admit }
+	base, err := New(cfg)
+	must(t, err)
+	h, err := base.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	const path = "/v1/accounts/current/profile"
+	const upload = path + "/picture"
+	origin, header, tag := appOrigin, csrf, ""
+	request := func(token, method, url string, data []byte, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, url, bytes.NewReader(data))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("X-CSRF-Token", header)
+		req.Header.Set("Content-Type", "application/json")
+		if url == upload {
+			req.Header.Set("Content-Type", "image/png")
+			req.ContentLength = -1
+		}
+		if tag != "" {
+			req.Header.Set("If-None-Match", tag)
+		}
+		req.AddCookie(&http.Cookie{Name: "__Host-sid", Value: token})
+		req.AddCookie(&http.Cookie{Name: "__Host-proof", Value: csrf})
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != status {
+			t.Fatalf("%s %s got %d want %d", method, url, res.Code, status)
+		}
+		if status == 304 || status == 200 && strings.Contains(url, "/pictures/") {
+			if res.Header().Get("Vary") != "Cookie" || res.Header().Get("Cache-Control") != "private, no-cache" || res.Header().Get("ETag") != "\""+f.profile.PictureVersion.String()+"\"" || res.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatal("picture headers")
+			}
+		} else if res.Header().Get("Cache-Control") != "no-store" || res.Header().Get("ETag") != "" {
+			t.Fatal("cacheable profile or failure")
+		}
+		return res
+	}
+	request(owner, "GET", path, nil, 404)
+	s, err := base.WithProfiles(func(ctx context.Context, v Account, target uuid.UUID) bool {
+		return visible && selfOnly(ctx, v, target)
+	})
+	must(t, err)
+	h, err = s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	request("", "GET", path, nil, 401)
+	first := request(owner, "GET", path, nil, 200)
+	if !strings.Contains(first.Body.String(), `"display_name":null`) || !strings.Contains(first.Body.String(), `"picture_version":null`) {
+		t.Fatal("missing null fields")
+	}
+	for _, bad := range []string{"{}", `{"display_name":null,"display_name":"a"}`, `{"display_name":"\t "}`, `{"display_name":"\ud800"}`, "{\"display_name\":\"\xff\"}"} {
+		request(owner, "PUT", path, []byte(bad), 400)
+	}
+	request(owner, "PUT", path, []byte(`{"display_name":" Ada "}`), 200)
+	request(owner, "PUT", path, []byte(`{"display_name":null}`), 200)
+	if f.profile.DisplayName != nil {
+		t.Fatal("clear")
+	}
+	request(owner, "PUT", path, []byte(`{"display_name":" Ada "}`), 200)
+	photo := testPNG(t)
+	origin = "https://other.example.org"
+	request(owner, "PUT", upload, photo, 403)
+	origin = appOrigin
+	header = "wrong"
+	request(owner, "PUT", upload, photo, 403)
+	header = csrf
+	request("", "PUT", upload, photo, 401)
+	request(owner, "PUT", upload, make([]byte, maxUpload+1), 413)
+	request(owner, "PUT", upload, photo, 200)
+	url := func() string {
+		return "/v1/accounts/" + user.ID.String() + "/pictures/" + f.profile.PictureVersion.String()
+	}
+	old := url()
+	request(owner, "PUT", upload, []byte("broken"), 400)
+	res := request(owner, "GET", old, nil, 200)
+	tag = res.Header().Get("ETag")
+	exported, err := s.ExportProfile(t.Context(), user.ID)
+	must(t, err)
+	if *exported.DisplayName != "Ada" || !bytes.Equal(exported.JPEG, res.Body.Bytes()) || res.Header().Get("Content-Type") != "image/jpeg" || res.Header().Get("Content-Disposition") != "" {
+		t.Fatal("export or JPEG")
+	}
+	if request(owner, "GET", old, nil, 304).Body.Len() != 0 {
+		t.Fatal("304 body")
+	}
+	request(viewer, "GET", old, nil, 404)
+	visible = false
+	request(owner, "GET", old, nil, 404)
+	visible = true
+	admit = false
+	request(owner, "GET", old, nil, 403)
+	admit = true
+	request(owner, "PUT", upload, photo, 200)
+	request(owner, "GET", old, nil, 404)
+	current := url()
+	tag = request(owner, "GET", current, nil, 200).Header().Get("ETag")
+	request(owner, "DELETE", upload, nil, 200)
+	request(owner, "GET", current, nil, 404)
+	delete(f.users, a)
+	request(owner, "GET", current, nil, 401)
+}

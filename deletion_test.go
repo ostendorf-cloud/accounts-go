@@ -3,6 +3,7 @@
 package accounts
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -44,6 +45,10 @@ func TestDeletionLifecycle(t *testing.T) {
 	}}
 	s, err = s.WithDeletion(cleanup)
 	must(t, err)
+	s, err = s.WithProfiles(selfOnly)
+	must(t, err)
+	profile, err := s.PutPicture(ctx, g.Token, g.CSRF, "image/png", bytes.NewReader(testPNG(t)))
+	must(t, err)
 	proof := DeletionProof{Password: factorPassword}
 	exec := func(sql string) { t.Helper(); _, err := pool.Exec(ctx, sql); must(t, err) }
 	exec("ALTER TABLE account_deletions ADD CONSTRAINT refuse CHECK (false)")
@@ -56,6 +61,10 @@ func TestDeletionLifecycle(t *testing.T) {
 	must(t, err)
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
 	must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, proof))
+	_, err = s.ExportProfile(ctx, g.Account.ID)
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.profiles.ReadPicture(ctx, g.Account.ID, *profile.PictureVersion)
+	expectError(t, err, ErrPictureMissing)
 	if calls != 0 {
 		t.Fatal("premature cleanup")
 	}
@@ -78,14 +87,14 @@ func TestDeletionLifecycle(t *testing.T) {
 		t.Fatal("ignored completion failure")
 	}
 	var intact bool
-	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM sessions WHERE revoked_at IS NOT NULL)=2 AND EXISTS(TABLE passkey_credentials) AND EXISTS(SELECT FROM api_keys WHERE revoked_at IS NOT NULL)").Scan(&intact))
+	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM sessions WHERE revoked_at IS NOT NULL)=2 AND EXISTS(TABLE account_profiles) AND EXISTS(TABLE passkey_credentials) AND EXISTS(SELECT FROM api_keys WHERE revoked_at IS NOT NULL)").Scan(&intact))
 	if !intact {
 		t.Fatal("partial cleanup")
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 4 {
+		must(t, Rollback(ctx, pool))
+	}
 	must(t, Migrate(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	must(t, restarted.RunPendingDeletions(ctx))
@@ -95,6 +104,13 @@ func TestDeletionLifecycle(t *testing.T) {
 	}
 	replacement, err := s.Signup(ctx, factorEmail, factorPassword)
 	must(t, err)
+	var retained bool
+	must(t, pool.QueryRow(ctx, "SELECT EXISTS(TABLE account_profiles)").Scan(&retained))
+	fresh, err := s.Profile(ctx, replacement.Token)
+	must(t, err)
+	if retained || fresh.PictureVersion != nil || fresh.DisplayName != nil {
+		t.Fatal("profile survived cleanup")
+	}
 	if replacement.Account.ID == g.Account.ID {
 		t.Fatal("reused old account")
 	}
@@ -422,9 +438,9 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
-	must(t, Rollback(ctx, pool))
+	for range 4 {
+		must(t, Rollback(ctx, pool))
+	}
 	must(t, Migrate(ctx, pool))
 	ch, err := s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, a.Options, 13, 1))
 	must(t, err)

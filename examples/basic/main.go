@@ -92,6 +92,12 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 	if err != nil {
 		return err
 	}
+	s, err = s.WithProfiles(func(_ context.Context, viewer accounts.Account, target uuid.UUID) bool {
+		return viewer.ID == target
+	})
+	if err != nil {
+		return err
+	}
 	s, err = s.WithAPIKeys(accounts.APIKeyConfig{
 		Prefix: "demo_", Limit: 4,
 		Create: func(_ context.Context, _ accounts.Account, scope string, expiry *time.Time) bool {

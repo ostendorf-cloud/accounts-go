@@ -28,7 +28,19 @@ const (
 	tenantID  = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 )
 
+// A map alone would sort "Name" before "name", hiding overwrite bugs.
+type trailingNameClaims struct{ jwt.MapClaims }
+
+func (c trailingNameClaims) MarshalJSON() ([]byte, error) {
+	data, err := json.Marshal(c.MapClaims)
+	if err != nil {
+		return nil, err
+	}
+	return append(data[:len(data)-1], `,"Name":"Other"}`...), nil
+}
+
 type testIssuer struct {
+	trailingName bool
 	key          *rsa.PrivateKey
 	clock        Clock
 	config       OIDCProvider
@@ -43,7 +55,7 @@ func (f *testIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 	var body any
 	switch r.URL.String() {
 	case issuer + "/.well-known/openid-configuration":
-		body = map[string]any{"issuer": issuer, "authorization_endpoint": issuer + "/auth", "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}}
+		body = map[string]any{"issuer": issuer, "authorization_endpoint": issuer + "/auth", "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys", "scopes_supported": []string{"openid", "email", "profile"}, "id_token_signing_alg_values_supported": []string{"RS256"}}
 	case issuer + "/keys":
 		key := jose.JSONWebKey{Key: &f.key.PublicKey, KeyID: "demo", Use: "sig"}
 		data, err := json.Marshal(key)
@@ -79,7 +91,11 @@ func (f *testIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 		for k, v := range f.claims {
 			claims[k] = v
 		}
-		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		var payload jwt.Claims = claims
+		if f.trailingName {
+			payload = trailingNameClaims{claims}
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, payload)
 		token.Header["kid"] = "demo"
 		raw, err := token.SignedString(f.key)
 		if err != nil {
@@ -128,10 +144,15 @@ func testProvider(t *testing.T, s *Service, issuer string) (*Service, *testIssue
 
 func (f *testIssuer) prepare(t *testing.T, raw string) {
 	t.Helper()
+	f.prepareScope(t, raw, "openid email")
+}
+
+func (f *testIssuer) prepareScope(t *testing.T, raw, scope string) {
+	t.Helper()
 	u, err := url.Parse(raw)
 	must(t, err)
 	f.params = u.Query()
-	if f.params.Get("scope") != "openid email" || f.params.Get("nonce") == "" || f.params.Get("nonce") == f.params.Get("state") || f.params.Get("response_type") != "code" {
+	if f.params.Get("scope") != scope || f.params.Get("nonce") == "" || f.params.Get("nonce") == f.params.Get("state") || f.params.Get("response_type") != "code" {
 		t.Fatal("authorization parameters")
 	}
 }
@@ -140,7 +161,11 @@ func (f *testIssuer) login(t *testing.T, s *Service) (Grant, error) {
 	t.Helper()
 	start, err := s.StartOIDC(t.Context(), "demo")
 	must(t, err)
-	f.prepare(t, start.URL)
+	scope := "openid email"
+	if s.profiles != nil && f.config.Issuer != appleIssuer {
+		scope += " profile"
+	}
+	f.prepareScope(t, start.URL, scope)
 	return s.CompleteOIDC(t.Context(), "demo", start.Browser, f.params.Get("state"), "approved")
 }
 
@@ -226,6 +251,9 @@ func TestIdentityLifecycle(t *testing.T) {
 	base, err := NewWithTOTP(cfg, testKeys())
 	must(t, err)
 	s, f := testProvider(t, base, "https://accounts.google.com")
+	s, err = s.WithProfiles(selfOnly)
+	must(t, err)
+	f.claims["name"] = "Provider"
 	g, err := s.Signup(ctx, "new@example.org", factorPassword)
 	must(t, err)
 	_, err = f.login(t, s)
@@ -243,6 +271,11 @@ func TestIdentityLifecycle(t *testing.T) {
 	f.prepare(t, link.URL)
 	linked, err := s.CompleteOIDC(ctx, "demo", link.Browser, f.params.Get("state"), "approved")
 	must(t, err)
+	profile, err := s.Profile(ctx, g.Token)
+	must(t, err)
+	if profile.DisplayName != nil {
+		t.Fatal("link seeded profile")
+	}
 	if linked.Token != "" {
 		t.Fatal("link granted session")
 	}
@@ -526,4 +559,131 @@ func TestDisabledPasswordFallback(t *testing.T) {
 			must(t, err)
 		}
 	}
+}
+
+type profileIssuerStore struct {
+	OIDCStore
+	ProfileStore
+	attempt OIDCAttempt
+	profile Profile
+}
+
+func (m *profileIssuerStore) SaveAttempt(_ context.Context, a OIDCAttempt, _ Credential, _ [32]byte, _ Clock, _ CredentialOperation, _ Authorization) error {
+	m.attempt = a
+	return nil
+}
+
+func (m *profileIssuerStore) TakeAttempt(_ context.Context, id string, state, browser [32]byte, _ time.Time) (OIDCAttempt, error) {
+	a := m.attempt
+	if a.State != state || a.Browser != browser || a.Provider != id {
+		return OIDCAttempt{}, ErrUnauthorized
+	}
+	m.attempt = OIDCAttempt{}
+	return a, nil
+}
+
+func (m *profileIssuerStore) Owner(context.Context, Identity) (Credential, error) {
+	return Credential{}, ErrUnauthorized
+}
+
+func (m *profileIssuerStore) CreateIdentityWithProfile(_ context.Context, c Credential, _ Identity, _ string, _ Session, name *string) error {
+	m.profile = Profile{Account: c.Account, DisplayName: name}
+	return nil
+}
+
+func TestProfileClaims(t *testing.T) {
+	t.Parallel()
+	m := new(profileIssuerStore)
+	base, err := New(config(m))
+	must(t, err)
+	enabled, err := base.WithProfiles(selfOnly)
+	must(t, err)
+	s, f := testProvider(t, enabled, "https://id.example.org")
+	f.claims["picture"] = "https://example.org/unused"
+	for _, tc := range []struct {
+		name         string
+		claim        any
+		trailingName bool
+		want         string
+	}{
+		{"missing", nil, false, ""},
+		{"wrong case only", nil, true, ""},
+		{"wrong case last", "Ada", true, "Ada"},
+		{"number", 42, false, ""},
+		{"control", "\tAda", false, ""},
+		{"valid", "  李  Ada ", false, "李  Ada"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.trailingName = tc.trailingName
+			delete(f.claims, "name")
+			if tc.claim != nil {
+				f.claims["name"] = tc.claim
+			}
+			g, err := f.login(t, s)
+			must(t, err)
+			if m.profile.Account != g.Account || tc.want == "" && m.profile.DisplayName != nil || tc.want != "" && m.profile.Label() != tc.want {
+				t.Fatal("unexpected seeded profile")
+			}
+		})
+	}
+	s.oidc.providers["demo"].profileScope = false
+	start, err := s.StartOIDC(t.Context(), "demo")
+	must(t, err)
+	f.prepare(t, start.URL)
+	apple, af := testProvider(t, enabled, appleIssuer)
+	_, err = af.login(t, apple)
+	must(t, err)
+}
+
+func TestProfileSignup(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	base, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	legacy, f := testProvider(t, base, "https://id.example.org")
+	f.claims["name"] = "Provider"
+	old, err := f.login(t, legacy)
+	must(t, err)
+	s, err := legacy.WithProfiles(selfOnly)
+	must(t, err)
+	check := func(id uuid.UUID, want string) {
+		t.Helper()
+		g, err := f.login(t, s)
+		must(t, err)
+		p, err := s.Profile(ctx, g.Token)
+		must(t, err)
+		if p.ID != id || p.Label() != want {
+			t.Fatal("profile changed on login")
+		}
+	}
+	check(old.Account.ID, old.Account.Email)
+	_, err = pool.Exec(ctx, "INSERT INTO account_profiles(id,account_id,display_name,created_at,updated_at) VALUES ($1,$2,$3,now(),now())", uuid.New(), old.Account.ID, "Imported")
+	must(t, err)
+	check(old.Account.ID, "Imported")
+	f.claims["sub"] = "new"
+	f.claims["email"] = "second@example.org"
+	_, err = pool.Exec(ctx, "ALTER TABLE sessions ADD CONSTRAINT refuse_profile CHECK(false) NOT VALID")
+	must(t, err)
+	if _, err = f.login(t, s); err == nil {
+		t.Fatal("unexpected signup")
+	}
+	var intact bool
+	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM accounts)=1 AND (SELECT count(*) FROM account_profiles)=1 AND (SELECT count(*) FROM oidc_identities)=1").Scan(&intact))
+	if !intact {
+		t.Fatal("partial signup")
+	}
+	_, err = pool.Exec(ctx, "ALTER TABLE sessions DROP CONSTRAINT refuse_profile")
+	must(t, err)
+	g, err := f.login(t, s)
+	must(t, err)
+	f.claims["name"] = "Changed"
+	check(g.Account.ID, "Provider")
+	edited := "Edited"
+	_, err = s.SetDisplayName(ctx, g.Token, g.CSRF, &edited)
+	must(t, err)
+	check(g.Account.ID, edited)
+	_, err = s.SetDisplayName(ctx, g.Token, g.CSRF, nil)
+	must(t, err)
+	check(g.Account.ID, g.Account.Email)
 }

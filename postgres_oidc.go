@@ -82,6 +82,10 @@ func (p postgresStore) LinkIdentity(ctx context.Context, c Credential, a OIDCAtt
 }
 
 func (p postgresStore) CreateIdentity(ctx context.Context, c Credential, i Identity, email string, s Session) error {
+	return p.CreateIdentityWithProfile(ctx, c, i, email, s, nil)
+}
+
+func (p postgresStore) CreateIdentityWithProfile(ctx context.Context, c Credential, i Identity, email string, s Session, name *string) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		n, err := q.CreateAccount(ctx, db.CreateAccountParams{ID: c.ID, Email: c.Email, EmailKey: c.EmailKey, CreatedAt: s.CreatedAt})
@@ -90,6 +94,11 @@ func (p postgresStore) CreateIdentity(ctx context.Context, c Credential, i Ident
 		}
 		if n == 0 {
 			return ErrUnauthorized
+		}
+		if name != nil {
+			if err := saveDisplayName(ctx, q, c.ID, s.CreatedAt, name); err != nil {
+				return err
+			}
 		}
 		if err = attach(ctx, q, c.ID, i, email, s.CreatedAt); err != nil {
 			return err

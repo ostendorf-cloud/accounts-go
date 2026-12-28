@@ -275,3 +275,21 @@ type MethodSnapshot struct {
 func (m MethodSnapshot) Remains(excludeUsable bool) bool {
 	return m.OtherMethod || m.UsableLinks > 1 || m.UsableLinks == 1 && !excludeUsable
 }
+
+// ProfileStore reads active accounts only. Writes lock the account and then
+// the initiating session, recheck ownership, revocation and expiry using Clock,
+// and return the resulting profile in the same transaction. ReadPicture must
+// reject absent and stale versions with ErrPictureMissing.
+type ProfileStore interface {
+	ReadProfile(context.Context, uuid.UUID) (Profile, error)
+	ReadPicture(context.Context, uuid.UUID, uuid.UUID) ([]byte, error)
+	ExportProfile(context.Context, uuid.UUID) (ProfileExport, error)
+	SaveDisplayName(context.Context, Credential, [32]byte, Clock, *string) (Profile, error)
+	SavePicture(context.Context, Credential, [32]byte, Clock, []byte, *uuid.UUID) (Profile, error)
+}
+
+// ProfileIdentityStore creates the account, identity, optional profile and
+// session atomically. Required when both profiles and OIDC are enabled.
+type ProfileIdentityStore interface {
+	CreateIdentityWithProfile(context.Context, Credential, Identity, string, Session, *string) error
+}

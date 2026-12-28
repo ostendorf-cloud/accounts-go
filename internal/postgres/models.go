@@ -37,6 +37,16 @@ type AccountMailToken struct {
 	ExpiresAt time.Time
 }
 
+type AccountProfile struct {
+	ID             uuid.UUID
+	AccountID      uuid.UUID
+	DisplayName    *string
+	Picture        []byte
+	PictureVersion pgtype.UUID
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 type ApiKey struct {
 	ID         uuid.UUID
 	AccountID  uuid.UUID
