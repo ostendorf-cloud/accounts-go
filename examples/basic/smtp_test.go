@@ -361,6 +361,8 @@ func TestSMTPPurposes(t *testing.T) {
 		{testMessage(accounts.PasswordReset), "Reset your password", "expires at 2026-12-29 10:00 UTC", origin + "/reset-password#" + testToken},
 		{testMessage(accounts.EmailSignIn), "Sign in to Example", "expires at 2026-12-29 10:00 UTC", origin + "/sign-in#" + testToken},
 		{testMessage(accounts.NewSignIn), "New sign-in to Example", "at 2026-12-29 09:30 UTC", ""},
+		{testMessage(accounts.DeletionConfirmation), "Confirm the deletion of your account", "expires at 2026-12-29 10:00 UTC", origin + "/confirm-deletion#" + testToken},
+		{testMessage(accounts.DeletionCompleted), "Your account is deleted", "Your Example account is deleted.", ""},
 		{invitation, "Invitation to Example", "You have an invitation to Example.", invitation.Link},
 		{confirmation, "Confirm your email for Example", "Confirm your email address for your invitation to Example.", confirmation.Link},
 	} {

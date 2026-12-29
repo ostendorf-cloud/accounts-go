@@ -244,6 +244,11 @@ func render(msg accounts.Message) (subject, text string, err error) {
 	case accounts.NewSignIn:
 		return "New sign-in to " + appName, fmt.Sprintf("Someone signed in to your %s account at %s.\n\nIf this was not you, change your password. This ends all sessions.\n",
 			appName, msg.EventTime.UTC().Format(minute)), nil
+	case accounts.DeletionConfirmation:
+		return "Confirm the deletion of your account", fmt.Sprintf("Open this link to confirm the deletion of your %s account.\n\n%s/confirm-deletion#%s\n\nThe link expires at %s. If you did not ask for this, change your password.\n",
+			appName, origin, msg.Token, msg.ExpiresAt.UTC().Format(minute)), nil
+	case accounts.DeletionCompleted:
+		return "Your account is deleted", fmt.Sprintf("Your %s account is deleted. This is the last mail about it.\n", appName), nil
 	case accounts.InvitationMail:
 		return "Invitation to " + appName, "You have an invitation to " + appName + ".\n\n" + msg.Link + "\n", nil
 	case accounts.InvitationConfirmation:

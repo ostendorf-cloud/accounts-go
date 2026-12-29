@@ -907,8 +907,9 @@ If your app includes user input in email, limit what people can write.
 The example avoids free text, so invitations omit the inviter’s name and
 the purpose of the invitation.
 
-The links in the mails lead to `/confirm-email`, `/reset-password`, `/sign-in`
-and `/join` on `https://localhost:8443`. The example has no pages there.
+The links in the mails lead to `/confirm-email`, `/reset-password`, `/sign-in`,
+`/confirm-deletion` and `/join` on `https://localhost:8443`. The example has no
+pages there.
 If a delivery fails, the example writes the purpose and the failed stage to
 standard error.
 

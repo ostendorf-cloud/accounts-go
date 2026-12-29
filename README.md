@@ -130,7 +130,7 @@ request -H "X-CSRF-Token: $(proof)" \
 request "$current"
 ```
 
-The example sends no mail, so the 202 has the status `accepted`. It clears
+Without `ACCOUNTS_SMTP_HOST`, the 202 has the status `accepted`. It clears
 both cookies and ends all sessions and API key access. The read returns 401.
 With mail and a confirmed address, the status is `confirmation_pending` and
 the account works until the person confirms through the emailed link. Once cleanup finishes, signup with the same address

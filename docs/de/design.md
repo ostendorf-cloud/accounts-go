@@ -887,8 +887,8 @@ was sie eingeben dürfen. Deshalb lässt das Beispiel solche Texte weg, etwa
 den Namen der einladenden Person und den Zweck der Einladung.
 
 Die Links in den E-Mails führen zu `/confirm-email`, `/reset-password`,
-`/sign-in` und `/join` unter `https://localhost:8443`. Seiten dafür hat das
-Beispiel nicht. Wenn der Versand scheitert, findest du den Zweck der Nachricht
+`/sign-in`, `/confirm-deletion` und `/join` unter `https://localhost:8443`.
+Seiten dafür hat das Beispiel nicht. Wenn der Versand scheitert, findest du den Zweck der Nachricht
 und den fehlgeschlagenen Schritt in der Standardfehlerausgabe.
 
 ## API-Schlüssel
