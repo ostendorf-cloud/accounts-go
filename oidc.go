@@ -29,6 +29,8 @@ import (
 
 const (
 	appleIssuer   = "https://appleid.apple.com"
+	googleIssuer  = "https://accounts.google.com"
+	kindKeycloak  = "keycloak"
 	microsoftBase = "https://login.microsoftonline.com/"
 )
 
@@ -38,6 +40,7 @@ const (
 type OIDCProvider struct {
 	MicrosoftTenants                              []string // Optional canonical tenant UUIDs for Microsoft v2.0.
 	DisplayName                                   string
+	Kind                                          string // Optional. Set keycloak for a Keycloak realm.
 	ID, Issuer, ClientID, RedirectURI, AuthMethod string
 	ClientSecret                                  string `json:"-"`
 	AppleKey                                      *ecdsa.PublicKey
@@ -72,6 +75,23 @@ type provider struct {
 	verifier *oidc.IDTokenVerifier
 	tenant   string
 	binding  [32]byte
+}
+
+// kind is presentation only. Keep it out of binding, so that a change does
+// not invalidate sign-ins in progress.
+func (p *provider) kind() string {
+	switch {
+	case p.Issuer == googleIssuer:
+		return "google"
+	case p.Issuer == appleIssuer:
+		return "apple"
+	case p.tenant != "":
+		return "microsoft"
+	case p.Kind != "":
+		return p.Kind
+	default:
+		return "oidc"
+	}
 }
 
 func secureURL(raw string) bool {
@@ -160,6 +180,9 @@ func discover(ctx context.Context, c OIDCProvider, clock Clock) (*provider, erro
 		}
 	}
 	if p.tenant == "" && c.MicrosoftTenants != nil {
+		return nil, ErrInvalid
+	}
+	if c.Kind != "" && (c.Kind != kindKeycloak || p.kind() != kindKeycloak) {
 		return nil, ErrInvalid
 	}
 	d, err := oidc.NewProvider(ctx, c.Issuer)

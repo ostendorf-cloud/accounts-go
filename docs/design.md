@@ -187,6 +187,13 @@ usable providers by ID and report signup independently of password login.
 Password reset requires mail with PasswordReset enabled. Admission and
 attempt limits still apply when you sign in.
 
+Each provider has a `kind`, for example to choose a logo. The library derives
+`google`, `apple` and `microsoft` from the issuer. A provider with
+OIDCProvider.Kind set to `keycloak` has the kind `keycloak`. Every other
+provider has the kind `oidc`. Linked identities show the same `kind`.
+More kinds can follow. Treat an unknown or missing value like `oidc`,
+so that a new kind does not break an older web app.
+
 Call AccountSignInMethods or GET `/v1/accounts/current/sign-in-methods`
 with a live session. Each page shows whether a password hash exists and
 counts unused codes for the confirmed authenticator, even during replacement.
@@ -438,7 +445,9 @@ time. Recheck that binding before spending a second factor.
    Never store provider tokens or client secrets in PostgreSQL.
 
 Google uses `https://accounts.google.com`. For Keycloak use the realm issuer,
-for example `https://id.example.org/realms/work`. By default, sign-in requests openid
+for example `https://id.example.org/realms/work`, and set OIDCProvider.Kind to
+`keycloak`. The field is optional. WithOIDC fails for any other value and for
+`keycloak` with a Google, Microsoft or Apple issuer. By default, sign-in requests openid
 and email. Calendar access needs
 separate consent.
 

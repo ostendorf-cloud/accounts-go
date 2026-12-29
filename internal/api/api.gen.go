@@ -983,6 +983,11 @@ type SignInProvider struct {
 
 	// Id Example: work
 	Id string `json:"id"`
+
+	// Kind Kind of provider, for example to choose a logo. Known values are google, microsoft, apple, keycloak and oidc. More can follow. Treat an unknown or missing value like oidc.
+	//
+	// Example: keycloak
+	Kind *string `json:"kind,omitempty"`
 }
 
 // UnlinkInput defines model for UnlinkInput.

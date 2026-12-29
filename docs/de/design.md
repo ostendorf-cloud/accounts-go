@@ -215,6 +215,18 @@ von der Passwortanmeldung. Zum Zurücksetzen brauchst du den Mailversand
 mit aktivem PasswordReset. Bei der Anmeldung prüft die App weiterhin den
 Zugang und begrenzt die Versuche.
 
+Zu jedem Anbieter bekommst du ein Feld `kind`, mit dem du zum Beispiel das
+passende Logo auswählst. Ob dort `google`, `apple` oder `microsoft` steht,
+ergibt sich aus dem Issuer. Bei einem Realm von Keycloak setzt du
+OIDCProvider.Kind auf `keycloak`, damit dieser Wert auch in `kind` steht.
+Alle übrigen Anbieter haben den Wert `oidc`. Wenn du in OIDCProvider.Kind
+etwas anderes einträgst oder `keycloak` mit einem Issuer von Google,
+Microsoft oder Apple kombinierst, schlägt WithOIDC fehl. Ohne Angabe gilt
+der Wert, der sich aus dem Issuer ergibt. Bei verknüpften Identitäten steht
+derselbe Wert. Später können weitere Werte dazukommen. Behandle deshalb
+einen unbekannten oder fehlenden Wert wie `oidc`, damit eine ältere Web-App
+weiter funktioniert.
+
 Rufe AccountSignInMethods oder GET `/v1/accounts/current/sign-in-methods`
 mit einer gültigen Sitzung auf. Jede Seite zeigt, ob ein Passwort-Hash
 vorliegt. Auch beim Wechsel des Authenticators zählen die ungenutzten

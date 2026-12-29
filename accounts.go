@@ -311,7 +311,7 @@ type (
 )
 
 func (p *provider) label() api.SignInProvider {
-	return api.SignInProvider{Id: p.ID, DisplayName: p.DisplayName}
+	return api.SignInProvider{Id: p.ID, DisplayName: p.DisplayName, Kind: new(p.kind())}
 }
 
 // SignInMethods reports local configuration without inspecting a session.
