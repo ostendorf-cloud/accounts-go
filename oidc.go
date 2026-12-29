@@ -470,7 +470,7 @@ func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code str
 		claims, err = p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock, s.apple != nil)
 	}
 	if claims.refresh != "" {
-		result.AppleToken, err = s.sealApple(p.ClientID, claims.Identity.Subject, claims.refresh)
+		result.AppleToken, err = s.sealApple(p.ClientID, claims.Subject, claims.refresh)
 		if err != nil {
 			return Grant{}, false, err
 		}
