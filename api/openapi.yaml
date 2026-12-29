@@ -601,11 +601,38 @@ paths:
         '500':
           $ref: '#/components/responses/Error'
   /v1/accounts/current/deletion:
+    get:
+      tags: [Accounts]
+      operationId: GetDeletion
+      summary: Read the deletion state
+      description: Tells before a request whether deletion needs an email link and whether a live link is waiting.
+      security:
+        - Session: []
+      responses:
+        '200':
+          description: Current deletion state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionStatus'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
     post:
       tags: [Accounts]
       operationId: DeleteAccount
       summary: Request account deletion
-      description: Supply the current password or a deletion challenge and any required second factor.
+      description: >-
+        Supply the current password or a deletion challenge and any required second factor.
+        With mail and a confirmed address the account stays usable until the person opens
+        the emailed link and confirms within 30 minutes. A new request replaces the link.
+        Otherwise the account is disabled at once. A 429 can also mean that the mail queue is full.
+        Nothing is disabled then and the person can try again.
       security:
         - Session: []
           CSRF: []
@@ -621,15 +648,25 @@ paths:
               $ref: '#/components/schemas/DeletionProof'
       responses:
         '202':
-          description: Account disabled and cleanup pending.
+          description: Read status. The link is queued or the account is disabled and cleanup is pending.
           headers:
             Set-Cookie:
-              description: Clear both Lax cookies with Max-Age=0 and past Expires.
+              description: Only for accepted. Clear both Lax cookies with Max-Age=0 and past Expires.
               schema:
                 type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
-        '400':
+        '409':
           $ref: '#/components/responses/Error'
         '413':
           $ref: '#/components/responses/Error'
@@ -637,9 +674,103 @@ paths:
           $ref: '#/components/responses/Error'
         '429':
           $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Accounts]
+      operationId: WithdrawDeletion
+      summary: Withdraw a deletion request
+      description: Invalidate the emailed link. Repeating the call or calling it without a live link also returns 204. An accepted deletion cannot be withdrawn.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '204':
+          description: No link is live.
         '401':
           $ref: '#/components/responses/Error'
         '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/account-deletions/preview:
+    post:
+      tags: [Accounts]
+      operationId: PreviewDeletion
+      summary: Check a deletion link
+      description: Name the account behind the link without spending it. Needs no session. Wrong, expired, withdrawn, replaced and spent links all return 400.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmEmailInput'
+            example: {token: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+      responses:
+        '200':
+          description: The link is live.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionPreview'
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/account-deletions/confirm:
+    post:
+      tags: [Accounts]
+      operationId: ConfirmDeletion
+      summary: Confirm account deletion
+      description: Post after an explicit click and never on page load. Disables the account behind the link, whatever session the browser holds. Unusable links return 400. After 409 the link stays valid until it expires.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmEmailInput'
+            example: {token: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+      responses:
+        '202':
+          description: Account disabled and cleanup pending. No cookies change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -2282,7 +2413,7 @@ components:
     Error:
       description: |
         400 invalid input, 401 invalid credentials or session, 403 forbidden,
-        404 unknown route, 405 wrong method, 409 duplicate, enrollment or last sign-in method conflict, 413 too large,
+        404 unknown route, 405 wrong method, 409 duplicate, enrollment or last sign-in method conflict or refused deletion, 413 too large,
         410 stale provider result, 415 wrong content type, 429 throttled,
         500 internal failure, 502 provider failure.
       headers:
@@ -2914,6 +3045,38 @@ components:
           minLength: 10
           maxLength: 64
           example: abcde-23456
+    DeletionStatus:
+      type: object
+      required: [email_confirmation_required, pending]
+      properties:
+        email_confirmation_required:
+          type: boolean
+          description: False when mail is off or the address is unconfirmed. Deletion then takes effect with the request.
+          example: true
+        pending:
+          type: boolean
+          description: True while an emailed link can still confirm.
+          example: false
+    DeletionResult:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [confirmation_pending, accepted]
+          description: The account stays usable while confirmation_pending. It is disabled once accepted.
+          example: confirmation_pending
+    DeletionPreview:
+      type: object
+      required: [email, expires_at]
+      properties:
+        email:
+          type: string
+          example: reader@example.org
+        expires_at:
+          type: string
+          format: date-time
+          example: '2030-01-01T00:30:00Z'
     CredentialOperation:
       type: string
       enum: [register_passkey, remove_passkey, link_oidc, unlink_oidc, change_password, setup_totp, disable_totp, regenerate_codes, create_api_key]
@@ -3100,8 +3263,13 @@ components:
           example: 401
         code:
           type: string
-          enum: [invalid, unauthorized, forbidden, fresh_authentication_required, missing, method, conflict, large, media, limited, internal, oidc_stale, oidc_failed, oidc_refused, invitation_invalid, invitation_expired, invitation_revoked, invitation_exhausted, invitation_mismatch, invitation_confirmation]
+          enum: [invalid, unauthorized, forbidden, fresh_authentication_required, missing, method, conflict, large, media, limited, internal, oidc_stale, oidc_failed, oidc_refused, deletion_refused, invitation_invalid, invitation_expired, invitation_revoked, invitation_exhausted, invitation_mismatch, invitation_confirmation]
           example: unauthorized
         detail:
           type: string
           example: Authentication required.
+        reason:
+          type: string
+          pattern: '^[a-z][a-z0-9_]{0,63}$'
+          description: Stable code of the app. Present only with deletion_refused.
+          example: last_owner

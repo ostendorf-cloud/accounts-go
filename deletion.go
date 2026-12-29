@@ -9,11 +9,22 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/ostendorf-cloud/accounts-go/internal/api"
+	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
 
 // DeletionConfig enables self-service deletion. Cleanup must tolerate concurrent
 // retries for the same UUID. Return true only after removing app references.
+//
+// Check is optional and can refuse with a DeletionRefusal. It runs when the
+// person asks and again when they confirm by link, each time in the transaction
+// that holds the account lock. Any error rolls back. Use only tx, never commit
+// it and cause no effects outside it. To protect a last owner, lock the shared
+// ownership record first, then count owners whose account has no deleted_at.
+// Every other change of ownership must take the same lock.
 type DeletionConfig struct {
+	Check   DeletionCheck
 	Cleanup func(ctx context.Context, accountID uuid.UUID, requestedAt time.Time) (complete bool, err error)
 }
 
@@ -32,6 +43,62 @@ func (s *Service) WithDeletion(config DeletionConfig) (*Service, error) {
 	next.deletion = &deletionService{store, config}
 	return &next, nil
 }
+
+// DeletionRefusal is the stable reason code of a refusal by DeletionConfig.Check,
+// for example "last_owner". The API shows it to the person. Use 1 to 64
+// lowercase ASCII letters, digits and underscores, starting with a letter.
+type DeletionRefusal string
+
+func (r DeletionRefusal) Error() string { return "account deletion refused: " + string(r) }
+
+func (r DeletionRefusal) valid() bool {
+	if len(r) == 0 || len(r) > 64 || r[0] < 'a' || r[0] > 'z' {
+		return false
+	}
+	for _, c := range []byte(r) {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *deletionService) check(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	if d.Check == nil {
+		return nil
+	}
+	err := d.Check(ctx, tx, id)
+	var refusal DeletionRefusal
+	if errors.As(err, &refusal) {
+		if !refusal.valid() {
+			return errors.New("account deletion refused with an invalid reason code")
+		}
+		return refusal
+	}
+	if err != nil {
+		return fmt.Errorf("check account deletion: %w", err)
+	}
+	return nil
+}
+
+// DeletionOutcome tells a queued email apart from a disabled account.
+type DeletionOutcome = api.DeletionResultStatus
+
+const (
+	// DeletionPending means a link is queued and the account stays usable.
+	DeletionPending = api.DeletionResultStatusConfirmationPending
+	// DeletionAccepted means the account is disabled and cleanup is queued.
+	DeletionAccepted = api.DeletionResultStatusAccepted
+)
+
+type (
+	// DeletionStatus tells whether deletion needs a link and whether one is live.
+	DeletionStatus = api.DeletionStatus
+	// DeletionPreview names the account behind a link.
+	DeletionPreview = api.DeletionPreview
+)
+
+const deletionLinkLifetime = 30 * time.Minute
 
 // DeletionRequest identifies pending cleanup across restarts.
 type DeletionRequest struct {
@@ -59,9 +126,68 @@ type DeletionChallenge struct {
 func (DeletionChallenge) Error() string    { return "deletion confirmation required" }
 func (DeletionChallenge) GoString() string { return "[deletion challenge]" }
 
-// DeleteAccount disables the current account and queues cleanup. A successful
-// return means all sessions and keys are revoked. Cleanup runs separately.
-func (s *Service) DeleteAccount(ctx context.Context, token, csrf string, p DeletionProof) error {
+// DeleteAccount requests deletion of the current account with fresh proof. With
+// mail and a verified address it queues a link and returns DeletionPending.
+// ConfirmAccountDeletion then disables the account. Otherwise it disables the
+// account, revokes all sessions and keys and returns DeletionAccepted. Cleanup
+// runs separately. ErrLimited also reports a full mail queue. The account then
+// stays usable and the caller can retry.
+func (s *Service) DeleteAccount(ctx context.Context, token, csrf string, p DeletionProof) (DeletionOutcome, error) {
+	if s.deletion == nil {
+		return "", ErrForbidden
+	}
+	c, h, err := s.authorize(ctx, token, &csrf)
+	if err != nil {
+		return "", err
+	}
+	a, err := s.authorization(ctx, c, CredentialProof(p))
+	if err != nil {
+		return "", err
+	}
+	if a.MaxAge != 0 {
+		return "", ErrInvalid
+	}
+	intent := DeletionIntent{Challenge: a.Challenge, Factor: a.Factor, Check: s.deletion.check}
+	var msg Message
+	if s.notices != nil {
+		now := s.cfg.Clock.Now().UTC().Truncate(time.Microsecond)
+		msg = Message{Purpose: DeletionConfirmation, Recipient: c.Email, EventTime: now, Token: session.New(), ExpiresAt: now.Add(deletionLinkLifetime)}
+		digest, _ := session.Digest(msg.Token)
+		intent.Link = &MailLink{DeletionConfirmation, digest, now, msg.ExpiresAt}
+	}
+	confirm, err := s.deletion.RequestDeletion(ctx, c, h, s.cfg.Clock, intent)
+	if err != nil {
+		return "", factorError(err)
+	}
+	if !confirm {
+		return DeletionAccepted, nil
+	}
+	if err := s.submitLink(ctx, msg, intent.Link.Digest, s.notices.ForgetMail); err != nil {
+		return "", err
+	}
+	return DeletionPending, nil
+}
+
+// AccountDeletion reads the deletion state of the current account.
+func (s *Service) AccountDeletion(ctx context.Context, token string) (DeletionStatus, error) {
+	if s.deletion == nil {
+		return DeletionStatus{}, ErrForbidden
+	}
+	c, _, err := s.authorize(ctx, token, nil)
+	if err != nil {
+		return DeletionStatus{}, err
+	}
+	verified, pending, err := s.deletion.DeletionState(ctx, c.ID, s.cfg.Clock.Now())
+	if err != nil {
+		return DeletionStatus{}, err
+	}
+	mail := s.notices != nil
+	return DeletionStatus{EmailConfirmationRequired: mail && verified, Pending: mail && pending}, nil
+}
+
+// WithdrawAccountDeletion invalidates a waiting link. It needs no fresh proof
+// and succeeds without a link. An accepted deletion cannot be withdrawn.
+func (s *Service) WithdrawAccountDeletion(ctx context.Context, token, csrf string) error {
 	if s.deletion == nil {
 		return ErrForbidden
 	}
@@ -69,18 +195,57 @@ func (s *Service) DeleteAccount(ctx context.Context, token, csrf string, p Delet
 	if err != nil {
 		return err
 	}
-	a, err := s.authorization(ctx, c, CredentialProof(p))
+	return s.deletion.WithdrawDeletion(ctx, c, h, s.cfg.Clock)
+}
+
+func (s *Service) deletionLink(ctx context.Context, token string) (Credential, [32]byte, time.Time, error) {
+	if s.deletion == nil {
+		return Credential{}, [32]byte{}, time.Time{}, ErrForbidden
+	}
+	h, ok := session.Digest(token)
+	if !ok || s.notices == nil {
+		return Credential{}, h, time.Time{}, ErrInvalid
+	}
+	if !s.cfg.Allow(ctx, string(DeletionConfirmation)) {
+		return Credential{}, h, time.Time{}, ErrLimited
+	}
+	c, expiry, err := s.deletion.DeletionCandidate(ctx, h, s.cfg.Clock.Now())
+	if errors.Is(err, ErrUnauthorized) || err == nil && !s.cfg.Admit(ctx, c.Account) {
+		err = ErrInvalid
+	}
+	return c, h, expiry, err
+}
+
+// PreviewAccountDeletion names the account behind a link without spending it.
+// Every unusable link returns ErrInvalid. Limit calls by client.
+func (s *Service) PreviewAccountDeletion(ctx context.Context, token string) (DeletionPreview, error) {
+	c, _, expiry, err := s.deletionLink(ctx, token)
+	if err != nil {
+		return DeletionPreview{}, err
+	}
+	return DeletionPreview{Email: c.Email, ExpiresAt: expiry.UTC()}, nil
+}
+
+// ConfirmAccountDeletion spends a link and disables the account behind it,
+// independently of any session. Call it only after an explicit click. Every
+// unusable link returns ErrInvalid. After a DeletionRefusal the link stays valid
+// until it expires.
+func (s *Service) ConfirmAccountDeletion(ctx context.Context, token string) error {
+	c, h, _, err := s.deletionLink(ctx, token)
 	if err != nil {
 		return err
 	}
-	if a.MaxAge != 0 {
+	err = s.deletion.ConfirmDeletion(ctx, c, h, s.cfg.Clock, s.deletion.check)
+	if errors.Is(err, ErrUnauthorized) {
 		return ErrInvalid
 	}
-	return factorError(s.deletion.AcceptDeletion(ctx, c, h, s.cfg.Clock, a.Challenge, a.Factor))
+	return err
 }
 
 // RunPendingDeletions makes one ordered pass. Deferred requests and errors
-// remain pending. Schedule another pass at startup and periodically.
+// remain pending. Schedule another pass at startup and periodically. With mail,
+// a verified address receives one DeletionCompleted notice after its erasure.
+// The notice is best effort.
 func (s *Service) RunPendingDeletions(ctx context.Context) error {
 	if s.deletion == nil {
 		return ErrForbidden
@@ -106,7 +271,12 @@ func (s *Service) RunPendingDeletions(ctx context.Context) error {
 				return errors.Join(append(failures, ctx.Err())...)
 			}
 			if complete && err == nil {
-				err = s.deletion.CompleteDeletion(ctx, request.AccountID, s.cfg.Clock.Now().UTC())
+				now := s.cfg.Clock.Now().UTC()
+				var recipient string
+				recipient, err = s.deletion.CompleteDeletion(ctx, request.AccountID, now)
+				if err == nil && recipient != "" && s.notices != nil {
+					s.notices.deleted(recipient, now)
+				}
 			}
 			if err != nil {
 				failures = append(failures, fmt.Errorf("delete account %s: %w", request.AccountID, err))

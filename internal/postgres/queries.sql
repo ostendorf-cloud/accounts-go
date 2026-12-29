@@ -195,6 +195,22 @@ DELETE FROM public.account_mail_tokens WHERE token_hash=$1;
 -- name: ForgetReset :exec
 DELETE FROM public.account_mail_tokens WHERE account_id=$1 AND purpose='password_reset';
 
+-- name: ForgetDeletion :exec
+DELETE FROM public.account_mail_tokens WHERE account_id=$1 AND purpose='deletion';
+
+-- name: DeletionStatus :one
+SELECT (a.email_verified_at IS NOT NULL)::boolean AS verified,
+(a.email_verified_at IS NOT NULL AND EXISTS(
+    SELECT 1 FROM public.account_mail_tokens m WHERE m.account_id=a.id AND m.purpose='deletion'
+    AND m.email_key=a.email_key AND m.expires_at>sqlc.arg(at_time)::timestamptz))::boolean AS pending
+FROM public.accounts a WHERE a.id=$1 AND a.deleted_at IS NULL;
+
+-- name: DeletionCandidate :one
+SELECT a.id,a.email,a.email_key,a.password_hash,m.expires_at
+FROM public.account_mail_tokens m JOIN public.accounts a ON a.id=m.account_id
+WHERE m.token_hash=$1 AND m.purpose='deletion' AND m.expires_at>sqlc.arg(at_time)::timestamptz
+AND m.email_key=a.email_key AND a.email_verified_at IS NOT NULL AND a.deleted_at IS NULL;
+
 -- name: VerifyAddress :exec
 UPDATE public.accounts SET email_verified_at=$2::timestamptz,updated_at=$2 WHERE id=$1;
 
@@ -249,6 +265,9 @@ DELETE FROM public.deletion_challenges WHERE expires_at<=$1;
 SELECT credential_digest,verified,expires_at FROM public.deletion_challenges
 WHERE challenge_hash=$1 AND account_id=$2 AND session_id=$3 FOR UPDATE;
 
+-- name: ConsumeDeletionChallenge :exec
+DELETE FROM public.deletion_challenges WHERE challenge_hash=$1;
+
 -- name: DisableAccount :exec
 UPDATE public.accounts SET deleted_at=$2::timestamptz,updated_at=$2 WHERE id=$1;
 
@@ -264,7 +283,8 @@ ORDER BY requested_at,account_id LIMIT sqlc.arg(page_size);
 SELECT requested_at,completed_at FROM public.account_deletions WHERE account_id=$1 FOR UPDATE;
 
 -- name: LockDeletedAccount :one
-SELECT id FROM public.accounts WHERE id=$1 AND deleted_at=sqlc.arg(requested_at)::timestamptz FOR UPDATE;
+SELECT email,(email_verified_at IS NOT NULL)::boolean AS verified
+FROM public.accounts WHERE id=$1 AND deleted_at=sqlc.arg(requested_at)::timestamptz FOR UPDATE;
 
 -- name: EraseAccount :execrows
 DELETE FROM public.accounts WHERE id=$1 AND deleted_at IS NOT NULL;

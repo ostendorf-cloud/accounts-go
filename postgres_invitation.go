@@ -413,6 +413,10 @@ func (s *Service) applyInvitation(ctx context.Context, w invitationWork, c Crede
 		return err
 	}
 	if !a.Verified && r.EmailKey != nil {
+		// A link from an earlier verification must not outlive a changed address.
+		if err = w.ForgetDeletion(ctx, c.ID); err != nil {
+			return err
+		}
 		if err = w.VerifyAddress(ctx, db.VerifyAddressParams{ID: c.ID, UpdatedAt: now}); err != nil {
 			return err
 		}

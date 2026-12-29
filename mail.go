@@ -19,7 +19,8 @@ type Mail interface {
 	Send(context.Context, Message) error
 }
 
-// Message carries a single-use secret for confirmation, sign-in or password reset.
+// Message carries a single-use secret for confirmation, sign-in, password reset
+// or account deletion. NewSignIn and DeletionCompleted are notices without a token.
 // Build links from a trusted app origin. Never log the fields.
 type Message struct {
 	Subject, Body, Link string `json:"-"`
@@ -81,6 +82,13 @@ func (m *mailService) signIn(a Account, now time.Time) {
 			// Delivery is best effort. Retrying could duplicate a notice.
 			_ = m.Mail.Send(ctx, Message{Purpose: NewSignIn, Recipient: email, EventTime: now})
 		}
+	})
+}
+
+// The account is gone, so nothing can look up the address or retry later.
+func (m *mailService) deleted(recipient string, now time.Time) {
+	m.Submit(func(ctx context.Context) {
+		_ = m.Mail.Send(ctx, Message{Purpose: DeletionCompleted, Recipient: recipient, EventTime: now})
 	})
 }
 
@@ -146,6 +154,20 @@ func (s *Service) sendLink(ctx context.Context, msg Message, digest [32]byte, fo
 		defer cancel()
 		_ = forget(cleanup, digest)
 	}
+}
+
+// submitLink queues a link that is already stored. A full queue invalidates
+// that link and returns ErrLimited.
+func (s *Service) submitLink(ctx context.Context, msg Message, digest [32]byte, forget func(context.Context, [32]byte) error) error {
+	if s.notices.Submit(func(ctx context.Context) { s.sendLink(ctx, msg, digest, forget) }) {
+		return nil
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := forget(cleanup, digest); err != nil {
+		return err
+	}
+	return ErrLimited
 }
 
 // ConfirmEmail verifies mailbox possession without starting a session.

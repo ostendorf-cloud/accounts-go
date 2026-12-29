@@ -373,6 +373,15 @@ func (q *Queries) ConsumeChallenge(ctx context.Context, arg ConsumeChallengePara
 	return err
 }
 
+const consumeDeletionChallenge = `-- name: ConsumeDeletionChallenge :exec
+DELETE FROM public.deletion_challenges WHERE challenge_hash=$1
+`
+
+func (q *Queries) ConsumeDeletionChallenge(ctx context.Context, challengeHash []byte) error {
+	_, err := q.db.Exec(ctx, consumeDeletionChallenge, challengeHash)
+	return err
+}
+
 const consumeMicrosoftImport = `-- name: ConsumeMicrosoftImport :exec
 DELETE FROM public.microsoft_identity_imports WHERE id=$1
 `
@@ -546,6 +555,64 @@ func (q *Queries) DeleteKey(ctx context.Context, arg DeleteKeyParams) (DeleteKey
 	row := q.db.QueryRow(ctx, deleteKey, arg.CredentialID, arg.AccountID)
 	var i DeleteKeyRow
 	err := row.Scan(&i.PublicKey, &i.CreatedAt)
+	return i, err
+}
+
+const deletionCandidate = `-- name: DeletionCandidate :one
+SELECT a.id,a.email,a.email_key,a.password_hash,m.expires_at
+FROM public.account_mail_tokens m JOIN public.accounts a ON a.id=m.account_id
+WHERE m.token_hash=$1 AND m.purpose='deletion' AND m.expires_at>$2::timestamptz
+AND m.email_key=a.email_key AND a.email_verified_at IS NOT NULL AND a.deleted_at IS NULL
+`
+
+type DeletionCandidateParams struct {
+	TokenHash []byte
+	AtTime    time.Time
+}
+
+type DeletionCandidateRow struct {
+	ID           uuid.UUID
+	Email        string
+	EmailKey     string
+	PasswordHash *string
+	ExpiresAt    time.Time
+}
+
+func (q *Queries) DeletionCandidate(ctx context.Context, arg DeletionCandidateParams) (DeletionCandidateRow, error) {
+	row := q.db.QueryRow(ctx, deletionCandidate, arg.TokenHash, arg.AtTime)
+	var i DeletionCandidateRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailKey,
+		&i.PasswordHash,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const deletionStatus = `-- name: DeletionStatus :one
+SELECT (a.email_verified_at IS NOT NULL)::boolean AS verified,
+(a.email_verified_at IS NOT NULL AND EXISTS(
+    SELECT 1 FROM public.account_mail_tokens m WHERE m.account_id=a.id AND m.purpose='deletion'
+    AND m.email_key=a.email_key AND m.expires_at>$2::timestamptz))::boolean AS pending
+FROM public.accounts a WHERE a.id=$1 AND a.deleted_at IS NULL
+`
+
+type DeletionStatusParams struct {
+	ID     uuid.UUID
+	AtTime time.Time
+}
+
+type DeletionStatusRow struct {
+	Verified bool
+	Pending  bool
+}
+
+func (q *Queries) DeletionStatus(ctx context.Context, arg DeletionStatusParams) (DeletionStatusRow, error) {
+	row := q.db.QueryRow(ctx, deletionStatus, arg.ID, arg.AtTime)
+	var i DeletionStatusRow
+	err := row.Scan(&i.Verified, &i.Pending)
 	return i, err
 }
 
@@ -973,6 +1040,15 @@ type ForgetCredentialLoginParams struct {
 
 func (q *Queries) ForgetCredentialLogin(ctx context.Context, arg ForgetCredentialLoginParams) error {
 	_, err := q.db.Exec(ctx, forgetCredentialLogin, arg.PasswordDigest, arg.AccountID)
+	return err
+}
+
+const forgetDeletion = `-- name: ForgetDeletion :exec
+DELETE FROM public.account_mail_tokens WHERE account_id=$1 AND purpose='deletion'
+`
+
+func (q *Queries) ForgetDeletion(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, forgetDeletion, accountID)
 	return err
 }
 
@@ -1730,7 +1806,8 @@ func (q *Queries) LockChallenge(ctx context.Context, arg LockChallengeParams) (L
 }
 
 const lockDeletedAccount = `-- name: LockDeletedAccount :one
-SELECT id FROM public.accounts WHERE id=$1 AND deleted_at=$2::timestamptz FOR UPDATE
+SELECT email,(email_verified_at IS NOT NULL)::boolean AS verified
+FROM public.accounts WHERE id=$1 AND deleted_at=$2::timestamptz FOR UPDATE
 `
 
 type LockDeletedAccountParams struct {
@@ -1738,11 +1815,16 @@ type LockDeletedAccountParams struct {
 	RequestedAt time.Time
 }
 
-func (q *Queries) LockDeletedAccount(ctx context.Context, arg LockDeletedAccountParams) (uuid.UUID, error) {
+type LockDeletedAccountRow struct {
+	Email    string
+	Verified bool
+}
+
+func (q *Queries) LockDeletedAccount(ctx context.Context, arg LockDeletedAccountParams) (LockDeletedAccountRow, error) {
 	row := q.db.QueryRow(ctx, lockDeletedAccount, arg.ID, arg.RequestedAt)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var i LockDeletedAccountRow
+	err := row.Scan(&i.Email, &i.Verified)
+	return i, err
 }
 
 const lockDeletion = `-- name: LockDeletion :one

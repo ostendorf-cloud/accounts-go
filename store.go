@@ -192,6 +192,10 @@ const (
 	PasswordReset MailPurpose = "password_reset"
 	EmailSignIn   MailPurpose = "email_sign_in"
 	NewSignIn     MailPurpose = "new_sign_in"
+	// DeletionConfirmation carries the link that confirms an account deletion.
+	DeletionConfirmation MailPurpose = "deletion"
+	// DeletionCompleted has no token. It follows the erasure of the account.
+	DeletionCompleted MailPurpose = "deletion_completed"
 )
 
 // MailLink binds a digest to one credential snapshot and delivery window.
@@ -207,7 +211,9 @@ type MailLink struct {
 // lock, consumes once and verifies the address or sets the supplied password
 // hash, ends all sessions and revokes every API key atomically, even when
 // issuance is disabled. Return ErrUnauthorized for stale data.
-// ReplacePassword must also remove outstanding reset links.
+// ReplacePassword must also remove outstanding reset and deletion links, and
+// so must a reset. Confirming an address must remove deletion links issued
+// before. IssueMail, MailCandidate and RedeemMail refuse DeletionConfirmation.
 type MailStore interface {
 	MailAddress(context.Context, uuid.UUID) (string, bool, error)
 	IssueMail(context.Context, Credential, MailLink, [32]byte, Clock) error
@@ -230,22 +236,52 @@ type APIKeyStore interface {
 	UseAPIKey(context.Context, Account, APIKey, [32]byte, time.Time) error
 }
 
+// DeletionIntent carries what the service verified for one deletion request. A
+// nil Challenge means it verified the supplied password snapshot. A nil Link
+// means mail is off. Never retain Factor or Check.
+type DeletionIntent struct {
+	Challenge *[32]byte
+	Factor    FactorVerifier
+	Link      *MailLink
+	Check     DeletionCheck
+}
+
+// DeletionCheck runs app policy inside the transaction that locks the account.
+// Roll back everything on any error and return that error unchanged.
+type DeletionCheck func(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) error
+
 // DeletionStore binds verified first factors to the initiating live session.
-// Lock the active credential before the session. Recheck ownership, expiry
-// and any required factor under lock. Never retain a verifier. A nil challenge
-// in AcceptDeletion means the service verified the supplied password snapshot.
+// Lock the active credential before the session or the link. Recheck ownership,
+// expiry and any required factor under lock.
 type DeletionStore interface {
 	VerifyDeletionPasskey(context.Context, Credential, [32]byte, Clock, uuid.UUID, PasskeyAttempt) error
 	VerifyDeletionIdentity(context.Context, Credential, Clock, OIDCAttempt, Identity, [32]byte) error
-	// AcceptDeletion atomically spends proofs, disables access, invalidates flows,
-	// revokes all sessions and keys and records one pending request.
-	AcceptDeletion(context.Context, Credential, [32]byte, Clock, *[32]byte, FactorVerifier) error
+	// RequestDeletion spends the proofs, then runs Check, then rechecks every
+	// expiry. With a link and a verified address it replaces only the deletion
+	// link of this account and returns true. Otherwise it disables access,
+	// invalidates flows, revokes all sessions and keys and records one pending
+	// request. All of it is one transaction. Failed factor attempts still count.
+	RequestDeletion(context.Context, Credential, [32]byte, Clock, DeletionIntent) (confirm bool, err error)
+	// DeletionState reports whether the active account has a verified address
+	// and whether a live link waits for confirmation.
+	DeletionState(context.Context, uuid.UUID, time.Time) (verified, pending bool, err error)
+	// WithdrawDeletion rechecks the session under lock and removes only the
+	// deletion link of the account. It succeeds without a link.
+	WithdrawDeletion(context.Context, Credential, [32]byte, Clock) error
+	// DeletionCandidate reads the account and expiry behind a live link without
+	// spending it. Return ErrUnauthorized for every unusable link.
+	DeletionCandidate(context.Context, [32]byte, time.Time) (Credential, time.Time, error)
+	// ConfirmDeletion locks the account, then the link. It checks the active
+	// account, verified address, digest and exclusive expiry before and after
+	// the check, then spends the link and disables the account like RequestDeletion.
+	ConfirmDeletion(context.Context, Credential, [32]byte, Clock, DeletionCheck) error
 	// PendingDeletions returns at most limit rows ordered by request time then
 	// UUID, strictly after the cursor. A nil cursor starts the first page.
 	PendingDeletions(context.Context, *DeletionRequest, int32) ([]DeletionRequest, error)
 	// CompleteDeletion atomically erases a disabled account and completes the
-	// locked request. A completed request succeeds without touching accounts.
-	CompleteDeletion(context.Context, uuid.UUID, time.Time) error
+	// locked request. Only the call that commits the erasure returns the verified
+	// address. It is empty for an unverified address or a completed request.
+	CompleteDeletion(context.Context, uuid.UUID, time.Time) (recipient string, err error)
 }
 
 // CeremonyAccess binds signed-in starts to the admitted session. Save

@@ -210,7 +210,7 @@ func checkStorage(t *testing.T, name string) {
  (id,state_hash,browser_hash,config_hash,session_hash,provider_id,landing_path,kind,phase,operation,account_id,session_id,created_at,updated_at,deadline,expires_at)
  VALUES(gen_random_uuid(),$1,$1,$1,$1,'demo','/resume','credential','pending','link_oidc',$2,$3,$4,$4,$5,$5)`, make([]byte, 32), c.ID, s.ID, now, now.Add(5*time.Minute))
 	must(t, err)
-	_, err = pool.Exec(ctx, "INSERT INTO account_mail_tokens VALUES ($1,'confirmation',$2,$3,$4,$5)", c.ID, c.EmailKey, make([]byte, 32), now, s.ExpiresAt)
+	_, err = pool.Exec(ctx, "INSERT INTO account_mail_tokens VALUES ($1,'confirmation',$2,$3,$4,$5),($1,'password_reset',$2,sha256('reset'),$4,$5),($1,'deletion',$2,sha256('deletion'),$4,$5)", c.ID, c.EmailKey, make([]byte, 32), now, s.ExpiresAt)
 	must(t, err)
 	_, err = pool.Exec(ctx, "INSERT INTO api_keys (id,account_id,name,scope,token_hash,created_at,updated_at,last_used_at,expires_at) VALUES (gen_random_uuid(),$1,'demo','read',$2,$3,$3,$3,$4)", c.ID, make([]byte, 32), now, s.ExpiresAt)
 	must(t, err)
@@ -238,7 +238,7 @@ func checkStorage(t *testing.T, name string) {
  (SELECT jsonb_agg(to_jsonb(z) ORDER BY id) FROM credential_authorizations z),
  (SELECT jsonb_agg(to_jsonb(d) ORDER BY account_id) FROM account_deletions d),
  (SELECT jsonb_agg(to_jsonb(k)) FROM api_keys k),
- (SELECT jsonb_agg(to_jsonb(m)) FROM account_mail_tokens m),
+ (SELECT jsonb_agg(to_jsonb(m) ORDER BY purpose) FROM account_mail_tokens m),
  (SELECT jsonb_agg(to_jsonb(i)) FROM oidc_identities i),
  (SELECT jsonb_agg(to_jsonb(o)) FROM oidc_attempts o),
  (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM invitations r),
@@ -300,7 +300,7 @@ func checkStorage(t *testing.T, name string) {
 	}
 	before := snapshot()
 	if name != "public" {
-		for depth := 1; depth <= 15; depth++ {
+		for depth := 1; depth <= 16; depth++ {
 			for range depth {
 				must(t, cfg.Rollback(ctx, pool))
 			}
@@ -322,6 +322,15 @@ func checkStorage(t *testing.T, name string) {
 		return
 	}
 	must(t, Rollback(ctx, pool))
+	var hiddenDeletion bool
+	must(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM account_mail_tokens)=2 AND NOT EXISTS(SELECT FROM account_mail_tokens WHERE purpose='deletion')
+ AND EXISTS(SELECT FROM accounts_go_deletion_links_rollback.account_mail_tokens WHERE purpose='deletion')`).Scan(&hiddenDeletion))
+	must(t, Migrate(ctx, pool))
+	if !hiddenDeletion || before != snapshot() {
+		t.Fatal("deletion link rollback changed storage")
+	}
+	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenScope bool
 	must(t, pool.QueryRow(ctx, `SELECT (SELECT array_agg(id) FROM invitations)=ARRAY[$1::uuid]
  AND (SELECT count(*) FROM invitation_acceptances)=1 AND (SELECT count(*) FROM invitation_flows)=1
@@ -335,12 +344,14 @@ func checkStorage(t *testing.T, name string) {
 	}
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenInvite bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.invitations') IS NULL AND EXISTS(TABLE accounts_go_invitations_rollback.invitations)").Scan(&hiddenInvite))
 	must(t, Migrate(ctx, pool))
 	if !hiddenInvite || before != snapshot() {
 		t.Fatal("invitation rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -354,12 +365,14 @@ func checkStorage(t *testing.T, name string) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenLink bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.email_sign_ins') IS NULL AND EXISTS(TABLE accounts_go_email_sign_ins_rollback.email_sign_ins)").Scan(&hiddenLink))
 	must(t, Migrate(ctx, pool))
 	if !hiddenLink || before != snapshot() {
 		t.Fatal("email sign-in rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -377,13 +390,14 @@ func checkStorage(t *testing.T, name string) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenProfile bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_profiles') IS NULL AND EXISTS(TABLE accounts_go_account_profiles_rollback.account_profiles)").Scan(&hiddenProfile))
 	must(t, Migrate(ctx, pool))
 	if !hiddenProfile || snapshot() != before {
 		t.Fatal("profile rollback changed storage")
 	}
-	for range 7 {
+	for range 8 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenEmail bool
@@ -392,7 +406,7 @@ func checkStorage(t *testing.T, name string) {
 	if !hiddenEmail || before != snapshot() {
 		t.Fatal("identity email rollback changed storage")
 	}
-	for range 8 {
+	for range 9 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenAuth bool
@@ -401,7 +415,7 @@ func checkStorage(t *testing.T, name string) {
 	if !hiddenAuth || snapshot() != before {
 		t.Fatal("authorization rollback changed storage")
 	}
-	for range 9 {
+	for range 10 {
 		must(t, Rollback(ctx, pool))
 	}
 	var deletionHidden bool
@@ -410,7 +424,7 @@ func checkStorage(t *testing.T, name string) {
 	if !deletionHidden || before != snapshot() {
 		t.Fatal("deletion rollback changed storage")
 	}
-	for range 10 {
+	for range 11 {
 		must(t, Rollback(ctx, pool))
 	}
 	var keysHidden bool
@@ -420,7 +434,7 @@ func checkStorage(t *testing.T, name string) {
 	if !keysHidden || before != snapshot() {
 		t.Fatal("key rollback")
 	}
-	for range 11 {
+	for range 12 {
 		must(t, Rollback(ctx, pool))
 	}
 	var moved bool
@@ -431,7 +445,7 @@ func checkStorage(t *testing.T, name string) {
 		t.Fatal("mail rollback")
 	}
 
-	for range 12 {
+	for range 13 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hidden bool
@@ -444,7 +458,7 @@ func checkStorage(t *testing.T, name string) {
 	if before != snapshot() {
 		t.Fatal("OIDC restore")
 	}
-	for range 13 {
+	for range 14 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
@@ -455,7 +469,7 @@ func checkStorage(t *testing.T, name string) {
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
-	for range 14 {
+	for range 15 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
@@ -466,7 +480,7 @@ func checkStorage(t *testing.T, name string) {
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
-	for range 15 {
+	for range 16 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
@@ -1074,7 +1088,7 @@ func TestAuthorizationUpgrade(t *testing.T) {
 	expectError(t, err, ErrFreshAuthenticationRequired)
 	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
-	for range 8 {
+	for range 9 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1350,7 +1364,7 @@ func TestCoexistence(t *testing.T) {
 			must(t, err)
 		}
 	}
-	for range 2 {
+	for range 3 {
 		must(t, cfg.Rollback(ctx, pool))
 		must(t, other.Rollback(ctx, pool))
 	}
@@ -1535,6 +1549,7 @@ func checkServingFlows(t *testing.T, store Store, g Grant) {
 	}
 	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(key.id), CredentialProof{}))
 	checkServingDeletion(t, deleting(t, s))
+	checkServingLink(t, store)
 	checkMailFactors(t, store, "mail@example.org")
 }
 
@@ -1550,7 +1565,7 @@ func checkServingDeletion(t *testing.T, s *Service) {
 	must(t, err)
 	proof, err := s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, start.Browser, key.response(t, start.Options, 13, 1))
 	must(t, err)
-	must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: proof.Challenge}))
+	must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: proof.Challenge})))
 	must(t, s.RunPendingDeletions(ctx))
 	replacement, err := s.Signup(ctx, email, factorPassword)
 	must(t, err)
@@ -1683,7 +1698,7 @@ func TestMicrosoftImport(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, deletion))
+			must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, deletion)))
 			_, err = f.login(t, s)
 			expectError(t, err, ErrUnauthorized)
 			must(t, s.RunPendingDeletions(ctx))
@@ -1733,6 +1748,7 @@ func TestEmailSignInUpgradeAfterMicrosoftImports(t *testing.T) {
 	check(false, true, true)
 	must(t, Migrate(ctx, pool))
 	check(true, true, true)
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	var versions []int64
@@ -1843,7 +1859,7 @@ func TestInvitationUpgrade(t *testing.T) {
 	if !stored {
 		t.Fatal("stored invitation secret")
 	}
-	for range 2 {
+	for range 3 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1900,6 +1916,7 @@ func TestScopedInvitationUpgrade(t *testing.T) {
 	leaver, err := s.Signup(ctx, "leaver@example.org", factorPassword)
 	must(t, err)
 	left := handLink(t, s, leaver, v)
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	var kept bool
 	must(t, pool.QueryRow(ctx, "SELECT array_agg(id)=ARRAY[$1::uuid] FROM invitations", oldID).Scan(&kept))
@@ -1980,7 +1997,7 @@ func TestInvitationWithdrawalRace(t *testing.T) {
 			if op == "revoke" {
 				must(t, s.RevokeInvitation(ctx, g.Token, g.CSRF, id))
 			} else {
-				must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+				must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})))
 			}
 			accepted := <-result
 			var n int
@@ -1992,4 +2009,220 @@ func TestInvitationWithdrawalRace(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Two owners of one organization must not both leave it.
+func TestDeletionLastOwner(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, _, b := linkSetup(t, func(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+		var org int
+		if err := tx.QueryRow(ctx, "SELECT id FROM orgs WHERE id=1 FOR UPDATE").Scan(&org); err != nil {
+			return err
+		}
+		var others int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM org_owners o JOIN public.accounts a ON a.id=o.account_id
+ WHERE o.org_id=$1 AND a.id<>$2 AND a.deleted_at IS NULL`, org, id).Scan(&others); err != nil {
+			return err
+		}
+		if others == 0 {
+			return DeletionRefusal("last_owner")
+		}
+		return nil
+	})
+	second, err := s.Signup(ctx, "second@example.org", factorPassword)
+	must(t, err)
+	must(t, s.RequestEmailConfirmation(ctx, second.Token, second.CSRF))
+	must(t, s.ConfirmEmail(ctx, b.take(t, Confirmation, second.Account.Email).Token))
+	_, err = pool.Exec(ctx, "CREATE TABLE orgs(id int PRIMARY KEY); INSERT INTO orgs VALUES(1); CREATE TABLE org_owners AS SELECT 1 AS org_id, id AS account_id FROM accounts")
+	must(t, err)
+	links := []Message{requestLink(t, s, g, b, passwordProof), requestLink(t, s, second, b, passwordProof)}
+	results := make(chan error, 2)
+	for _, link := range links {
+		go func() { results <- s.ConfirmAccountDeletion(ctx, link.Token) }()
+	}
+	won, lost := <-results, <-results
+	if won != nil {
+		won, lost = lost, won
+	}
+	must(t, won)
+	expectError(t, lost, DeletionRefusal("last_owner"))
+	var left, requests int
+	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM accounts WHERE deleted_at IS NULL),(SELECT count(*) FROM account_deletions)").Scan(&left, &requests))
+	if left != 1 || requests != 1 {
+		t.Fatal("wrong owners or requests", left, requests)
+	}
+}
+
+func TestDeletionLinkRaces(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"replay", "withdraw", "replace"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s, pool, g, _, b := linkSetup(t, nil)
+			link := requestLink(t, s, g, b, passwordProof)
+			confirm := func() error { return s.ConfirmAccountDeletion(ctx, link.Token) }
+			other := map[string]func() error{
+				"replay":   confirm,
+				"withdraw": func() error { return s.WithdrawAccountDeletion(ctx, g.Token, g.CSRF) },
+				"replace": func() error {
+					_, err := s.DeleteAccount(ctx, g.Token, g.CSRF, passwordProof)
+					return err
+				},
+			}[operation]
+			confirmed, raced := make(chan error, 1), make(chan error, 1)
+			go func() { confirmed <- confirm() }()
+			go func() { raced <- other() }()
+			confirmErr, otherErr := <-confirmed, <-raced
+			if (confirmErr == nil) == (otherErr == nil) {
+				t.Fatalf("both or neither won: %v, %v", confirmErr, otherErr)
+			}
+			disabled := confirmErr == nil || operation == "replay"
+			switch {
+			case confirmErr != nil:
+				expectError(t, confirmErr, ErrInvalid)
+			case operation == "replay":
+				expectError(t, otherErr, ErrInvalid)
+			default:
+				expectError(t, otherErr, ErrUnauthorized)
+			}
+			var requests, access int
+			must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM account_deletions),(SELECT count(*) FROM sessions WHERE revoked_at IS NULL)").Scan(&requests, &access))
+			if want := map[bool][2]int{true: {1, 0}, false: {0, 1}}[disabled]; want != [2]int{requests, access} {
+				t.Fatal("requests and live sessions", requests, access)
+			}
+		})
+	}
+}
+
+func TestDeletionLinkExpiryUnderLock(t *testing.T) {
+	t.Parallel()
+	s, pool, g, _, b := linkSetup(t, nil)
+	link := requestLink(t, s, g, b, passwordProof)
+	var expired atomic.Bool
+	s.cfg.Clock = snapshotClock(func() time.Time {
+		if expired.Load() {
+			return link.ExpiresAt
+		}
+		return link.EventTime
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SELECT id FROM accounts FOR UPDATE")
+	must(t, err)
+	result := make(chan error, 1)
+	go func() { result <- s.ConfirmAccountDeletion(ctx, link.Token) }()
+	for waiting := false; !waiting; {
+		must(t, pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting))
+	}
+	expired.Store(true)
+	must(t, tx.Commit(ctx))
+	expectError(t, <-result, ErrInvalid)
+	expired.Store(false)
+	checkUntouched(t, s, pool, g)
+}
+
+func TestDeletionLinkUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261229000500)
+	s, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	b := new(mailbox)
+	s, err = deleting(t, s).WithMail(b.config(ctx))
+	must(t, err)
+	must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+	confirmation := b.take(t, Confirmation, factorEmail)
+	const backup = "accounts_go_deletion_links_rollback"
+	exec := func(sql string) { t.Helper(); _, err := pool.Exec(ctx, sql); must(t, err) }
+	exec("CREATE SCHEMA " + backup)
+	if Migrate(ctx, pool) == nil {
+		t.Fatal("adopted a foreign schema")
+	}
+	exec("DROP SCHEMA " + backup)
+	must(t, Migrate(ctx, pool))
+	// The link of the previous release still works.
+	must(t, s.ConfirmEmail(ctx, confirmation.Token))
+	link := requestLink(t, s, g, b, passwordProof)
+	must(t, s.RequestPasswordReset(ctx, factorEmail))
+	b.take(t, PasswordReset, factorEmail)
+	rows := func(table string) string {
+		t.Helper()
+		var value string
+		must(t, pool.QueryRow(ctx, "SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY purpose),'[]')::text FROM "+table+" m").Scan(&value))
+		return value
+	}
+	before := rows("account_mail_tokens")
+
+	must(t, Rollback(ctx, pool))
+	var moved, private bool
+	must(t, pool.QueryRow(ctx, `SELECT (SELECT array_agg(purpose) FROM accounts_go_deletion_links_rollback.account_mail_tokens)=ARRAY['deletion']
+ AND (SELECT array_agg(purpose) FROM account_mail_tokens)=ARRAY['password_reset'],
+ NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='accounts_go_deletion_links_rollback.account_mail_tokens'::regclass AND contype='f')
+ AND (SELECT count(*) FROM pg_constraint WHERE conrelid='accounts_go_deletion_links_rollback.account_mail_tokens'::regclass AND contype IN ('p','u'))=2`).Scan(&moved, &private))
+	if !moved || !private {
+		t.Fatal("rollback copy", moved, private)
+	}
+	denied(t, servingPool(t, pool, "public"), "TABLE accounts_go_deletion_links_rollback.account_mail_tokens")
+	if _, err = pool.Exec(ctx, "UPDATE account_mail_tokens SET purpose='deletion'"); err == nil {
+		t.Fatal("kept the new purpose")
+	}
+	if accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, passwordProof)) == nil {
+		t.Fatal("disabled the account without its link")
+	}
+	checkUntouched(t, s, pool, g)
+
+	// A live row with the same digest blocks the restore as a whole.
+	exec("CREATE TABLE held AS TABLE account_mail_tokens")
+	exec("UPDATE account_mail_tokens SET token_hash=(SELECT token_hash FROM accounts_go_deletion_links_rollback.account_mail_tokens)")
+	if Migrate(ctx, pool) == nil {
+		t.Fatal("restored over a collision")
+	}
+	if rows(backup+".account_mail_tokens") == "[]" {
+		t.Fatal("lost the rollback copy")
+	}
+	exec("UPDATE account_mail_tokens SET token_hash=(SELECT token_hash FROM held)")
+	// The link of an account that the previous release erased must not block the upgrade.
+	exec("INSERT INTO " + backup + ".account_mail_tokens VALUES(gen_random_uuid(),'deletion','gone@example.org',sha256('gone'),now(),now()+interval '1 hour')")
+	must(t, Migrate(ctx, pool))
+	must(t, Migrate(ctx, pool))
+	if after := rows("account_mail_tokens"); after != before {
+		t.Fatalf("restored %s, want %s", after, before)
+	}
+	must(t, pool.QueryRow(ctx, "SELECT to_regnamespace('accounts_go_deletion_links_rollback') IS NULL AND (SELECT bool_and(convalidated) FROM pg_constraint WHERE conrelid='account_mail_tokens'::regclass)").Scan(&moved))
+	if !moved {
+		t.Fatal("left the copy or an unvalidated constraint")
+	}
+	must(t, s.ConfirmAccountDeletion(ctx, link.Token))
+}
+
+// The serving role and a schema name of its own must both carry the link flow.
+func checkServingLink(t *testing.T, store Store) {
+	t.Helper()
+	ctx := t.Context()
+	const email = "link@example.org"
+	base, err := New(config(store))
+	must(t, err)
+	b := new(mailbox)
+	g, err := base.Signup(ctx, email, factorPassword)
+	must(t, err)
+	s := deleting(t, verifiedEmailService(t, base, g, b))
+	requestLink(t, s, g, b, passwordProof)
+	must(t, s.WithdrawAccountDeletion(ctx, g.Token, g.CSRF))
+	link := requestLink(t, s, g, b, passwordProof)
+	checkDeletionState(t, s, g, true, true)
+	preview, err := s.PreviewAccountDeletion(ctx, link.Token)
+	must(t, err)
+	if preview.Email != email {
+		t.Fatal("wrong account")
+	}
+	must(t, s.ConfirmAccountDeletion(ctx, link.Token))
+	must(t, s.RunPendingDeletions(ctx))
+	b.take(t, DeletionCompleted, email)
 }

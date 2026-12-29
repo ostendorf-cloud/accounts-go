@@ -5,11 +5,15 @@ package accounts
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func deleting(t *testing.T, s *Service) *Service {
@@ -17,6 +21,21 @@ func deleting(t *testing.T, s *Service) *Service {
 	enabled, err := s.WithDeletion(DeletionConfig{Cleanup: func(context.Context, uuid.UUID, time.Time) (bool, error) { return true, nil }})
 	must(t, err)
 	return enabled
+}
+
+// accepted takes both results of DeleteAccount where no confirmation applies.
+func accepted(outcome DeletionOutcome, err error) error {
+	if err == nil && outcome != DeletionAccepted {
+		return fmt.Errorf("deletion outcome %q", outcome)
+	}
+	return err
+}
+
+// silent drops mail so that a verified account takes the immediate path.
+func silent(s *Service) *Service {
+	next := *s
+	next.notices = nil
+	return &next
 }
 
 func TestDeletionLifecycle(t *testing.T) {
@@ -56,7 +75,7 @@ func TestDeletionLifecycle(t *testing.T) {
 	must(t, s.RequestEmailSignIn(ctx, factorEmail))
 	link := b.take(t, EmailSignIn, factorEmail)
 	exec("ALTER TABLE account_deletions ADD CONSTRAINT refuse CHECK (false)")
-	if s.DeleteAccount(ctx, g.Token, g.CSRF, proof) == nil {
+	if accepted(silent(s).DeleteAccount(ctx, g.Token, g.CSRF, proof)) == nil {
 		t.Fatal("accepted without durable request")
 	}
 	_, err = s.Current(ctx, other.Token)
@@ -64,7 +83,7 @@ func TestDeletionLifecycle(t *testing.T) {
 	_, err = keys.VerifyAPIKey(ctx, k.Secret(), "mcp", "read")
 	must(t, err)
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, proof))
+	must(t, accepted(silent(s).DeleteAccount(ctx, g.Token, g.CSRF, proof)))
 	_, err = s.ExportProfile(ctx, g.Account.ID)
 	expectError(t, err, ErrUnauthorized)
 	_, err = s.profiles.ReadPicture(ctx, g.Account.ID, *profile.PictureVersion)
@@ -84,7 +103,7 @@ func TestDeletionLifecycle(t *testing.T) {
 	}
 	_, err = keys.VerifyAPIKey(ctx, k.Secret(), "mcp", "read")
 	expectError(t, err, ErrUnauthorized)
-	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, proof), ErrUnauthorized)
+	expectError(t, accepted(silent(s).DeleteAccount(ctx, g.Token, g.CSRF, proof)), ErrUnauthorized)
 	must(t, s.RunPendingDeletions(ctx))
 	_, err = s.Signup(ctx, factorEmail, factorPassword)
 	expectError(t, err, ErrConflict)
@@ -102,7 +121,7 @@ func TestDeletionLifecycle(t *testing.T) {
 		t.Fatal("partial cleanup")
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	for range 9 {
+	for range 10 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -130,7 +149,11 @@ func TestDeletionLifecycle(t *testing.T) {
 	if replacement.Account.ID == g.Account.ID {
 		t.Fatal("reused old account")
 	}
-	must(t, s.deletion.CompleteDeletion(ctx, g.Account.ID, s.cfg.Clock.Now()))
+	recipient, err := s.deletion.CompleteDeletion(ctx, g.Account.ID, s.cfg.Clock.Now())
+	must(t, err)
+	if recipient != "" {
+		t.Fatal("repeated completion returned an address")
+	}
 	_, err = s.Current(ctx, replacement.Token)
 	must(t, err)
 }
@@ -150,7 +173,7 @@ func TestDeletionFactors(t *testing.T) {
 	s = deleting(t, s)
 	codes := confirmForDeletion(t, s, g)
 	login := challengeFor(t, s)
-	attempt := func(p DeletionProof) error { return s.DeleteAccount(ctx, g.Token, g.CSRF, p) }
+	attempt := func(p DeletionProof) error { return accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, p)) }
 	proof := DeletionProof{Password: factorPassword}
 	expectError(t, attempt(proof), ErrUnauthorized)
 	expectError(t, attempt(DeletionProof{Challenge: login}), ErrUnauthorized)
@@ -205,13 +228,13 @@ func TestDeletionPasskey(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 
 	first := begin(9, 2)
-	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, first), ErrUnauthorized)
+	expectError(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, first)), ErrUnauthorized)
 	p := begin(13, 3)
-	expectError(t, s.DeleteAccount(ctx, other.Token, other.CSRF, p), ErrUnauthorized)
+	expectError(t, accepted(s.DeleteAccount(ctx, other.Token, other.CSRF, p)), ErrUnauthorized)
 	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(5 * time.Minute)
-	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, p), ErrUnauthorized)
+	expectError(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, p)), ErrUnauthorized)
 	p = begin(13, 4)
-	must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, p))
+	must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, p)))
 	must(t, s.RunPendingDeletions(ctx))
 }
 
@@ -223,7 +246,7 @@ func TestDeletionOIDC(t *testing.T) {
 	s, f := testProvider(t, deleting(t, base), "https://accounts.google.com")
 	g, err := f.login(t, s)
 	must(t, err)
-	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}), ErrUnauthorized)
+	expectError(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})), ErrUnauthorized)
 	now := f.clock.Now().Unix()
 	for _, tc := range []struct {
 		sub string
@@ -260,7 +283,7 @@ func TestDeletionOIDC(t *testing.T) {
 		var id uuid.UUID
 		_, _, err = enabled.startOIDC(ctx, "demo", g.Token, &g.CSRF, "deletion", "", CredentialProof{}, &id)
 		must(t, err)
-		must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: proof.Challenge}))
+		must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: proof.Challenge})))
 		_, err = s.AccountSignInMethods(ctx, g.Token, 64, "")
 		expectError(t, err, ErrUnauthorized)
 		must(t, s.RunPendingDeletions(ctx))
@@ -311,7 +334,7 @@ func TestDeletionRaces(t *testing.T) {
 					must(t, s.RequestPasswordReset(ctx, factorEmail))
 					reset = b.take(t, PasswordReset, factorEmail).Token
 				}
-				remove := func(s *Service) error { return s.DeleteAccount(ctx, g.Token, g.CSRF, p) }
+				remove := func(s *Service) error { return accepted(silent(s).DeleteAccount(ctx, g.Token, g.CSRF, p)) }
 				other := func(s *Service) error {
 					switch operation {
 					case "logout":
@@ -380,7 +403,7 @@ func TestDeletionWorkers(t *testing.T) {
 	s = deleting(t, s)
 	g, err := s.Signup(ctx, factorEmail, factorPassword)
 	must(t, err)
-	must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+	must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})))
 	canceled, cancel := context.WithCancel(ctx)
 	stop, err := s.WithDeletion(DeletionConfig{Cleanup: func(context.Context, uuid.UUID, time.Time) (bool, error) { cancel(); return true, nil }})
 	must(t, err)
@@ -459,7 +482,7 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
-	for range 9 {
+	for range 10 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -472,13 +495,13 @@ func TestDeletionBinding(t *testing.T) {
 	must(t, err)
 	result, err := s.FinishCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, change.Browser, f.response(t, change.Options, 13, 2))
 	must(t, err)
-	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: result.Challenge}), ErrUnauthorized)
-	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{}), ErrInvalid)
-	expectError(t, s.DeleteAccount(ctx, second.Token, second.CSRF, proof), ErrUnauthorized)
+	expectError(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Challenge: result.Challenge})), ErrUnauthorized)
+	expectError(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{})), ErrInvalid)
+	expectError(t, accepted(s.DeleteAccount(ctx, second.Token, second.CSRF, proof)), ErrUnauthorized)
 	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}))
-	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, proof), ErrUnauthorized)
+	expectError(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, proof)), ErrUnauthorized)
 	s.cfg.Allow = func(context.Context, string) bool { s.cfg.Clock.(*clock).now = g.ExpiresAt; return true }
-	expectError(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}), ErrUnauthorized)
+	expectError(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})), ErrUnauthorized)
 }
 
 func TestDeletionUpgrade(t *testing.T) {
@@ -495,7 +518,7 @@ func TestDeletionUpgrade(t *testing.T) {
 	_, err = pool.Exec(ctx, "DROP TABLE account_deletions")
 	must(t, err)
 	must(t, Migrate(ctx, pool))
-	must(t, deleting(t, base).DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+	must(t, accepted(deleting(t, base).DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})))
 }
 
 func TestInvitationDeletion(t *testing.T) {
@@ -511,7 +534,7 @@ func TestInvitationDeletion(t *testing.T) {
 	v.Email = &member.Account.Email
 	addressed := handLink(t, s, g, v)
 	issued := handLink(t, s, member, invitationInput(s))
-	must(t, s.DeleteAccount(ctx, member.Token, member.CSRF, DeletionProof{Password: factorPassword}))
+	must(t, accepted(silent(s).DeleteAccount(ctx, member.Token, member.CSRF, DeletionProof{Password: factorPassword})))
 	expectError(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, issued), ErrInvitationRevoked)
 	must(t, s.RunPendingDeletions(ctx))
 	for _, input := range []InvitedSignup{issued, addressed} {
@@ -536,7 +559,7 @@ func TestInvitationAfterUnverifiedAccountDeletion(t *testing.T) {
 
 	member, err := s.Signup(ctx, email, factorPassword)
 	must(t, err)
-	must(t, s.DeleteAccount(ctx, member.Token, member.CSRF, DeletionProof{Password: factorPassword}))
+	must(t, accepted(silent(s).DeleteAccount(ctx, member.Token, member.CSRF, DeletionProof{Password: factorPassword})))
 	must(t, s.RunPendingDeletions(ctx))
 
 	recipient, err := s.Signup(ctx, email, factorPassword)
@@ -565,7 +588,7 @@ func TestScopedInvitationDeletion(t *testing.T) {
 	member, err := s.SignupInvited(ctx, "first@example.org", factorPassword, scoped)
 	must(t, err)
 
-	must(t, s.DeleteAccount(ctx, issuer.Token, issuer.CSRF, DeletionProof{Password: factorPassword}))
+	must(t, accepted(s.DeleteAccount(ctx, issuer.Token, issuer.CSRF, DeletionProof{Password: factorPassword})))
 	expectError(t, s.AcceptInvitation(ctx, member.Token, member.CSRF, unscoped), ErrInvitationRevoked)
 	page, err := s.ListScopedInvitations(ctx, admin.Token, scope, "open", 64, "")
 	must(t, err)
@@ -590,7 +613,7 @@ func TestScopedInvitationDeletion(t *testing.T) {
 
 	v.MaxUses = nil
 	other := handLink(t, s, member, v)
-	must(t, s.DeleteAccount(ctx, member.Token, member.CSRF, DeletionProof{Password: factorPassword}))
+	must(t, accepted(s.DeleteAccount(ctx, member.Token, member.CSRF, DeletionProof{Password: factorPassword})))
 	must(t, s.RunPendingDeletions(ctx))
 	page, err = s.ListScopedInvitations(ctx, admin.Token, scope, "open", 64, "")
 	must(t, err)
@@ -599,4 +622,493 @@ func TestScopedInvitationDeletion(t *testing.T) {
 	}
 	must(t, s.RevokeScopedInvitation(ctx, admin.Token, admin.CSRF, scope, page.Items[0].Id))
 	expectError(t, s.AcceptInvitation(ctx, admin.Token, admin.CSRF, other), ErrInvitationRevoked)
+}
+
+// linkSetup returns a verified account with mail and deletion enabled.
+func linkSetup(t *testing.T, check DeletionCheck) (*Service, *pgxpool.Pool, Grant, authenticatorFixture, *mailbox) {
+	t.Helper()
+	s, pool, g, f := passkeySetup(t)
+	b := new(mailbox)
+	s = verifiedEmailService(t, s, g, b)
+	s, err := s.WithDeletion(DeletionConfig{Check: check, Cleanup: func(context.Context, uuid.UUID, time.Time) (bool, error) { return true, nil }})
+	must(t, err)
+	return s, pool, g, f, b
+}
+
+func requestLink(t *testing.T, s *Service, g Grant, b *mailbox, p DeletionProof) Message {
+	t.Helper()
+	outcome, err := s.DeleteAccount(t.Context(), g.Token, g.CSRF, p)
+	must(t, err)
+	if outcome != DeletionPending {
+		t.Fatalf("outcome %q", outcome)
+	}
+	return b.take(t, DeletionConfirmation, g.Account.Email)
+}
+
+func checkDeletionState(t *testing.T, s *Service, g Grant, required, pending bool) {
+	t.Helper()
+	got, err := s.AccountDeletion(t.Context(), g.Token)
+	must(t, err)
+	if want := (DeletionStatus{EmailConfirmationRequired: required, Pending: pending}); got != want {
+		t.Fatalf("status %+v, want %+v", got, want)
+	}
+}
+
+// checkUntouched proves that nothing of the account was disabled.
+func checkUntouched(t *testing.T, s *Service, pool *pgxpool.Pool, grants ...Grant) {
+	t.Helper()
+	for _, g := range grants {
+		_, err := s.Current(t.Context(), g.Token)
+		must(t, err)
+	}
+	var clean bool
+	must(t, pool.QueryRow(t.Context(), "SELECT NOT EXISTS(TABLE account_deletions) AND NOT EXISTS(SELECT FROM accounts WHERE deleted_at IS NOT NULL)").Scan(&clean))
+	if !clean {
+		t.Fatal("account disabled")
+	}
+}
+
+var passwordProof = DeletionProof{Password: factorPassword}
+
+func TestDeletionLink(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, _, b := linkSetup(t, nil)
+	s, err := s.WithAPIKeys(keyPolicy())
+	must(t, err)
+	key, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
+	must(t, err)
+	other, err := s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	b.take(t, NewSignIn, factorEmail)
+	unrelated, err := s.Signup(ctx, "other@example.org", factorPassword)
+	must(t, err)
+
+	checkDeletionState(t, s, g, true, false)
+	first := requestLink(t, s, g, b, passwordProof)
+	if first.ExpiresAt.Sub(first.EventTime) != 30*time.Minute {
+		t.Fatal("link lifetime")
+	}
+	checkDeletionState(t, s, other, true, true)
+	checkDeletionState(t, s, unrelated, false, false)
+	var stored []byte
+	must(t, pool.QueryRow(ctx, "SELECT token_hash FROM account_mail_tokens WHERE purpose='deletion' AND account_id=$1", g.Account.ID).Scan(&stored))
+	if [32]byte(stored) != sha256.Sum256([]byte(first.Token)) {
+		t.Fatal("stored digest")
+	}
+	want := DeletionPreview{Email: factorEmail, ExpiresAt: first.ExpiresAt}
+	for range 3 {
+		got, err := s.PreviewAccountDeletion(ctx, first.Token)
+		must(t, err)
+		if got.Email != want.Email || !got.ExpiresAt.Equal(want.ExpiresAt) {
+			t.Fatalf("preview %+v, want %+v", got, want)
+		}
+	}
+	checkUntouched(t, s, pool, g, other)
+	_, err = s.VerifyAPIKey(ctx, key.Secret(), "mcp", "read")
+	must(t, err)
+
+	// Every other kind of link stays separate in both directions.
+	must(t, s.RequestPasswordReset(ctx, factorEmail))
+	reset := b.take(t, PasswordReset, factorEmail)
+	unusable := func(token string) {
+		t.Helper()
+		_, err := s.PreviewAccountDeletion(ctx, token)
+		expectError(t, err, ErrInvalid)
+		expectError(t, s.ConfirmAccountDeletion(ctx, token), ErrInvalid)
+	}
+	unusable(reset.Token)
+	unusable("invalid")
+	expectError(t, s.ConfirmEmail(ctx, first.Token), ErrInvalid)
+	expectError(t, s.ResetPassword(ctx, first.Token, factorPassword), ErrInvalid)
+	_, err = s.ConfirmEmailSignIn(ctx, first.Token)
+	expectError(t, err, ErrInvalid)
+	digest := sha256.Sum256([]byte(first.Token))
+	c, err := s.cfg.Store.Find(ctx, factorEmail)
+	must(t, err)
+	expectError(t, s.notices.RedeemMail(ctx, c, digest, DeletionConfirmation, "", s.cfg.Clock), ErrUnauthorized)
+
+	// Any session of the account can withdraw. Another account cannot.
+	expectError(t, s.WithdrawAccountDeletion(ctx, other.Token, g.CSRF), ErrForbidden)
+	must(t, s.WithdrawAccountDeletion(ctx, unrelated.Token, unrelated.CSRF))
+	checkDeletionState(t, s, g, true, true)
+	for range 2 {
+		must(t, s.WithdrawAccountDeletion(ctx, other.Token, other.CSRF))
+	}
+	checkDeletionState(t, s, g, true, false)
+	unusable(first.Token)
+
+	replaced := requestLink(t, s, g, b, passwordProof)
+	link := requestLink(t, s, g, b, passwordProof)
+	unusable(replaced.Token)
+	must(t, s.Logout(ctx, g.Token, g.CSRF))
+	now := s.cfg.Clock.(*clock)
+	now.now = link.ExpiresAt
+	unusable(link.Token)
+	now.now = link.ExpiresAt.Add(-time.Microsecond)
+
+	limited := *s
+	limited.cfg.Allow = func(_ context.Context, key string) bool { return key != "deletion" }
+	_, err = limited.PreviewAccountDeletion(ctx, link.Token)
+	expectError(t, err, ErrLimited)
+	expectError(t, limited.ConfirmAccountDeletion(ctx, link.Token), ErrLimited)
+	refused := *s
+	refused.cfg.Admit = func(context.Context, Account) bool { return false }
+	expectError(t, refused.ConfirmAccountDeletion(ctx, link.Token), ErrInvalid)
+
+	// The confirming device has no session.
+	must(t, s.ConfirmAccountDeletion(ctx, link.Token))
+	unusable(link.Token)
+	_, err = s.Current(ctx, other.Token)
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.VerifyAPIKey(ctx, key.Secret(), "mcp", "read")
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.Current(ctx, unrelated.Token)
+	must(t, err)
+	if len(b.messages) != 0 {
+		t.Fatal("notice before erasure")
+	}
+	must(t, s.RunPendingDeletions(ctx))
+	notice := b.take(t, DeletionCompleted, factorEmail)
+	if !notice.EventTime.Equal(now.now) {
+		t.Fatal("notice time")
+	}
+	must(t, s.RunPendingDeletions(ctx))
+	if len(b.messages) != 0 {
+		t.Fatal("repeated notice")
+	}
+	var clean bool
+	must(t, pool.QueryRow(ctx, "SELECT NOT EXISTS(SELECT FROM accounts WHERE email_key=$1) AND NOT EXISTS(TABLE account_mail_tokens) AND (SELECT count(*) FROM account_deletions WHERE completed_at IS NOT NULL)=1", factorEmail).Scan(&clean))
+	if !clean {
+		t.Fatal("personal data survived")
+	}
+}
+
+func TestDeletionFallback(t *testing.T) {
+	t.Parallel()
+	for _, mail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mail=%t", mail), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s, _, g, _ := passkeySetup(t)
+			b := new(mailbox)
+			if mail {
+				// The address stays unverified. Configure in the other order too.
+				var err error
+				s, err = deleting(t, s).WithMail(b.config(ctx))
+				must(t, err)
+			} else {
+				s = silent(deleting(t, verifiedEmailService(t, s, g, b)))
+			}
+			checkDeletionState(t, s, g, false, false)
+			must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, passwordProof)))
+			must(t, s.RunPendingDeletions(ctx))
+			if len(b.messages) != 0 {
+				t.Fatal("unexpected mail")
+			}
+		})
+	}
+	t.Run("provider address", func(t *testing.T) {
+		t.Parallel()
+		base, err := New(config(NewPostgres(database(t))))
+		must(t, err)
+		s, f := testProvider(t, base, "https://accounts.google.com")
+		s, err = deleting(t, s).WithMail(new(mailbox).config(t.Context()))
+		must(t, err)
+		g, err := f.login(t, s)
+		must(t, err)
+		checkDeletionState(t, s, g, false, false)
+	})
+	t.Run("off", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s, _, g, _, b := linkSetup(t, nil)
+		link := requestLink(t, s, g, b, passwordProof)
+		// Without mail an issued link must not work.
+		expectError(t, silent(s).ConfirmAccountDeletion(ctx, link.Token), ErrInvalid)
+		checkDeletionState(t, silent(s), g, false, false)
+		off := *s
+		off.deletion = nil
+		_, err := off.DeleteAccount(ctx, g.Token, g.CSRF, passwordProof)
+		expectError(t, err, ErrForbidden)
+		_, err = off.AccountDeletion(ctx, g.Token)
+		expectError(t, err, ErrForbidden)
+		_, err = off.PreviewAccountDeletion(ctx, link.Token)
+		expectError(t, err, ErrForbidden)
+		expectError(t, off.ConfirmAccountDeletion(ctx, link.Token), ErrForbidden)
+		expectError(t, off.WithdrawAccountDeletion(ctx, g.Token, g.CSRF), ErrForbidden)
+	})
+}
+
+func TestDeletionLinkProofs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, f, b := linkSetup(t, nil)
+	must(t, enrollKey(t, s, g, f))
+	codes := confirmForDeletion(t, s, g)
+	refuse := func(p DeletionProof) {
+		t.Helper()
+		_, err := s.DeleteAccount(ctx, g.Token, g.CSRF, p)
+		expectError(t, err, ErrUnauthorized)
+		if len(b.messages) != 0 {
+			t.Fatal("mail without proof")
+		}
+		checkDeletionState(t, s, g, true, false)
+	}
+	refuse(passwordProof)
+	full := DeletionProof{Password: factorPassword, Factor: Proof{RecoveryCode: codes.Codes[0]}}
+	requestLink(t, s, g, b, full)
+	must(t, s.WithdrawAccountDeletion(ctx, g.Token, g.CSRF))
+	refuse(full)
+	start, err := s.BeginDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin)
+	must(t, err)
+	challenge, err := s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, start.Browser, f.response(t, start.Options, 13, 1))
+	must(t, err)
+	link := requestLink(t, s, g, b, DeletionProof{Challenge: challenge.Challenge})
+	must(t, s.WithdrawAccountDeletion(ctx, g.Token, g.CSRF))
+	refuse(DeletionProof{Challenge: challenge.Challenge})
+	expectError(t, s.ConfirmAccountDeletion(ctx, link.Token), ErrInvalid)
+	checkUntouched(t, s, pool, g)
+}
+
+func TestDeletionLinkInvalidation(t *testing.T) {
+	t.Parallel()
+	const next = "replacement phrase"
+	address := func(ctx context.Context, t *testing.T, pool *pgxpool.Pool, email string, verified bool) {
+		t.Helper()
+		_, err := pool.Exec(ctx, "UPDATE accounts SET email=$1,email_key=lower($1),email_verified_at=CASE WHEN $2 THEN email_verified_at END", email, verified)
+		must(t, err)
+	}
+	for name, change := range map[string]func(*testing.T, *Service, *pgxpool.Pool, Grant, *mailbox){
+		"password change": func(t *testing.T, s *Service, _ *pgxpool.Pool, g Grant, _ *mailbox) {
+			must(t, s.ChangePassword(t.Context(), g.Token, g.CSRF, next, CredentialProof(passwordProof)))
+		},
+		"password reset": func(t *testing.T, s *Service, _ *pgxpool.Pool, _ Grant, b *mailbox) {
+			must(t, s.RequestPasswordReset(t.Context(), factorEmail))
+			must(t, s.ResetPassword(t.Context(), b.take(t, PasswordReset, factorEmail).Token, next))
+		},
+		"other address": func(t *testing.T, _ *Service, pool *pgxpool.Pool, _ Grant, _ *mailbox) {
+			address(t.Context(), t, pool, "changed@example.org", true)
+		},
+		"unverified address": func(t *testing.T, _ *Service, pool *pgxpool.Pool, _ Grant, _ *mailbox) {
+			address(t.Context(), t, pool, factorEmail, false)
+		},
+		"address changed back": func(t *testing.T, s *Service, pool *pgxpool.Pool, g Grant, b *mailbox) {
+			ctx := t.Context()
+			address(ctx, t, pool, "changed@example.org", false)
+			address(ctx, t, pool, factorEmail, false)
+			must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+			must(t, s.ConfirmEmail(ctx, b.take(t, Confirmation, factorEmail).Token))
+			checkDeletionState(t, s, g, true, false)
+		},
+		"address changed back by invitation": func(t *testing.T, s *Service, pool *pgxpool.Pool, g Grant, b *mailbox) {
+			ctx := t.Context()
+			_, err := pool.Exec(ctx, "CREATE TABLE grants(id uuid PRIMARY KEY,invitation_id uuid,account_id uuid,payload json)")
+			must(t, err)
+			s, err = s.WithInvitations(invitationPolicy())
+			must(t, err)
+			address(ctx, t, pool, "changed@example.org", false)
+			address(ctx, t, pool, factorEmail, false)
+			v := invitationInput(s)
+			email := factorEmail
+			v.Delivery, v.Email = "mail", &email
+			_, err = s.CreateInvitation(ctx, g.Token, g.CSRF, v)
+			must(t, err)
+			must(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, InvitedSignup{Token: b.take(t, InvitationMail, factorEmail).Token}))
+			checkDeletionState(t, s, g, true, false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s, pool, g, _, b := linkSetup(t, nil)
+			link := requestLink(t, s, g, b, passwordProof)
+			change(t, s, pool, g, b)
+			_, err := s.PreviewAccountDeletion(ctx, link.Token)
+			expectError(t, err, ErrInvalid)
+			expectError(t, s.ConfirmAccountDeletion(ctx, link.Token), ErrInvalid)
+			checkUntouched(t, s, pool)
+		})
+	}
+}
+
+func TestDeletionLinkDelivery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, _, b := linkSetup(t, nil)
+	full := b.config(ctx)
+	full.Submit = func(func(context.Context)) bool { return false }
+	busy, err := s.WithMail(full)
+	must(t, err)
+	outcome, err := busy.DeleteAccount(ctx, g.Token, g.CSRF, passwordProof)
+	expectError(t, err, ErrLimited)
+	if outcome != "" {
+		t.Fatal("outcome of a rejected link", outcome)
+	}
+	checkDeletionState(t, s, g, true, false)
+
+	b.send = func(Message) error { return context.DeadlineExceeded }
+	failed := requestLink(t, s, g, b, passwordProof)
+	expectError(t, s.ConfirmAccountDeletion(ctx, failed.Token), ErrInvalid)
+	checkDeletionState(t, s, g, true, false)
+
+	// An older job that fails late must keep the replacement.
+	b.send = func(Message) error {
+		b.send = nil
+		_, err := s.DeleteAccount(ctx, g.Token, g.CSRF, passwordProof)
+		must(t, err)
+		return context.DeadlineExceeded
+	}
+	_, err = s.DeleteAccount(ctx, g.Token, g.CSRF, passwordProof)
+	must(t, err)
+	if len(b.messages) != 2 {
+		t.Fatal("missing replacement", len(b.messages))
+	}
+	expectError(t, s.ConfirmAccountDeletion(ctx, b.messages[0].Token), ErrInvalid)
+	checkUntouched(t, s, pool, g)
+	must(t, s.ConfirmAccountDeletion(ctx, b.messages[1].Token))
+}
+
+func TestDeletionCheck(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	broken := errors.New("policy unavailable")
+	var answer error
+	s, pool, g, _, b := linkSetup(t, func(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+		// A refusal must also undo what the check wrote.
+		if _, err := tx.Exec(ctx, "INSERT INTO checks VALUES($1)", id); err != nil {
+			return err
+		}
+		return answer
+	})
+	_, err := pool.Exec(ctx, "CREATE TABLE checks(account_id uuid)")
+	must(t, err)
+	link := requestLink(t, s, g, b, passwordProof)
+	checks := func(want int) {
+		t.Helper()
+		var n int
+		must(t, pool.QueryRow(ctx, "SELECT count(*) FROM checks WHERE account_id=$1", g.Account.ID).Scan(&n))
+		if n != want {
+			t.Fatalf("%d committed checks, want %d", n, want)
+		}
+	}
+	checks(1)
+	ask := func(s *Service) error {
+		_, err := s.DeleteAccount(ctx, g.Token, g.CSRF, passwordProof)
+		return err
+	}
+	for name, attempt := range map[string]func() error{
+		"request":  func() error { return ask(s) },
+		"fallback": func() error { return ask(silent(s)) },
+		"confirm":  func() error { return s.ConfirmAccountDeletion(ctx, link.Token) },
+	} {
+		for _, answer = range []error{DeletionRefusal("last_owner"), fmt.Errorf("wrapped: %w", DeletionRefusal("last_owner")), broken, DeletionRefusal("Not safe")} {
+			err := attempt()
+			var refusal DeletionRefusal
+			switch {
+			case errors.Is(answer, broken):
+				expectError(t, err, broken)
+			case errors.Is(answer, DeletionRefusal("last_owner")):
+				if !errors.As(err, &refusal) || refusal != "last_owner" {
+					t.Fatalf("%s: got %v", name, err)
+				}
+			case err == nil || errors.As(err, &refusal):
+				t.Fatalf("%s: passed on an invalid reason: %v", name, err)
+			}
+			checks(1)
+			if len(b.messages) != 0 {
+				t.Fatal("mail after refusal", name)
+			}
+			checkUntouched(t, s, pool, g)
+			_, err = s.PreviewAccountDeletion(ctx, link.Token)
+			must(t, err)
+		}
+	}
+	answer = nil
+	must(t, s.ConfirmAccountDeletion(ctx, link.Token))
+	checks(2)
+}
+
+// A check can outlast the proof or the link it runs for.
+func TestDeletionExpiryDuringCheck(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var advance func()
+	s, pool, g, _, b := linkSetup(t, func(context.Context, pgx.Tx, uuid.UUID) error { advance(); return nil })
+	now := s.cfg.Clock.(*clock)
+	start := now.now
+	advance = func() {}
+	link := requestLink(t, s, g, b, passwordProof)
+	advance = func() { now.now = link.ExpiresAt }
+	expectError(t, s.ConfirmAccountDeletion(ctx, link.Token), ErrInvalid)
+	now.now = start
+	advance = func() { now.now = g.ExpiresAt }
+	_, err := s.DeleteAccount(ctx, g.Token, g.CSRF, passwordProof)
+	expectError(t, err, ErrUnauthorized)
+	now.now = start
+	checkUntouched(t, s, pool, g)
+	advance = func() {}
+	must(t, s.ConfirmAccountDeletion(ctx, link.Token))
+}
+
+func TestDeletionNotice(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, _, b := linkSetup(t, nil)
+	link := requestLink(t, s, g, b, passwordProof)
+	must(t, s.ConfirmAccountDeletion(ctx, link.Token))
+	failure := errors.New("app cleanup")
+	for _, tc := range []struct {
+		complete bool
+		err      error
+	}{{false, nil}, {true, failure}} {
+		worker, err := s.WithDeletion(DeletionConfig{Cleanup: func(context.Context, uuid.UUID, time.Time) (bool, error) { return tc.complete, tc.err }})
+		must(t, err)
+		expectError(t, worker.RunPendingDeletions(ctx), tc.err)
+	}
+	_, err := pool.Exec(ctx, "ALTER TABLE account_deletions ADD CONSTRAINT refuse CHECK (completed_at IS NULL)")
+	must(t, err)
+	if s.RunPendingDeletions(ctx) == nil {
+		t.Fatal("ignored completion failure")
+	}
+	_, err = pool.Exec(ctx, "ALTER TABLE account_deletions DROP CONSTRAINT refuse")
+	must(t, err)
+	if len(b.messages) != 0 {
+		t.Fatal("premature notice")
+	}
+	// Both workers finish cleanup. Only the one that erases may notify.
+	ready, resume := make(chan struct{}, 2), make(chan struct{})
+	worker, err := s.WithDeletion(DeletionConfig{Cleanup: func(context.Context, uuid.UUID, time.Time) (bool, error) {
+		ready <- struct{}{}
+		<-resume
+		return true, nil
+	}})
+	must(t, err)
+	b.send = func(Message) error {
+		var erased bool
+		err := pool.QueryRow(ctx, "SELECT NOT EXISTS(TABLE accounts)").Scan(&erased)
+		if err != nil || !erased {
+			t.Error("notice before commit", err)
+		}
+		return context.DeadlineExceeded
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- worker.RunPendingDeletions(ctx) }()
+	}
+	for range 2 {
+		select {
+		case <-ready:
+		case err := <-results:
+			t.Fatal("worker missed request", err)
+		}
+	}
+	close(resume)
+	must(t, <-results)
+	must(t, <-results)
+	b.take(t, DeletionCompleted, factorEmail)
+	must(t, s.RunPendingDeletions(ctx))
+	if len(b.messages) != 0 {
+		t.Fatal("notice after completion")
+	}
 }

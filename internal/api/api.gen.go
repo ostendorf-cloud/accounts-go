@@ -85,6 +85,24 @@ func (e CredentialOperation) Valid() bool {
 	}
 }
 
+// Defines values for DeletionResultStatus.
+const (
+	DeletionResultStatusAccepted            DeletionResultStatus = "accepted"
+	DeletionResultStatusConfirmationPending DeletionResultStatus = "confirmation_pending"
+)
+
+// Valid indicates whether the value is a known member of the DeletionResultStatus enum.
+func (e DeletionResultStatus) Valid() bool {
+	switch e {
+	case DeletionResultStatusAccepted:
+		return true
+	case DeletionResultStatusConfirmationPending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for InvitationConfirmationInputLocale.
 const (
 	InvitationConfirmationInputLocaleDe InvitationConfirmationInputLocale = "de"
@@ -199,6 +217,7 @@ func (e OfferedMethodsSignupMode) Valid() bool {
 // Defines values for ProblemCode.
 const (
 	ProblemCodeConflict                    ProblemCode = "conflict"
+	ProblemCodeDeletionRefused             ProblemCode = "deletion_refused"
 	ProblemCodeForbidden                   ProblemCode = "forbidden"
 	ProblemCodeFreshAuthenticationRequired ProblemCode = "fresh_authentication_required"
 	ProblemCodeInternal                    ProblemCode = "internal"
@@ -224,6 +243,8 @@ const (
 func (e ProblemCode) Valid() bool {
 	switch e {
 	case ProblemCodeConflict:
+		return true
+	case ProblemCodeDeletionRefused:
 		return true
 	case ProblemCodeForbidden:
 		return true
@@ -609,6 +630,15 @@ type Credentials struct {
 	Password string `json:"password"`
 }
 
+// DeletionPreview defines model for DeletionPreview.
+type DeletionPreview struct {
+	// Email Example: reader@example.org
+	Email string `json:"email"`
+
+	// ExpiresAt Example: 2030-01-01T00:30:00Z
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 // DeletionProof Use one first factor and at most one code.
 //
 // Example: {"current_password":"synthetic example"}
@@ -630,6 +660,32 @@ type DeletionProof struct {
 	//
 	// Example: 123456
 	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
+}
+
+// DeletionResult defines model for DeletionResult.
+type DeletionResult struct {
+	// Status The account stays usable while confirmation_pending. It is disabled once accepted.
+	//
+	// Example: confirmation_pending
+	Status DeletionResultStatus `json:"status"`
+}
+
+// DeletionResultStatus The account stays usable while confirmation_pending. It is disabled once accepted.
+//
+// Example: confirmation_pending
+type DeletionResultStatus string
+
+// DeletionStatus defines model for DeletionStatus.
+type DeletionStatus struct {
+	// EmailConfirmationRequired False when mail is off or the address is unconfirmed. Deletion then takes effect with the request.
+	//
+	// Example: true
+	EmailConfirmationRequired bool `json:"email_confirmation_required"`
+
+	// Pending True while an emailed link can still confirm.
+	//
+	// Example: false
+	Pending bool `json:"pending"`
 }
 
 // Email At most 254 UTF-8 bytes before trimming whitespace.
@@ -848,6 +904,11 @@ type Problem struct {
 	// Detail Example: Authentication required.
 	Detail string `json:"detail"`
 
+	// Reason Stable code of the app. Present only with deletion_refused.
+	//
+	// Example: last_owner
+	Reason *string `json:"reason,omitempty"`
+
 	// Status Example: 401
 	Status int `json:"status"`
 }
@@ -1042,6 +1103,18 @@ type Origin = string
 // Error Clients branch on code. Detail is for display.
 type Error = Problem
 
+// ConfirmDeletionParams defines parameters for ConfirmDeletion.
+type ConfirmDeletionParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// PreviewDeletionParams defines parameters for PreviewDeletion.
+type PreviewDeletionParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // SignupParams defines parameters for Signup.
 type SignupParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
@@ -1083,6 +1156,12 @@ type BeginCredentialPasskeyParams struct {
 
 // FinishCredentialPasskeyParams defines parameters for FinishCredentialPasskey.
 type FinishCredentialPasskeyParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// WithdrawDeletionParams defines parameters for WithdrawDeletion.
+type WithdrawDeletionParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -1378,6 +1457,12 @@ type FinishPasskeyLoginParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// ConfirmDeletionJSONRequestBody defines body for ConfirmDeletion for application/json ContentType.
+type ConfirmDeletionJSONRequestBody = ConfirmEmailInput
+
+// PreviewDeletionJSONRequestBody defines body for PreviewDeletion for application/json ContentType.
+type PreviewDeletionJSONRequestBody = ConfirmEmailInput
+
 // SignupJSONRequestBody defines body for Signup for application/json ContentType.
 type SignupJSONRequestBody = Registration
 
@@ -1482,6 +1567,12 @@ type FinishPasskeyLoginJSONRequestBody = Assertion
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ConfirmDeletion Confirm account deletion
+	// (POST /v1/account-deletions/confirm)
+	ConfirmDeletion(w http.ResponseWriter, r *http.Request, params ConfirmDeletionParams)
+	// PreviewDeletion Check a deletion link
+	// (POST /v1/account-deletions/preview)
+	PreviewDeletion(w http.ResponseWriter, r *http.Request, params PreviewDeletionParams)
 	// Signup Create an account
 	// (POST /v1/accounts)
 	Signup(w http.ResponseWriter, r *http.Request, params SignupParams)
@@ -1503,6 +1594,12 @@ type ServerInterface interface {
 	// FinishCredentialPasskey Verify a passkey for a credential change
 	// (POST /v1/accounts/current/credential-changes/passkeys/finish)
 	FinishCredentialPasskey(w http.ResponseWriter, r *http.Request, params FinishCredentialPasskeyParams)
+	// WithdrawDeletion Withdraw a deletion request
+	// (DELETE /v1/accounts/current/deletion)
+	WithdrawDeletion(w http.ResponseWriter, r *http.Request, params WithdrawDeletionParams)
+	// GetDeletion Read the deletion state
+	// (GET /v1/accounts/current/deletion)
+	GetDeletion(w http.ResponseWriter, r *http.Request)
 	// DeleteAccount Request account deletion
 	// (POST /v1/accounts/current/deletion)
 	DeleteAccount(w http.ResponseWriter, r *http.Request, params DeleteAccountParams)
@@ -1645,6 +1742,96 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ConfirmDeletion operation middleware
+func (siw *ServerInterfaceWrapper) ConfirmDeletion(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ConfirmDeletionParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConfirmDeletion(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PreviewDeletion operation middleware
+func (siw *ServerInterfaceWrapper) PreviewDeletion(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PreviewDeletionParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PreviewDeletion(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // Signup operation middleware
 func (siw *ServerInterfaceWrapper) Signup(w http.ResponseWriter, r *http.Request) {
@@ -1962,6 +2149,65 @@ func (siw *ServerInterfaceWrapper) FinishCredentialPasskey(w http.ResponseWriter
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.FinishCredentialPasskey(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// WithdrawDeletion operation middleware
+func (siw *ServerInterfaceWrapper) WithdrawDeletion(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params WithdrawDeletionParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.WithdrawDeletion(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDeletion operation middleware
+func (siw *ServerInterfaceWrapper) GetDeletion(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDeletion(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4097,7 +4343,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/{account_id}/pictures/{picture_version}", wrapper.GetPicture)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/sign-in-methods", wrapper.SignInMethods)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/sign-in-methods", wrapper.AccountSignInMethods)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/deletion", wrapper.WithdrawDeletion)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/accounts/current/deletion", wrapper.GetDeletion)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion", wrapper.DeleteAccount)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/account-deletions/preview", wrapper.PreviewDeletion)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/account-deletions/confirm", wrapper.ConfirmDeletion)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/passkeys/begin", wrapper.BeginDeletionPasskey)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/passkeys/finish", wrapper.FinishDeletionPasskey)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/deletion/oidc/start", wrapper.StartDeletionOIDC)

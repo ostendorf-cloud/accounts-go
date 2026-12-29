@@ -114,7 +114,8 @@ See [API keys](docs/design.md#api-keys) for import and operator resets.
 
 Keep the service returned by `WithDeletion`. Supply an idempotent
 `DeletionConfig.Cleanup` and run `RunPendingDeletions` at startup and
-periodically. The basic example has no app records and runs a pass every
+periodically. `DeletionConfig.Check` can refuse, for example for the last
+owner of an organization. The basic example has no app records and runs a pass every
 minute. After the last login above, try this before stopping the server.
 
 ```sh
@@ -124,10 +125,12 @@ request -H "X-CSRF-Token: $(proof)" \
 request "$current"
 ```
 
-A 202 clears both cookies and ends all sessions and API key access. The
-read returns 401. Once cleanup finishes, signup with the same address
+The example sends no mail, so the 202 has the status `accepted`. It clears
+both cookies and ends all sessions and API key access. The read returns 401.
+With mail and a confirmed address, the status is `confirmation_pending` and
+the account works until the person confirms through the emailed link. Once cleanup finishes, signup with the same address
 returns a new UUID. See [account deletion](docs/design.md#account-deletion)
-for required factors, passkeys, provider callbacks and retries.
+for the link, refusals, required factors, provider callbacks and retries.
 
 ## Integrate
 

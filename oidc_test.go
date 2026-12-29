@@ -1024,7 +1024,7 @@ func TestAttachIdentity(t *testing.T) {
 			}
 			second := Identity{Issuer: i.Issuer, Subject: "second"}
 			must(t, s.AttachOIDCIdentity(ctx, g.Account.ID, second, ""))
-			must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+			must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})))
 			expectError(t, s.AttachOIDCIdentity(ctx, other.Account.ID, i, ""), ErrConflict)
 			expectError(t, s.AttachOIDCIdentity(ctx, g.Account.ID, i, ""), ErrUnauthorized)
 			expectError(t, s.AttachOIDCIdentity(ctx, uuid.New(), Identity{i.Issuer, "third"}, ""), ErrUnauthorized)

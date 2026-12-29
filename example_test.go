@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -124,10 +125,30 @@ func ExampleService_VerifyAPIKey() {
 	_ = export
 }
 
-// An app can safely repeat a delete by the old UUID after a crash.
+// Check locks the organization before it counts, so two owners cannot leave
+// together. Cleanup can safely repeat a delete by the old UUID after a crash.
 func ExampleService_WithDeletion() {
+	lastOwner := func(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+		rows, err := tx.Query(ctx, `SELECT g.id FROM orgs g JOIN org_owners o ON o.org_id=g.id
+ WHERE o.account_id=$1 ORDER BY g.id FOR UPDATE OF g`, id)
+		if err != nil {
+			return err
+		}
+		orgs, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		var alone bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM unnest($1::uuid[]) org WHERE NOT EXISTS(
+ SELECT FROM org_owners o JOIN accounts_go.accounts a ON a.id=o.account_id
+ WHERE o.org_id=org AND a.id<>$2 AND a.deleted_at IS NULL))`, orgs, id).Scan(&alone)
+		if err == nil && alone {
+			return DeletionRefusal("last_owner")
+		}
+		return err
+	}
 	configure := func(s *Service, pool *pgxpool.Pool) (*Service, error) {
-		return s.WithDeletion(DeletionConfig{Cleanup: func(ctx context.Context, id uuid.UUID, _ time.Time) (bool, error) {
+		return s.WithDeletion(DeletionConfig{Check: lastOwner, Cleanup: func(ctx context.Context, id uuid.UUID, _ time.Time) (bool, error) {
 			_, err := pool.Exec(ctx, "DELETE FROM app_preferences WHERE account_id=$1", id)
 			return err == nil, err
 		}})
@@ -147,6 +168,47 @@ func ExampleService_WithDeletion() {
 		}
 	}
 	_, _ = configure, run
+}
+
+// The linked page previews the account and confirms only after a click.
+func ExampleService_ConfirmAccountDeletion() {
+	page := func(ctx context.Context, s *Service, token string, clicked func(email string) bool) (refused string, err error) {
+		preview, err := s.PreviewAccountDeletion(ctx, token)
+		if err != nil || !clicked(preview.Email) {
+			return "", err
+		}
+		err = s.ConfirmAccountDeletion(ctx, token)
+		var reason DeletionRefusal
+		if errors.As(err, &reason) {
+			return string(reason), nil
+		}
+		return "", err
+	}
+	_ = page
+	render := func(m Message, locale string) (subject, body string) {
+		until := m.ExpiresAt.UTC().Format("15:04 UTC")
+		switch {
+		case m.Purpose == DeletionConfirmation && locale == "de":
+			return "Konto löschen?", "Bestätige die Löschung bis " + until + ". Falls du sie nicht angefordert hast, ändere dein Passwort."
+		case m.Purpose == DeletionConfirmation:
+			return "Delete your account?", "Confirm the deletion by " + until + ". If you did not request it, change your password."
+		case m.Purpose == DeletionCompleted && locale == "de":
+			return "Dein Konto ist gelöscht", "Diese E-Mail ist die letzte zu deinem Konto."
+		case m.Purpose == DeletionCompleted:
+			return "Your account is deleted", "This is the last email about your account."
+		}
+		return "", ""
+	}
+	for _, purpose := range []MailPurpose{DeletionConfirmation, DeletionCompleted} {
+		for _, locale := range []string{"en", "de"} {
+			fmt.Println(render(Message{Purpose: purpose, ExpiresAt: time.Date(2030, 1, 1, 12, 30, 0, 0, time.UTC)}, locale))
+		}
+	}
+	// Output:
+	// Delete your account? Confirm the deletion by 12:30 UTC. If you did not request it, change your password.
+	// Konto löschen? Bestätige die Löschung bis 12:30 UTC. Falls du sie nicht angefordert hast, ändere dein Passwort.
+	// Your account is deleted This is the last email about your account.
+	// Dein Konto ist gelöscht Diese E-Mail ist die letzte zu deinem Konto.
 }
 
 // Fetch installation settings before login and the first page after login.

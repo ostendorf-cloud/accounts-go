@@ -118,7 +118,7 @@ func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.R
 	if a.service.profiles == nil && (strings.Contains(path, "/profile") || strings.Contains(path, "/pictures/")) {
 		return
 	}
-	if a.service.deletion == nil && strings.Contains(path, "/deletion") {
+	if a.service.deletion == nil && (strings.Contains(path, "/deletion") || strings.HasPrefix(path, "/v1/account-deletions/")) {
 		return
 	}
 	if a.service.keys == nil && strings.Contains(path, "/api-keys") {
@@ -221,7 +221,12 @@ func problem(w http.ResponseWriter, status int, code api.ProblemCode) {
 
 func failure(w http.ResponseWriter, err error) {
 	var refusal InvitationError
+	var refused DeletionRefusal
 	switch {
+	case errors.As(err, &refused):
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(api.Problem{Status: http.StatusConflict, Code: "deletion_refused", Detail: "The app does not allow deleting this account now.", Reason: new(string(refused))})
 	case errors.As(err, &refusal):
 		status := 410
 		switch refusal {
@@ -900,12 +905,54 @@ func (a *adapter) DeleteAccount(w http.ResponseWriter, r *http.Request, _ api.De
 	if body.Challenge != nil {
 		proof.Challenge = string(*body.Challenge)
 	}
-	if err := a.service.DeleteAccount(r.Context(), cookie(r, a.token), a.proof(r), proof); err != nil {
+	outcome, err := a.service.DeleteAccount(r.Context(), cookie(r, a.token), a.proof(r), proof)
+	if err != nil {
 		failure(w, err)
 		return
 	}
-	a.cookies(w, Grant{})
-	w.WriteHeader(http.StatusAccepted)
+	if outcome == DeletionAccepted {
+		a.cookies(w, Grant{})
+	}
+	respond(w, 202, api.DeletionResult{Status: outcome})
+}
+
+func (a *adapter) GetDeletion(w http.ResponseWriter, r *http.Request) {
+	status, err := a.service.AccountDeletion(r.Context(), cookie(r, a.token))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 200, status)
+}
+
+func (a *adapter) WithdrawDeletion(w http.ResponseWriter, r *http.Request, _ api.WithdrawDeletionParams) {
+	mailResult(w, 204, a.service.WithdrawAccountDeletion(r.Context(), cookie(r, a.token), a.proof(r)))
+}
+
+func (a *adapter) PreviewDeletion(w http.ResponseWriter, r *http.Request, _ api.PreviewDeletionParams) {
+	var v api.ConfirmEmailInput
+	if !readBody(w, r, &v, "token") {
+		return
+	}
+	preview, err := a.service.PreviewAccountDeletion(r.Context(), v.Token)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 200, preview)
+}
+
+// ConfirmDeletion leaves cookies alone. They can belong to another account.
+func (a *adapter) ConfirmDeletion(w http.ResponseWriter, r *http.Request, _ api.ConfirmDeletionParams) {
+	var v api.ConfirmEmailInput
+	if !readBody(w, r, &v, "token") {
+		return
+	}
+	if err := a.service.ConfirmAccountDeletion(r.Context(), v.Token); err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 202, api.DeletionResult{Status: DeletionAccepted})
 }
 
 func (a *adapter) BeginDeletionPasskey(w http.ResponseWriter, r *http.Request, _ api.BeginDeletionPasskeyParams) {

@@ -162,15 +162,16 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 	}
 	// The app owns the grants table and selects one existing manager.
 	manager, invitations := os.LookupEnv("ACCOUNTS_INVITATION_MANAGER")
+	var managerID uuid.UUID
 	if invitations {
-		id, parseErr := uuid.Parse(manager)
-		if parseErr != nil || id == uuid.Nil {
+		managerID, err = uuid.Parse(manager)
+		if err != nil || managerID == uuid.Nil {
 			return fmt.Errorf("invalid invitation manager")
 		}
 		s, err = s.WithInvitations(accounts.InvitationConfig{
 			Destination: "https://localhost:8443/join",
 			Authorize: func(_ context.Context, actor accounts.Account, _ string, _ *accounts.ManagedInvitation) bool {
-				return actor.ID == id
+				return actor.ID == managerID
 			},
 			Apply: func(ctx context.Context, tx pgx.Tx, a accounts.Acceptance) error {
 				_, err := tx.Exec(ctx, `INSERT INTO public.demo_grants(id,invitation_id,account_id,payload) VALUES ($1,$2,$3,$4)`, a.ID, a.InvitationID, a.AccountID, []byte(a.Payload))
@@ -181,14 +182,23 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 			return err
 		}
 	}
-	s, err = s.WithDeletion(accounts.DeletionConfig{Cleanup: func(ctx context.Context, id uuid.UUID, _ time.Time) (bool, error) {
-		if invitations {
-			if _, err := pool.Exec(ctx, "DELETE FROM public.demo_grants WHERE account_id=$1", id); err != nil {
-				return false, err
+	s, err = s.WithDeletion(accounts.DeletionConfig{
+		// One configured manager never changes, so this check needs no lock.
+		Check: func(_ context.Context, _ pgx.Tx, id uuid.UUID) error {
+			if invitations && id == managerID {
+				return accounts.DeletionRefusal("invitation_manager")
 			}
-		}
-		return true, ctx.Err()
-	}})
+			return nil
+		},
+		Cleanup: func(ctx context.Context, id uuid.UUID, _ time.Time) (bool, error) {
+			if invitations {
+				if _, err := pool.Exec(ctx, "DELETE FROM public.demo_grants WHERE account_id=$1", id); err != nil {
+					return false, err
+				}
+			}
+			return true, ctx.Err()
+		},
+	})
 	if err != nil {
 		return err
 	}
