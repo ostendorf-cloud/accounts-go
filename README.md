@@ -137,6 +137,17 @@ the account works until the person confirms through the emailed link. Once clean
 returns a new UUID. See [account deletion](docs/design.md#account-deletion)
 for the link, refusals, required factors, provider callbacks and retries.
 
+## 📱 Mobile sign-in
+
+Keep the service returned by `WithMobileClients` after migrating and
+applying the [serving grants](docs/serve.sql). To try the example, set
+`ACCOUNTS_MOBILE_CALLBACK=my-wishes://auth/callback` before starting it.
+Leaving it unset disables mobile sign-in. The system browser opens
+`/mobile/sign-in` on the chosen HTTPS server. After confirmation,
+exchange the code with S256 PKCE and keep the rotating pair in secure
+device storage. See [mobile sessions](docs/design.md#mobile-sessions)
+for the browser flow, permissions and replay handling.
+
 ## Integrate
 
 Import `github.com/ostendorf-cloud/accounts-go`. Follow the

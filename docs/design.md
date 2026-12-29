@@ -142,7 +142,7 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    and check that you can restore it. Verify the migration owner, history
    and library tables against [move.sql](move.sql). An accounts table
    alone proves nothing. Run the package function Migrate in public to
-   restore any pending rollback and upgrade to version 20261229015000.
+   restore any pending rollback and upgrade to version 20261229170005.
 2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
    the repository root. The transaction requires a free destination.
    It checks owners, columns and history, moves the listed tables with
@@ -355,26 +355,27 @@ microsoft_identity_imports.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
-| 2 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
-| 3 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 4 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 5 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 6 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 7 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 8 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 9 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 10 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 11 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 12 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 13 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 14 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 15 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 16 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 17 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 18 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
+| 2 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
+| 3 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 4 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 5 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 6 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 7 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 8 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 9 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 10 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 11 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 12 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 13 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 14 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 15 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 16 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 17 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 18 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 19 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Step 4 moves only invitations that have a scope or no issuer, with their
+Step 5 moves only invitations that have a scope or no issuer, with their
 acceptances and flows. Your other invitations stay usable. Migrate restores
 the rows. If their issuer or recipient was erased in the meantime, that
 reference is empty afterwards.
@@ -1234,7 +1235,7 @@ version. Older replicas disable the account without a link.
    account_mail_tokens, and reserve ag_rb_accounts_go_20261229002500.
 4. Upgrade every replica and worker, then allow deletion traffic again.
 
-To go back, stop traffic and workers and call Rollback through step 3. That step moves
+To go back, stop traffic and workers and call Rollback through step 4. That step moves
 live deletion links into the restricted schema, and the next Migrate makes
 them valid again with their old expiry. Keep traffic stopped from Rollback
 until Migrate. The old version cannot remove a link that is set aside, so the
@@ -1342,3 +1343,74 @@ INSERT INTO accounts_go.account_profiles
     (id, account_id, display_name, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $4);
 ```
+
+## Mobile sessions
+
+An installed app lets the person enter or change the HTTPS server at sign-in.
+Bind the entire attempt to that server, including its mount prefix. Require a
+trusted certificate and refuse redirects on credential requests.
+
+1. Reserve mobile_authorizations and mobile_tokens in the selected schema.
+   Stop traffic and workers, run Migrate through 20261229170005 and apply
+   [serve.sql](serve.sql). Upgrade all replicas before enabling the routes.
+   Existing browser sessions remain usable. For rollback, stop traffic and
+   workers through the next Migrate. Step 1 moves both tables with their
+   indexes and foreign keys to the private schema in the rollback table.
+   Check its ownership and grants. Recheck serving grants after restore.
+2. Keep the copy from `s.WithMobileClients(map[string][]string{"my-wishes": {callback}})`.
+   Use `https://app.my-wishes.de/mobile/callback` for official hosting and
+   `my-wishes://auth/callback` for self-hosting. Register only the callback
+   that belongs to the deployment. The library has no defaults. Use lowercase
+   hosts, a clean absolute path and a private scheme with a dot or hyphen.
+   Omit user information, wildcards, query and fragment. Both comparisons
+   use the exact registered string. The [example](../examples/basic/main.go)
+   reads the string ACCOUNTS_MOBILE_CALLBACK. Empty disables the feature.
+3. Generate independent random state and verifier values with 32 bytes each.
+   Encode them as unpadded base64url. Hash the ASCII verifier with SHA-256
+   and encode the digest the same way. Open the system browser at the app's
+   sign-in page with response_type=code, client_id, redirect_uri, state,
+   code_challenge_method=S256 and code_challenge. Keep the verifier on
+   the device. Public clients have no secret.
+4. Reject duplicate parameters and call ValidateMobileAuthorization before
+   starting login. Keep the request in the initiating page and clear the URL.
+   Use no-store and no-referrer. Exclude query strings, cookies, authorization
+   headers and bodies from logs. Keep provider state and PKCE separate.
+   Finish password, passkey, email or provider login and all required factors.
+   For an OIDC return, collect the provider result in the login tab. If mail
+   opens another tab, return to the initiating page and check the session
+   there. A 202 challenge still needs completion. Cancel by discarding the
+   request. Never navigate to a callback on failure.
+5. Show the client, server and account. Capture the CSRF proof before reading
+   the account and check it again after reading. Only on explicit approval,
+   POST the same fields with both cookies, trusted Origin and that proof to
+   the authorization endpoint in the [contract](../api/openapi.yaml).
+   Navigate to the returned callback_url. The app checks the callback and
+   original state once and exchanges the code within two minutes using the
+   same client, redirect and verifier on the chosen server. Browser logout
+   invalidates pending codes. Exchange creates an independent session without
+   extending fresh authentication.
+6. Store the pair in the device keychain. Send the access token as Bearer.
+   Native calls omit cookies, Origin and CSRF. Access lasts up to ten minutes.
+   Serialize refreshes and atomically replace both values. Refresh retires
+   previous access. Reusing an old refresh revokes the family, even after
+   a lost response. Sign in again if that happens. Idle expiry applies.
+   The UTC family deadline stays fixed at the earlier of 30 days and
+   Config.Lifetime from exchange. Revoke with the current refresh token
+   on mobile logout, then erase the local pair. Password change, reset and
+   accepted deletion end all sessions.
+
+Only current account, account sign-in methods and enabled profile and picture
+operations accept mobile access. Picture visibility still applies. Use the
+browser for credentials, API keys and deletion. Rate-limit the `mobile`
+attempt key per caller. Admit runs under lock and must avoid acquiring
+another connection from the same pool. Custom stores implement MobileStore.
+Keep only digests, including spent refresh digests through family expiry.
+
+In Wishlist, use the first release containing these methods. Embed
+`accounts.MobileStore` in the interface forwarded by ownerStore.
+In OwnerSessions.Authenticate call `service.AuthenticateMobile(r)` for a
+bearer and use the admitted account and session UUID. Reject failures
+without cookie fallback. Keep API keys restricted to MCP. Limit the outer
+Origin exception to enabled, cookie-free native token POSTs and the explicit
+bearer routes, including authorized product handlers. Check object permissions
+in the product.
