@@ -1138,3 +1138,56 @@ func TestAddressedSignupLimit(t *testing.T) {
 		})
 	}
 }
+
+func testTrustedURLs(t *testing.T, check func(*testing.T, bool, string, error)) {
+	t.Helper()
+	for _, enabled := range []bool{false, true} {
+		for _, tc := range []struct {
+			raw   string
+			valid bool
+		}{
+			{"https://example.org", true},
+			{"http://localhost:3000/invite", enabled},
+			{"http://localhost:9000", enabled},
+			{"http://LOCALHOST", enabled},
+			{"http://127.23.4.5:8080", enabled},
+			{"http://[::1]:8080", enabled},
+			{"http://example.org", false},
+			{"http://10.0.0.1", false},
+			{"http://a.localhost", false},
+			{"http://localhost.example.org", false},
+			{"http://localhoſt", false},
+			{"http://[::ffff:127.0.0.1]", false},
+			{"http://user@localhost", false},
+			{"http://localhost:", false},
+			{"http://localhost:bad", false},
+			{"http://localhost:65536", false},
+			{"http://localhost/a/../b", false},
+			{"http://localhost/%61", false},
+			{"http://localhost/?a", false},
+			{"http://localhost/#a", false},
+		} {
+			t.Run(fmt.Sprintf("%t/%s", enabled, tc.raw), func(t *testing.T) {
+				var want error
+				if !tc.valid {
+					want = ErrInvalid
+				}
+				check(t, enabled, tc.raw, want)
+			})
+		}
+	}
+}
+
+func TestInvitationLoopbackHTTP(t *testing.T) {
+	t.Parallel()
+	testTrustedURLs(t, func(t *testing.T, enabled bool, raw string, want error) {
+		cfg := config(NewPostgres(nil))
+		cfg.AllowLoopbackHTTP = enabled
+		s, err := New(cfg)
+		must(t, err)
+		policy := invitationPolicy()
+		policy.Destination = raw
+		_, err = s.WithInvitations(policy)
+		expectError(t, err, want)
+	})
+}

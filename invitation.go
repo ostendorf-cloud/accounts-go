@@ -98,7 +98,7 @@ type invitationService struct {
 // WithInvitations enables invitations on a copy. Apply before WithSignInPolicy.
 func (s Service) WithInvitations(cfg InvitationConfig) (*Service, error) {
 	store, ok := s.cfg.Store.(InvitationStore)
-	if !ok || cfg.Authorize == nil || cfg.Apply == nil || !secureURL(cfg.Destination) {
+	if !ok || cfg.Authorize == nil || cfg.Apply == nil || !allowedURL(cfg.Destination, s.cfg.AllowLoopbackHTTP) {
 		return nil, ErrInvalid
 	}
 	s.invitations = &invitationService{cfg, store}

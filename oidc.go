@@ -97,9 +97,14 @@ func (p *provider) kind() string {
 	}
 }
 
-func secureURL(raw string) bool {
+func secureURL(raw string) bool { return allowedURL(raw, false) }
+
+func allowedURL(raw string, allowLoopback bool) bool {
 	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "?#\\") && (u.Path == "" || strings.TrimSuffix(u.Path, "/") == path.Clean(u.Path) || u.Path == "/") && u.RawPath == "" && u.String() == raw
+	if err != nil || !(u.Scheme == "https" || allowLoopback && u.Scheme == "http" && loopbackAuthority(u, false)) {
+		return false
+	}
+	return u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "?#\\") && (u.Path == "" || strings.TrimSuffix(u.Path, "/") == path.Clean(u.Path) || u.Path == "/") && u.RawPath == "" && u.String() == raw
 }
 
 func (p OIDCProvider) usable(now time.Time) bool {
@@ -679,7 +684,7 @@ func (s *Service) AttachOIDCIdentity(ctx context.Context, accountID uuid.UUID, i
 		return ErrForbidden
 	}
 	email = strings.TrimSpace(email)
-	if accountID == uuid.Nil || !validIdentity(i, email) {
+	if accountID == uuid.Nil || !s.validIdentity(i, email) {
 		return ErrInvalid
 	}
 	// A pending import converts at the next sign-in, which fails once the
@@ -694,8 +699,8 @@ func (s *Service) AttachOIDCIdentity(ctx context.Context, accountID uuid.UUID, i
 	return store.AttachIdentity(ctx, accountID, i, email, s.cfg.Clock.Now().UTC().Truncate(time.Microsecond))
 }
 
-func validIdentity(i Identity, email string) bool {
-	return secureURL(i.Issuer) && utf8.ValidString(i.Issuer+i.Subject) && strings.TrimSpace(i.Subject) != "" &&
+func (s *Service) validIdentity(i Identity, email string) bool {
+	return allowedURL(i.Issuer, s.cfg.AllowLoopbackHTTP) && utf8.ValidString(i.Issuer+i.Subject) && strings.TrimSpace(i.Subject) != "" &&
 		!strings.ContainsRune(i.Issuer+i.Subject, 0) && (email == "" || validAddress(email))
 }
 
@@ -717,7 +722,7 @@ func (s *Service) SignInVerifiedIdentity(ctx context.Context, v VerifiedIdentity
 	if _, ok := s.cfg.Store.(OIDCStore); !ok {
 		return Grant{}, ErrForbidden
 	}
-	if !validIdentity(v.Identity, v.Email) {
+	if !s.validIdentity(v.Identity, v.Email) {
 		return Grant{}, ErrInvalid
 	}
 	return s.identityLogin(ctx, providerResult{Identity: v.Identity, email: v.Email}, time.Time{}, nil, &v, nil)

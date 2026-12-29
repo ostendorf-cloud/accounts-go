@@ -413,6 +413,18 @@ Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
 mit aktivem TOTP bedienen.
 
+## HTTP auf dem Entwicklungsrechner nutzen
+
+Lass `Config.AllowLoopbackHTTP` (bool) auf jedem Server beim Standardwert
+false. Nur auf deinem Entwicklungsrechner kannst du true setzen. Dann kannst
+du in WithInvitations etwa `http://localhost:3000/invite` als Ziel angeben.
+SignInVerifiedIdentity und AttachOIDCIdentity akzeptieren dann zum Beispiel
+`http://localhost:9000` als exakte Kennung des Ausstellers.
+HTTP ist nur für `localhost` in ASCII unabhängig von der Großschreibung,
+IPv4 aus `127.0.0.0/8` und IPv6 `[::1]` erlaubt, jeweils mit oder ohne Port.
+Die Bibliothek fragt keinen DNS-Server ab. Die Regeln für Browser, Cookies
+und Passkey-Origins bleiben gleich. WithOIDC verlangt weiterhin HTTPS.
+
 ## Passkeys
 
 Setze PasskeyConfig.RequireUserVerification bei neuen Installationen auf

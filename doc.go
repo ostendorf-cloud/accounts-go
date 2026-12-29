@@ -11,6 +11,8 @@
 // and use StartOIDCLink only after sign-in. Treat provider login as a first
 // factor and check admission independently of provider email.
 // Service.SignInVerifiedIdentity accepts identities verified by the app.
+// Config.AllowLoopbackHTTP permits local HTTP for invitation destinations and
+// app-verified issuers only. Leave it off on servers.
 // Use Service.SetSessionCookies after all factors pass. ProviderEmailVerified
 // reports provider proof to Admit. Only TrustEmail enables its use for invitations.
 // Config.IdleTimeout limits inactivity. Use CurrentPassive for polling.

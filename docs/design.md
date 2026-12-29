@@ -382,6 +382,17 @@ reference is empty afterwards.
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
 
+## Use HTTP on a development machine
+
+Leave `Config.AllowLoopbackHTTP` (bool) at its default of false on every
+server. Only on your development machine, set it to true to use
+`http://localhost:3000/invite` as the destination in WithInvitations or
+`http://localhost:9000` as the exact issuer in SignInVerifiedIdentity and
+AttachOIDCIdentity. HTTP accepts only ASCII `localhost` in any letter case,
+IPv4 addresses in `127.0.0.0/8` and IPv6 `[::1]`, with an optional port.
+The service never looks up the host. Browser origins, cookies, passkey
+origins and the HTTPS requirements of WithOIDC stay the same.
+
 ## Passkeys
 
 For new installations set PasskeyConfig.RequireUserVerification to true.

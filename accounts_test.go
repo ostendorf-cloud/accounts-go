@@ -26,7 +26,7 @@ type clock struct{ now time.Time }
 func (c *clock) Now() time.Time { return c.now }
 
 func config(store Store) Config {
-	return Config{0, store, &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, time.Hour, 0, func(context.Context, Account) bool { return true }, func(context.Context, string) bool { return true }}
+	return Config{Store: store, Clock: &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, Lifetime: time.Hour, Admit: func(context.Context, Account) bool { return true }, Allow: func(context.Context, string) bool { return true }}
 }
 
 func TestLegacy(t *testing.T) {
