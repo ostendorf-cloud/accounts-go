@@ -669,8 +669,8 @@ CREATE INDEX demo_grants_account ON public.demo_grants(account_id);
 ```
 
 Set ACCOUNTS_INVITATION_MANAGER to that account UUID and set
-ACCOUNTS_SIGNUP_MODE to `invitation_only`. Restart with a trusted Mail
-adapter for mail delivery. The example uses hand links without an adapter.
+ACCOUNTS_SIGNUP_MODE to `invitation_only`. For mail delivery, restart with
+the [SMTP settings](#smtp-settings). Without them the example uses hand links.
 Supply the app page at `https://localhost:8443/join` separately.
 
 ### Send and accept a link
@@ -680,8 +680,9 @@ Supply the app page at `https://localhost:8443/join` separately.
    and acceptance. Include the CSRF cookie and header on authenticated writes.
    POST to `/v1/invitations`. Set delivery to `link` to copy the returned
    link once. Set it to `mail` with an address and locale `de` or `en`
-   for trusted delivery. Only Send receives the mailed secret. Render
-   Message.Subject and Body as text and use Message.Link for the action.
+   for trusted delivery. Only Send receives the mailed secret. Use
+   Message.Link for the action. If you use Message.Subject and Message.Body,
+   [limit user input](#smtp-settings) and render both fields as plain text.
    Keep messages, request bodies, fragments and adapter errors out of logs.
 2. Read the fragment into memory and remove it from browser history
    immediately. POST the token to `/v1/invitations/preview`. Render
@@ -829,8 +830,8 @@ and deletion. See [the adapter example](../example_test.go) for both locales.
 1. Run Migrate and reserve accounts_go.account_mail_tokens and
    ag_rb_accounts_go_20261227114539. Configure the same policy on every replica.
    Use NewWithMail or keep the copy returned by WithMail after NewWithTOTP.
-   The [basic example](../examples/basic/main.go) passes nil to run by
-   default. Supply your Mail implementation there. Set ACCOUNTS_PASSWORD_RESET
+   The [basic example](../examples/basic/main.go) sends mail once you set
+   its [SMTP settings](#smtp-settings). Set ACCOUNTS_PASSWORD_RESET
    to true only if you allow mailbox recovery. Otherwise keep operator-only
    recovery. Authenticated password changes work independently.
 2. Implement Send to render Message.Purpose for Message.Recipient.
@@ -869,6 +870,48 @@ digest and exclusive expiry at redemption. Refuse the purpose deletion
 there. Confirming an address removes an older deletion link. Consume and
 apply the change in one transaction. Clear verification and outstanding proofs if you
 change an address outside the library.
+
+### SMTP settings
+
+The library passes no sender to Send. The adapter of the app sets it for
+every purpose. The [adapter of the basic example](../examples/basic/smtp.go)
+reads these variables once at start.
+
+| Variable | Type | Default | Example |
+| --- | --- | --- | --- |
+| `ACCOUNTS_SMTP_HOST` | Host name without a port | None, mail is off | `smtp.example.com` |
+| `ACCOUNTS_SMTP_PORT` | Number from 1 to 65535 | `587` | `465` |
+| `ACCOUNTS_SMTP_USER` | Text | None, no login | `mailer` |
+| `ACCOUNTS_SMTP_PASSWORD` | Text | None | `synthetic-password` |
+| `ACCOUNTS_SMTP_PASSWORD_FILE` | Path of a file with the password | None | `/run/secrets/smtp` |
+| `ACCOUNTS_SMTP_TLS` | `starttls` or `tls` | `starttls` | `tls` |
+| `ACCOUNTS_SMTP_FROM` | One address, with or without a name | None, required with a host | `My App <no-reply@example.com>` |
+
+- Without a host, the example ignores the other variables.
+- Set the user together with a password. Set the password directly or as a
+  file, but not both. The example trims white space around the text of the file.
+- `tls` starts with TLS, usually on port 465. With `starttls`, the server must
+  offer STARTTLS. The example never sends mail without TLS.
+
+Use the prefix of your own app, for example
+`MY_APP_SMTP_FROM="My App <no-reply@example.com>"`, and follow these rules
+for the sender:
+
+- Put quotes inside the value around a name with a comma:
+  `"Acme, Inc." <no-reply@example.com>`.
+- If the value has no name, use the name of the app. The example uses `Example`.
+- Write the name only into the header `From` and encode it when it is not
+  ASCII. Pass the plain address to the envelope.
+
+If your app includes user input in email, limit what people can write.
+The example avoids free text, so invitations omit the inviter’s name and
+the purpose of the invitation.
+
+The links in the mails lead to `/confirm-email`, `/reset-password`, `/sign-in`,
+`/confirm-deletion` and `/join` on `https://localhost:8443`. The example has no
+pages there.
+If a delivery fails, the example writes the purpose and the failed stage to
+standard error.
 
 ## API keys
 

@@ -19,6 +19,11 @@ import (
 	"github.com/ostendorf-cloud/accounts-go"
 )
 
+const (
+	appName = "Example"
+	origin  = "https://localhost:8443"
+)
+
 type clock struct{}
 
 func (clock) Now() time.Time { return time.Now() }
@@ -65,7 +70,7 @@ func service(cfg accounts.Config) (*accounts.Service, error) {
 		return nil, accounts.ErrInvalid
 	}
 	return accounts.NewWithTOTP(cfg, accounts.TOTPConfig{
-		Issuer: "Example", CurrentVersion: "v1",
+		Issuer: appName, CurrentVersion: "v1",
 		Key: func(version string) []byte {
 			if version == "v1" {
 				return key
@@ -75,7 +80,7 @@ func service(cfg accounts.Config) (*accounts.Service, error) {
 	})
 }
 
-// Supply a delivery adapter to enable mail. Limit this process to four jobs.
+// A nil delivery turns mail off. At most four mail jobs run at once.
 func run(ctx context.Context, delivery accounts.Mail) error {
 	pool, err := pgxpool.New(ctx, "")
 	if err != nil {
@@ -141,7 +146,7 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 		}
 	}
 	s, err = s.WithPasskeys(accounts.PasskeyConfig{
-		RPID: "localhost", DisplayName: "Example", Origins: []string{"https://localhost:8443"}, CookieName: "__Host-passkey",
+		RPID: "localhost", DisplayName: appName, Origins: []string{origin}, CookieName: "__Host-passkey",
 	})
 	if err != nil {
 		return err
@@ -154,7 +159,7 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 		s, err = s.WithOIDC(ctx, "__Host-oidc", accounts.OIDCProvider{
 			ID: "google", DisplayName: "Google", Issuer: "https://accounts.google.com",
 			ClientID: os.Getenv("ACCOUNTS_GOOGLE_CLIENT_ID"), ClientSecret: strings.TrimSpace(string(data)),
-			AuthMethod: "client_secret_post", RedirectURI: "https://localhost:8443/v1/oidc/google/callback",
+			AuthMethod: "client_secret_post", RedirectURI: origin + "/v1/oidc/google/callback",
 		})
 		if err != nil {
 			return err
@@ -169,7 +174,7 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 			return fmt.Errorf("invalid invitation manager")
 		}
 		s, err = s.WithInvitations(accounts.InvitationConfig{
-			Destination: "https://localhost:8443/join",
+			Destination: origin + "/join",
 			Authorize: func(_ context.Context, actor accounts.Account, _ string, _ *accounts.ManagedInvitation) bool {
 				return actor.ID == managerID
 			},
@@ -210,7 +215,7 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 	if err != nil {
 		return err
 	}
-	h, err := s.Handler("https://localhost:8443", "__Host-session", "__Host-csrf")
+	h, err := s.Handler(origin, "__Host-session", "__Host-csrf")
 	if err != nil {
 		return err
 	}
@@ -240,7 +245,12 @@ func processDeletions(ctx context.Context, s *accounts.Service) {
 }
 
 func main() {
-	if run(context.Background(), nil) != nil {
+	delivery, err := smtpFromEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if run(context.Background(), delivery) != nil {
 		fmt.Fprintln(os.Stderr, "Account server failed. Check PostgreSQL settings, migrations, certificate, TOTP key, Google settings and port.")
 		os.Exit(1)
 	}

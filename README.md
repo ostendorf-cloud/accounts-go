@@ -97,6 +97,11 @@ signed in. After logout, sign in without entering an email address.
 Use `accounts.NewWithMail` or call `WithMail` on your TOTP service.
 Supply delivery and bounded background work as in the
 [basic example](examples/basic/main.go). Signup leaves email unverified.
+The example sends mail through [its SMTP adapter](examples/basic/smtp.go) when
+you set `ACCOUNTS_SMTP_HOST` and `ACCOUNTS_SMTP_FROM`. Write the sender as
+`Name <address>`, for example `My App <no-reply@example.com>`. See the
+[SMTP settings](docs/design.md#smtp-settings) for port, login and TLS.
+The example has no pages behind the links in its mails.
 Keep recovery under operator control by leaving `PasswordReset` false.
 [Confirmation and recovery](docs/design.md#account-mail) describes the
 link lifetimes, sign-in notices and session revocation.
@@ -125,7 +130,7 @@ request -H "X-CSRF-Token: $(proof)" \
 request "$current"
 ```
 
-The example sends no mail, so the 202 has the status `accepted`. It clears
+Without `ACCOUNTS_SMTP_HOST`, the 202 has the status `accepted`. It clears
 both cookies and ends all sessions and API key access. The read returns 401.
 With mail and a confirmed address, the status is `confirmation_pending` and
 the account works until the person confirms through the emailed link. Once cleanup finishes, signup with the same address

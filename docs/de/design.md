@@ -780,8 +780,8 @@ Das [Beispiel](../../example_test.go) enthält beide Sprachfassungen.
    ag_rb_accounts_go_20261227114539. Verwende auf allen Servern dieselben Einstellungen.
    Rufe NewWithMail auf. Wenn du NewWithTOTP verwendest, rufe anschließend
    WithMail auf und arbeite mit dem zurückgegebenen Dienst weiter.
-2. Übergib im [Beispiel](../../examples/basic/main.go) anstelle von nil
-   deine Implementierung von Mail. Standardmäßig kann nur der Betreiber
+2. Das [Beispiel](../../examples/basic/main.go) verschickt E-Mails, sobald du
+   die [SMTP-Einstellungen](#smtp-einstellungen) setzt. Standardmäßig kann nur der Betreiber
    den Zugang wiederherstellen. Wenn du das Zurücksetzen per E-Mail erlaubst,
    setze ACCOUNTS_PASSWORD_RESET auf true. Angemeldete Personen können ihr
    Passwort unabhängig davon ändern.
@@ -847,6 +847,49 @@ einen älteren Löschlink.
 Verbrauche das Token und ändere das Konto in derselben Transaktion.
 Wenn du die Adresse außerhalb der Bibliothek änderst, lösche die Bestätigung
 und alle offenen Nachweise.
+
+### SMTP-Einstellungen
+
+Welcher Absender in einer E-Mail steht, legt der Adapter deiner App fest, denn
+die Nachricht an Send enthält keinen. Das gilt für jeden Zweck. Der
+[Adapter im Beispiel](../../examples/basic/smtp.go) liest beim Start diese
+Variablen:
+
+| Variable | Typ | Standard | Beispiel |
+| --- | --- | --- | --- |
+| `ACCOUNTS_SMTP_HOST` | Hostname ohne Port | Keiner, Versand ist aus | `smtp.example.com` |
+| `ACCOUNTS_SMTP_PORT` | Zahl von 1 bis 65535 | `587` | `465` |
+| `ACCOUNTS_SMTP_USER` | Text | Keiner, ohne Anmeldung | `mailer` |
+| `ACCOUNTS_SMTP_PASSWORD` | Text | Keiner | `synthetic-password` |
+| `ACCOUNTS_SMTP_PASSWORD_FILE` | Pfad einer Datei mit dem Passwort | Keiner | `/run/secrets/smtp` |
+| `ACCOUNTS_SMTP_TLS` | `starttls` oder `tls` | `starttls` | `tls` |
+| `ACCOUNTS_SMTP_FROM` | Eine Adresse mit oder ohne Namen | Keiner, mit Host erforderlich | `My App <no-reply@example.com>` |
+
+Solange der Host fehlt, haben die übrigen Variablen keine Wirkung. Benutzer und
+Passwort gehören zusammen. Das Passwort gibst du entweder direkt oder über eine
+Datei an, wobei Leerraum am Anfang und Ende der Datei nicht zählt.
+
+Mit `tls` ist die Verbindung vom ersten Byte an verschlüsselt, meist auf
+Port 465. Bei `starttls` bricht das Beispiel den Versand ab, wenn der Server
+kein STARTTLS anbietet. Unverschlüsselt verschickt es nichts.
+
+In deiner App verwendest du dein eigenes Präfix, zum Beispiel
+`MY_APP_SMTP_FROM="My App <no-reply@example.com>"`. Für den Absender gilt:
+
+- Enthält der Name ein Komma, muss er innerhalb des Werts in
+  Anführungszeichen stehen: `"Acme, Inc." <no-reply@example.com>`.
+- Wenn der Name fehlt, nimm den Namen deiner App. Im Beispiel ist das `Example`.
+- Der Name gehört nur in den Header `From` und wird dort kodiert, wenn er
+  andere Zeichen als ASCII enthält. Im Envelope steht die Adresse ohne Namen.
+
+Wenn deine App in E-Mails Texte von Nutzern übernimmt, musst du einschränken,
+was sie eingeben dürfen. Deshalb lässt das Beispiel solche Texte weg, etwa
+den Namen der einladenden Person und den Zweck der Einladung.
+
+Die Links in den E-Mails führen zu `/confirm-email`, `/reset-password`,
+`/sign-in`, `/confirm-deletion` und `/join` unter `https://localhost:8443`.
+Seiten dafür hat das Beispiel nicht. Wenn der Versand scheitert, findest du den Zweck der Nachricht
+und den fehlgeschlagenen Schritt in der Standardfehlerausgabe.
 
 ## API-Schlüssel
 
