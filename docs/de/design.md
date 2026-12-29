@@ -475,6 +475,33 @@ Server die Origin ab, bleibt der Versuch gültig. Nach erfolgreicher Prüfung
 der Origin verbraucht der Abschluss den Versuch auch bei Fehlern. Sende
 höchstens 64 KiB und beginne bei einem Fehler von vorn.
 
+### Einen abgelehnten Zählerstand protokollieren
+
+Der Standardwert von `PasskeyConfig.CounterRejected` ist nil. Wenn du
+Ablehnungen protokollieren willst, weise dem Feld vor WithPasskeys eine
+Funktion mit dieser Signatur zu.
+
+```go
+func(ctx context.Context, accountID uuid.UUID, credentialID string)
+```
+
+Steht der Zähler auf 7 und meldet eine sonst gültige Antwort 6, ruft die
+Bibliothek deine Funktion einmal auf. Sie erhält den Kontext der Anfrage,
+die Konto-UUID und Passkey.ID in Base64url ohne Füllzeichen. Der Aufruf
+beginnt nach dem Rollback und endet, bevor FinishPasskeyLogin,
+FinishCredentialPasskey oder FinishDeletionPasskey ErrUnauthorized
+zurückgibt. Der Browser erhält weiterhin 401 `unauthorized`. Ist die Frist
+abgelaufen oder die Signatur ungültig, bleibt die Meldung aus.
+Wenn der Zähler nicht mehr steigt, kann das auf eine Kopie des Passkeys
+hindeuten. Ein Beweis ist es nicht.
+
+Rufe bei einem eigenen Speicher PasskeyAttempt.Verify mit dem gesperrten
+Schlüssel und seinem aktuellen Zählerstand auf. Prüfe danach die Fristen
+für die Passkey-Prüfung und den Vorgang. Ist eine abgelaufen, gib
+ErrUnauthorized zurück. Schlägt die Prüfung innerhalb der Fristen fehl,
+rolle die Transaktion zurück und gib die Verbindung frei. Reiche dann den
+Prüffehler weiter.
+
 Implementiere für eigene Speicher PasskeyStore. Speichere nur den Hash
 des Cookies. Verwende die 16 Bytes der Konto-UUID als Benutzerkennung.
 Dekodiere IDs aus Base64url ohne Füllzeichen. Übernimm COSE-Schlüssel,

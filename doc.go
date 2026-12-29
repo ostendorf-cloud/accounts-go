@@ -17,6 +17,8 @@
 // reports provider proof to Admit. Only TrustEmail enables its use for invitations.
 // Config.IdleTimeout limits inactivity. Use CurrentPassive for polling.
 // PasskeyConfig.RequireUserVerification applies to every assertion.
+// PasskeyConfig.CounterRejected optionally reports verified counter failures
+// after rollback. The caller still receives ErrUnauthorized.
 // InvitationConfig.AcceptAddressed joins invited groups at first email signup.
 // Service.DeleteAccountAsOperator requires trusted operator confirmation.
 // Keep grants, provisioning URIs, challenges and codes private. Signup leaves email unverified.

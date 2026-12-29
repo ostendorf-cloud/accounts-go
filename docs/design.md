@@ -436,6 +436,29 @@ Strict HttpOnly ceremony cookie. A rejected Origin leaves it intact.
 Once Origin passes, a finish spends it even on failure. Retry from begin.
 Finish accepts up to 64 KiB. See the [HTTP contract](../api/openapi.yaml).
 
+### Record a rejected counter
+
+By default, `PasskeyConfig.CounterRejected` is nil. To record refusals,
+assign a function with this signature before calling WithPasskeys.
+
+```go
+func(ctx context.Context, accountID uuid.UUID, credentialID string)
+```
+
+For example, if the stored count is 7 and a valid assertion returns 6,
+the service calls your function once. It passes the request context, the
+account UUID and Passkey.ID in unpadded base64url. The call runs after
+rollback and finishes before FinishPasskeyLogin, FinishCredentialPasskey
+or FinishDeletionPasskey returns ErrUnauthorized. The browser still gets
+401 `unauthorized`. An expired assertion or a bad signature produces no
+report. A counter that stops increasing can indicate a copied passkey.
+It cannot prove that someone copied the key.
+
+For custom storage, call PasskeyAttempt.Verify with the locked key and
+its current count. Then check both the ceremony and operation deadlines.
+On expiry, return ErrUnauthorized. Otherwise, if verification fails,
+roll back, release the connection and propagate the verification error.
+
 Custom stores implement PasskeyStore. Save only the browser cookie digest.
 Use the 16 raw account UUID bytes as the handle. Decode unpadded base64url
 IDs to bytes. Preserve COSE public keys, transports, 16-byte AAGUIDs,
