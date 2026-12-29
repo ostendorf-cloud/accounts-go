@@ -2763,3 +2763,19 @@ func TestMobileRegistration(t *testing.T) {
 	_, err = base.WithMobileClients(map[string][]string{"phone": {mobileRedirect}})
 	expectError(t, err, ErrInvalid)
 }
+
+func TestMobileLogoutAfterAdmissionWithdrawal(t *testing.T) {
+	base, _, g, _ := passkeySetup(t)
+	s := mobileService(t, base)
+	pair := mobileIssue(t, s, g)
+	access := bearerHeaders(pair.AccessToken)
+	refresh := api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}
+	denied := *s
+	denied.cfg.Admit = func(context.Context, Account) bool { return false }
+	mobileCall(t, &denied, "GET", mobileCurrent, access, nil, 403, "forbidden", nil)
+	mobileCall(t, &denied, "POST", mobileTokens+"/revoke", nil, refresh, 204, "", nil)
+
+	// Restore admission to distinguish revocation from a policy refusal.
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
+}
