@@ -2925,6 +2925,10 @@ func TestProfileNamesHTTP(t *testing.T) {
 		}
 		return result
 	}
+	edge := put(`{"first_name":"-Ada","last_name":"Byron-"}`, 200)
+	if *edge.FirstName != "-Ada" || *edge.LastName != "Byron-" {
+		t.Fatal("lost boundary hyphens")
+	}
 	put(`{"first_name":" Ada ","last_name":"Lovelace"}`, 200)
 	for _, bad := range []string{`{"first_name":"lost","last_name":" "}`, `{"first_name":true}`, `{"last_name":[]}`, `{"first_name":null,"first_name":"A"}`, `{"display_name":null,"Name":"ignored"}`} {
 		put(bad, 400)

@@ -17,11 +17,11 @@ ALTER TABLE public.account_profiles
     ADD CONSTRAINT first_name_valid CHECK (
         char_length(first_name) BETWEEN 1 AND 100
         AND first_name !~ U&'[\0001-\001F\007F-\009F]'
-        AND first_name = btrim(first_name, U&' \00A0\1680\2000-\200A\2028\2029\202F\205F\3000')) NOT VALID,
+        AND first_name = btrim(first_name, U&' \00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')) NOT VALID,
     ADD CONSTRAINT last_name_valid CHECK (
         char_length(last_name) BETWEEN 1 AND 100
         AND last_name !~ U&'[\0001-\001F\007F-\009F]'
-        AND last_name = btrim(last_name, U&' \00A0\1680\2000-\200A\2028\2029\202F\205F\3000')) NOT VALID;
+        AND last_name = btrim(last_name, U&' \00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')) NOT VALID;
 ALTER TABLE public.account_profiles
     VALIDATE CONSTRAINT first_name_valid,
     VALIDATE CONSTRAINT last_name_valid;
@@ -34,15 +34,15 @@ ALTER TABLE public.oidc_returns
     ADD CONSTRAINT seed_given_name_valid CHECK (
         char_length(seed_given_name) BETWEEN 1 AND 100
         AND seed_given_name !~ U&'[\0001-\001F\007F-\009F]'
-        AND seed_given_name = btrim(seed_given_name, U&' \00A0\1680\2000-\200A\2028\2029\202F\205F\3000')) NOT VALID,
+        AND seed_given_name = btrim(seed_given_name, U&' \00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')) NOT VALID,
     ADD CONSTRAINT seed_family_name_valid CHECK (
         char_length(seed_family_name) BETWEEN 1 AND 100
         AND seed_family_name !~ U&'[\0001-\001F\007F-\009F]'
-        AND seed_family_name = btrim(seed_family_name, U&' \00A0\1680\2000-\200A\2028\2029\202F\205F\3000')) NOT VALID,
+        AND seed_family_name = btrim(seed_family_name, U&' \00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')) NOT VALID,
     ADD CONSTRAINT seed_name_valid CHECK (
         char_length(seed_name) BETWEEN 1 AND 100
         AND seed_name !~ U&'[\0001-\001F\007F-\009F]'
-        AND seed_name = btrim(seed_name, U&' \00A0\1680\2000-\200A\2028\2029\202F\205F\3000')) NOT VALID,
+        AND seed_name = btrim(seed_name, U&' \00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')) NOT VALID,
     ADD CONSTRAINT seed_picture_url_valid CHECK (
         octet_length(seed_picture_url) <= 2048
         AND seed_picture_url ~ '^https://([[:alnum:]._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?(/[^?#[:space:][:cntrl:]\\]*)?$') NOT VALID,

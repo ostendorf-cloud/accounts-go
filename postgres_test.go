@@ -557,6 +557,11 @@ func checkStorageConstraints(t *testing.T, pool *pgxpool.Pool) {
 		"UPDATE apple_refresh_tokens SET client_id=''", "UPDATE apple_refresh_tokens SET subject=''", "UPDATE apple_refresh_tokens SET key_version=''", "UPDATE apple_refresh_tokens SET secret_ciphertext='x'", "UPDATE apple_refresh_tokens SET secret_ciphertext=repeat('x',4125)::bytea", "UPDATE apple_refresh_tokens SET updated_at=created_at-interval '1 second'", "UPDATE apple_refresh_tokens SET account_id=gen_random_uuid()", "UPDATE oidc_returns SET refresh_key_version='v1'", "UPDATE oidc_returns SET refresh_ciphertext=sha256('fixture'),refresh_key_version='v1'",
 		"UPDATE invitations SET scope=''", "UPDATE invitations SET scope='   '", "UPDATE invitations SET scope=repeat('a',101)", "UPDATE invitations SET issuer_id=gen_random_uuid()", "UPDATE invitations SET uses=3", "UPDATE invitations SET max_uses=0", "UPDATE invitations SET delivery='mail'", "UPDATE invitations SET confirmation_hash=token_hash", "UPDATE invitations SET expires_at=created_at", "UPDATE invitation_flows SET kind='other'", "UPDATE invitation_flows SET proof_hash='x'", "UPDATE invitation_acceptances SET invitation_id=gen_random_uuid()",
 		"UPDATE microsoft_identity_imports SET subject=' '", "UPDATE microsoft_identity_imports SET client_id=''", "UPDATE microsoft_identity_imports SET email=''", "UPDATE microsoft_identity_imports SET issuer=NULL", "UPDATE microsoft_identity_imports SET issuer='wrong'", "UPDATE microsoft_identity_imports SET challenge_id=NULL", "UPDATE microsoft_identity_imports SET account_id=gen_random_uuid()",
+		"UPDATE account_profiles SET first_name=chr(8195)",
+		"UPDATE account_profiles SET last_name='A'||chr(8195)",
+		"UPDATE oidc_returns SET seed_given_name=chr(8195) WHERE seed_given_name IS NOT NULL",
+		"UPDATE oidc_returns SET seed_family_name=chr(8195)||'A' WHERE seed_family_name IS NOT NULL",
+		"UPDATE oidc_returns SET seed_name='A'||chr(8195) WHERE seed_name IS NOT NULL",
 		"UPDATE account_profiles SET first_name=' A'", "UPDATE account_profiles SET last_name=chr(133)", "UPDATE account_profiles SET first_name=repeat('a',101)",
 		"UPDATE oidc_returns SET seed_name='a' WHERE phase!='ready'", "UPDATE oidc_returns SET seed_given_name=' '", "UPDATE oidc_returns SET seed_family_name='a'||chr(133)",
 		"UPDATE oidc_returns SET seed_picture_url='https://user@example.org/a' WHERE email_verified", "UPDATE oidc_returns SET seed_picture_url='https://example.org/a?' WHERE email_verified",
@@ -2760,7 +2765,7 @@ func TestProfileSeedReturn(t *testing.T) {
 		must(t, err)
 		r.Identity = Identity{a.Issuer, "person"}
 		r.Phase, r.Email, r.EmailVerified = "ready", factorEmail, verified
-		r.ProfileSeed = &ProfileSeed{GivenName: new(" Ada "), FamilyName: new("  "), Name: new("Ada L"), PictureURL: new("https://images.example.org/p")}
+		r.ProfileSeed = &ProfileSeed{GivenName: new(" -Ada "), FamilyName: new("  "), Name: new("Ada L-"), PictureURL: new("https://images.example.org/p")}
 		must(t, store.FinishReturn(ctx, r, now))
 		found, err := store.FindReturn(ctx, id, a.Browser, now)
 		must(t, err)
@@ -2771,7 +2776,7 @@ func TestProfileSeedReturn(t *testing.T) {
 	}
 	r := create(true)
 	seed := r.ProfileSeed
-	if seed == nil || *seed.GivenName != "Ada" || seed.FamilyName != nil || *seed.Name != "Ada L" || seed.PictureURL == nil {
+	if seed == nil || *seed.GivenName != "-Ada" || seed.FamilyName != nil || *seed.Name != "Ada L-" || seed.PictureURL == nil {
 		t.Fatal("seed round trip")
 	}
 	_, err := store.FindReturn(ctx, r.ID, r.Attempt.Browser, now.Add(time.Minute))
