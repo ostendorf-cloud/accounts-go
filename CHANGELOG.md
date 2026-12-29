@@ -1,5 +1,16 @@
 # Changelog
 
+## [v0.6.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.5.0...v0.6.0) (2026-12-29)
+
+### Breaking Changes
+
+- **deletion:** confirm account deletion by email ([#29](https://github.com/ostendorf-cloud/accounts-go/pull/29))
+
+### Features
+
+- revoke stored Apple refresh tokens on account deletion ([#31](https://github.com/ostendorf-cloud/accounts-go/pull/31))
+- add app-verified sign-in, idle sessions and operator deletion ([#32](https://github.com/ostendorf-cloud/accounts-go/pull/32))
+
 ## [v0.5.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.4.0...v0.5.0) (2026-12-29)
 
 ### Features
