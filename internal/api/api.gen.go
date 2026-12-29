@@ -641,7 +641,7 @@ type DeletionPreview struct {
 
 // DeletionProof Use one first factor and at most one code.
 //
-// Example: {"current_password":"synthetic example"}
+// Example: {"current_password":"synthetic example","expected_email_confirmation_required":false}
 type DeletionProof struct {
 	// Challenge Opaque proof bound to the first credential and operation.
 	//
@@ -650,6 +650,11 @@ type DeletionProof struct {
 
 	// CurrentPassword Example: synthetic example
 	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// ExpectedEmailConfirmationRequired The email confirmation requirement shown before submission.
+	//
+	// Example: false
+	ExpectedEmailConfirmationRequired *bool `json:"expected_email_confirmation_required,omitempty"`
 
 	// RecoveryCode Ten or twenty Crockford characters after removing ASCII spaces and hyphens.
 	//
@@ -660,7 +665,14 @@ type DeletionProof struct {
 	//
 	// Example: 123456
 	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
+	union    json.RawMessage
 }
+
+// DeletionProof0 defines model for DeletionProof.0.
+type DeletionProof0 = any
+
+// DeletionProof1 defines model for DeletionProof.1.
+type DeletionProof1 = any
 
 // DeletionResult defines model for DeletionResult.
 type DeletionResult struct {
@@ -1566,6 +1578,158 @@ type StartOIDCJSONRequestBody = ProviderLogin
 
 // FinishPasskeyLoginJSONRequestBody defines body for FinishPasskeyLogin for application/json ContentType.
 type FinishPasskeyLoginJSONRequestBody = Assertion
+
+// AsDeletionProof0 returns the union data inside the DeletionProof as a DeletionProof0
+func (t DeletionProof) AsDeletionProof0() (DeletionProof0, error) {
+	var body DeletionProof0
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDeletionProof0 overwrites any union data inside the DeletionProof as the provided DeletionProof0
+func (t *DeletionProof) FromDeletionProof0(v DeletionProof0) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeDeletionProof0 performs a merge with any union data inside the DeletionProof, using the provided DeletionProof0
+func (t *DeletionProof) MergeDeletionProof0(v DeletionProof0) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsDeletionProof1 returns the union data inside the DeletionProof as a DeletionProof1
+func (t DeletionProof) AsDeletionProof1() (DeletionProof1, error) {
+	var body DeletionProof1
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDeletionProof1 overwrites any union data inside the DeletionProof as the provided DeletionProof1
+func (t *DeletionProof) FromDeletionProof1(v DeletionProof1) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeDeletionProof1 performs a merge with any union data inside the DeletionProof, using the provided DeletionProof1
+func (t *DeletionProof) MergeDeletionProof1(v DeletionProof1) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t DeletionProof) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	object := make(map[string]json.RawMessage)
+	if t.union != nil {
+		err = runtime.JSONUnmarshal(b, &object)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if t.Challenge != nil {
+		object["challenge"], err = runtime.JSONMarshal(t.Challenge)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'challenge': %w", err)
+		}
+	}
+
+	if t.CurrentPassword != nil {
+		object["current_password"], err = runtime.JSONMarshal(t.CurrentPassword)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'current_password': %w", err)
+		}
+	}
+
+	if t.ExpectedEmailConfirmationRequired != nil {
+		object["expected_email_confirmation_required"], err = runtime.JSONMarshal(t.ExpectedEmailConfirmationRequired)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'expected_email_confirmation_required': %w", err)
+		}
+	}
+
+	if t.RecoveryCode != nil {
+		object["recovery_code"], err = runtime.JSONMarshal(t.RecoveryCode)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'recovery_code': %w", err)
+		}
+	}
+
+	if t.TotpCode != nil {
+		object["totp_code"], err = runtime.JSONMarshal(t.TotpCode)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'totp_code': %w", err)
+		}
+	}
+	b, err = runtime.JSONMarshal(object)
+	return b, err
+}
+
+func (t *DeletionProof) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	if err != nil {
+		return err
+	}
+	object := make(map[string]json.RawMessage)
+	err = runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["challenge"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.Challenge)
+		if err != nil {
+			return fmt.Errorf("error reading 'challenge': %w", err)
+		}
+	}
+
+	if raw, found := object["current_password"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.CurrentPassword)
+		if err != nil {
+			return fmt.Errorf("error reading 'current_password': %w", err)
+		}
+	}
+
+	if raw, found := object["expected_email_confirmation_required"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.ExpectedEmailConfirmationRequired)
+		if err != nil {
+			return fmt.Errorf("error reading 'expected_email_confirmation_required': %w", err)
+		}
+	}
+
+	if raw, found := object["recovery_code"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.RecoveryCode)
+		if err != nil {
+			return fmt.Errorf("error reading 'recovery_code': %w", err)
+		}
+	}
+
+	if raw, found := object["totp_code"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.TotpCode)
+		if err != nil {
+			return fmt.Errorf("error reading 'totp_code': %w", err)
+		}
+	}
+
+	return err
+}
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {

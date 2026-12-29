@@ -57,7 +57,8 @@ var (
 	// ErrUnauthorized hides which credential failed.
 	ErrUnauthorized = errors.New("authentication required")
 	// ErrConflict indicates an API key limit, a duplicate email key or passkey,
-	// or an attempt to remove the last sign-in method.
+	// an attempt to remove the last sign-in method or a mismatch between the
+	// expected and actual email confirmation requirement for deletion.
 	ErrConflict = errors.New("account or sign-in method conflict")
 )
 
@@ -245,10 +246,11 @@ type APIKeyStore interface {
 // nil Challenge means it verified the supplied password snapshot. A nil Link
 // means mail is off. Never retain Factor or Check.
 type DeletionIntent struct {
-	Challenge *[32]byte
-	Factor    FactorVerifier
-	Link      *MailLink
-	Check     DeletionCheck
+	ExpectedEmailConfirmationRequired *bool
+	Challenge                         *[32]byte
+	Factor                            FactorVerifier
+	Link                              *MailLink
+	Check                             DeletionCheck
 }
 
 // DeletionCheck runs app policy inside the transaction that locks the account.
@@ -262,7 +264,10 @@ type DeletionStore interface {
 	VerifyDeletionPasskey(context.Context, Credential, [32]byte, Clock, uuid.UUID, PasskeyAttempt) error
 	VerifyDeletionIdentity(context.Context, Credential, Clock, OIDCAttempt, Identity, [32]byte) error
 	// RequestDeletion spends the proofs, then runs Check, then rechecks every
-	// expiry. With a link and a verified address it replaces only the deletion
+	// expiry. Under the account lock, compare a non-nil ExpectedEmailConfirmationRequired
+	// with whether Link is non-nil and the address is verified. On mismatch,
+	// roll back the transaction and return ErrConflict before taking either path.
+	// With a link and a verified address it replaces only the deletion
 	// link of this account and returns true. Otherwise it disables access,
 	// invalidates flows, revokes all sessions and keys and records one pending
 	// request. All of it is one transaction. Failed factor attempts still count.

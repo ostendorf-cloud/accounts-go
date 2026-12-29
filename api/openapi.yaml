@@ -633,6 +633,11 @@ paths:
         the emailed link and confirms within 30 minutes. A new request replaces the link.
         Otherwise the account is disabled at once. A 429 can also mean that the mail queue is full.
         Nothing is disabled then and the person can try again.
+        Copy email_confirmation_required from GET into expected_email_confirmation_required.
+        If true would disable the account immediately or false would require a link,
+        the server returns 409 conflict without taking either action. Fetch the status
+        again and ask for consent. Omit the field to use the current settings and address
+        without checking what the page showed.
       security:
         - Session: []
           CSRF: []
@@ -3027,10 +3032,20 @@ components:
       type: object
       additionalProperties: false
       minProperties: 1
-      maxProperties: 2
+      maxProperties: 3
+      not:
+        required: [totp_code, recovery_code]
+      oneOf:
+        - required: [current_password]
+        - required: [challenge]
       example:
         current_password: synthetic example
+        expected_email_confirmation_required: false
       properties:
+        expected_email_confirmation_required:
+          type: boolean
+          description: The email confirmation requirement shown before submission.
+          example: false
         challenge:
           $ref: '#/components/schemas/ChallengeValue'
         current_password:

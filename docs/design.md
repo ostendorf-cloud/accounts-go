@@ -1146,6 +1146,25 @@ A full mail queue returns 429, and a failed send removes the link. The
 account stays usable in both cases and is never deleted without the link.
 Preview and confirmation charge `deletion` in Config.Allow. Limit it by client.
 
+### Check the deletion path before submitting
+
+If GET returns `"email_confirmation_required": false`, include
+`"expected_email_confirmation_required": false` alongside the proof in POST.
+Copy `true` the same way. If you omit the field, the server uses its mail
+settings and the current verification state of the address.
+
+If the requirement changes in either direction, POST returns 409 with the
+code `conflict`. The account and any existing link stay unchanged. Fetch the
+status again. Show whether the account will be disabled immediately or after
+email confirmation. Ask for consent again before you resubmit.
+
+Upgrade every serving replica and custom store before clients send the field.
+Older handlers reject unknown fields with 400. In RequestDeletion, compare
+a non-nil ExpectedEmailConfirmationRequired with the actual requirement
+under the account lock after proof and policy checks. A link is required
+when Link is non-nil and the address is verified. On mismatch, roll back
+the transaction and return ErrConflict.
+
 ### Refuse a deletion
 
 DeletionConfig.Check can return a DeletionRefusal such as `last_owner`. The

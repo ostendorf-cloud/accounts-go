@@ -1159,6 +1159,27 @@ Versand, entfernt er den Link. In beiden Fällen bleibt das Konto nutzbar.
 Vorschau und Bestätigung prüfen Config.Allow mit dem Schlüssel `deletion`.
 Begrenze ihn pro Client.
 
+### Löschablauf vor dem Absenden prüfen
+
+Liefert GET `"email_confirmation_required": false`, sende im POST neben dem
+Nachweis auch `"expected_email_confirmation_required": false`. Übernimm
+`true` genauso. Ohne das Feld entscheidet der Server anhand seiner
+Maileinstellungen und des aktuellen Bestätigungsstands der Adresse.
+
+Weicht der Wert in einer der beiden Richtungen ab, liefert POST 409 mit dem
+Code `conflict`. Das Konto und ein vorhandener Link bleiben unverändert.
+Rufe den Status erneut ab und zeige an, ob das Konto sofort oder erst nach
+Bestätigung per E-Mail gesperrt wird. Hole vor dem erneuten Absenden die
+Zustimmung der Person ein.
+
+Aktualisiere alle Replikate, die Anfragen bearbeiten, und alle eigenen Stores,
+bevor Clients das Feld senden. Ältere Handler weisen unbekannte Felder mit
+400 zurück. Prüfe in RequestDeletion nach dem Nachweis und der Freigabe
+durch die App bei gesperrter Kontozeile, ob ExpectedEmailConfirmationRequired
+dem tatsächlichen Wert entspricht. Überspringe den Vergleich bei nil.
+Ein Link ist nötig, wenn Link ungleich nil und die Adresse bestätigt ist.
+Bei einer Abweichung mache die Transaktion rückgängig und gib ErrConflict zurück.
+
 ### Löschung ablehnen
 
 Mit DeletionConfig.Check kann deine App eine Löschung ablehnen. Gib dazu eine
