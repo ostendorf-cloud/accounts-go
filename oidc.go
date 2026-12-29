@@ -925,15 +925,19 @@ func ProviderEmailVerified(ctx context.Context) (verified, provider bool) {
 
 func (p *provider) verifiedEmail(raw []byte, email string) bool {
 	var exact struct {
-		Email    string `json:"email"`
-		Verified any    `json:"email_verified"`
-		Domain   any    `json:"xms_edov"`
+		Email    string         `json:"email"`
+		Verified any            `json:"email_verified"`
+		Domain   jsontext.Value `json:"xms_edov"`
 	}
 	if !validAddress(email) || jsonv2.Unmarshal(raw, &exact) != nil || exact.Email != email {
 		return false
 	}
 	if p.tenant != "" {
-		return exact.Domain == true || exact.Domain == "true" || exact.Domain == "1" || exact.Domain == float64(1)
+		switch string(exact.Domain) {
+		case "true", `"true"`, "1", `"1"`:
+			return true
+		}
+		return false
 	}
 	return exact.Verified == true || (p.Issuer == appleIssuer || p.Issuer == googleIssuer) && exact.Verified == "true"
 }

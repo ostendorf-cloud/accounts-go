@@ -1116,6 +1116,8 @@ func TestProviderProofClaims(t *testing.T) {
 		{"microsoft", `"xms_edov":"true"`, true},
 		{"microsoft", `"xms_edov":"1"`, true},
 		{"microsoft", `"xms_edov":1`, true},
+		{"microsoft", `"xms_edov":0.99999999999999999`, false},
+		{"microsoft", `"xms_edov":1.00000000000000001`, false},
 		{"microsoft", `"xms_edov":{}`, false},
 	} {
 		t.Run(tc.issuer+"/"+tc.claim, func(t *testing.T) {
