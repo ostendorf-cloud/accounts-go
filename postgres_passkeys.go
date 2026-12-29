@@ -322,15 +322,16 @@ func verifyPasskey(ctx context.Context, q *db.Queries, c Credential, clock Clock
 	if err != nil {
 		return k, lookupError(err)
 	}
-	if k.SignCount != 0 && int64(a.Count) <= k.SignCount {
-		return k, ErrUnauthorized
-	}
-	if err = a.Verify(storedKey(k)); err != nil {
-		return k, err
-	}
+	err = a.Verify(storedKey(k))
 	now := clock.Now().UTC()
 	if !now.Before(a.ExpiresAt) || !now.Before(expiry) {
 		return k, ErrUnauthorized
+	}
+	if err != nil {
+		return k, err
+	}
+	if k.SignCount != 0 && int64(a.Count) <= k.SignCount {
+		return k, errPasskeyCounter
 	}
 	if err = q.UpdateKey(ctx, db.UpdateKeyParams{AccountID: c.ID, CredentialID: k.CredentialID, SignCount: int64(a.Count), BackupState: a.BackupState, UpdatedAt: now}); err != nil {
 		return k, err

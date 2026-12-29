@@ -22,7 +22,7 @@ import (
 const rpOrigin = "https://example.org"
 
 func rpConfig() PasskeyConfig {
-	return PasskeyConfig{false, "example.org", "Example", "__Host-passkey", []string{rpOrigin, "https://other.example.org"}}
+	return PasskeyConfig{RPID: "example.org", DisplayName: "Example", CookieName: "__Host-passkey", Origins: []string{rpOrigin, "https://other.example.org"}}
 }
 
 type authenticatorFixture struct {
@@ -474,4 +474,127 @@ func TestRequiredVerification(t *testing.T) {
 	check(s.BeginPasskeyLogin(ctx, rpOrigin))
 	check(s.BeginCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, CreateAPIKey))
 	check(s.BeginDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin))
+}
+
+func TestPasskeyCounterReports(t *testing.T) {
+	ctx := t.Context()
+	pc := database(t).Config()
+	pc.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	must(t, err)
+	t.Cleanup(pool.Close)
+	cfg := config(NewPostgres(pool))
+	base, err := NewWithTOTP(cfg, testKeys())
+	must(t, err)
+	g, err := base.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	f := fixture(g.Account.ID)
+	f.id = append(f.id, 1)
+	reports, notices := 0, 0
+	rp := rpConfig()
+	rp.CounterRejected = func(request context.Context, account uuid.UUID, id string) {
+		reports++
+		if request != ctx || account != g.Account.ID || id != encodeID(f.id) {
+			t.Error("wrong counter report")
+		}
+		bounded, cancel := context.WithTimeout(request, 2*time.Second)
+		defer cancel()
+		var count int
+		if err := pool.QueryRow(bounded, "SELECT sign_count FROM passkey_credentials").Scan(&count); err != nil || count != 7 {
+			t.Errorf("locked or changed key: count %d, error %v", count, err)
+		}
+	}
+	s, err := base.WithPasskeys(rp)
+	must(t, err)
+	s = deleting(t, s)
+	must(t, enrollKey(t, s, g, f))
+	mail := new(mailbox).config(ctx)
+	mail.Submit = func(func(context.Context)) bool { notices++; return true }
+	s, err = s.WithMail(mail)
+	must(t, err)
+	for _, count := range []uint32{0, 7} {
+		_, err = assertion(t, s, f, 13, count)()
+		must(t, err)
+	}
+	if notices != 2 || reports != 0 {
+		t.Fatal("unexpected events on successful login")
+	}
+	for _, count := range []uint32{7, 6, 0} {
+		reports = 0
+		grant, err := assertion(t, s, f, 13, count)()
+		expectError(t, err, ErrUnauthorized)
+		if grant != (Grant{}) || reports != 1 || notices != 2 {
+			t.Fatalf("count %d: unexpected grant or events", count)
+		}
+	}
+	reports = 0
+	bad := f
+	bad.badSignature = true
+	_, err = assertion(t, s, bad, 13, 6)()
+	expectError(t, err, ErrUnauthorized)
+	_, err = assertion(t, s, f, 12, 6)()
+	expectError(t, err, ErrUnauthorized)
+	expired := assertion(t, s, f, 13, 6)
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(11 * time.Minute)
+	_, err = expired()
+	expectError(t, err, ErrUnauthorized)
+	if reports != 0 || notices != 2 {
+		t.Fatal("invalid assertions must stay silent")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		lifetime time.Duration
+		elapsed  time.Duration
+	}{
+		{"ceremony expires", time.Hour, 5 * time.Minute},
+		{"session expires", time.Minute, time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			login := *s
+			login.cfg.Lifetime = tc.lifetime
+			finish := assertion(t, &login, f, 13, 6)
+			now := cfg.Clock.Now()
+			// Consume the ceremony and issue the session at the original time.
+			// Only the store sees the deadline pass.
+			reads := 0
+			login.cfg.Clock = snapshotClock(func() time.Time {
+				reads++
+				if reads <= 2 {
+					return now
+				}
+				return now.Add(tc.elapsed)
+			})
+			grant, err := finish()
+			expectError(t, err, ErrUnauthorized)
+			var count int
+			must(t, pool.QueryRow(ctx, "SELECT sign_count FROM passkey_credentials").Scan(&count))
+			if grant != (Grant{}) || reports != 0 || notices != 2 || count != 7 {
+				t.Fatalf("unexpected grant or events after expiry, count %d", count)
+			}
+		})
+	}
+
+	o, err := s.BeginCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, RemovePasskey)
+	must(t, err)
+	proof, err := s.FinishCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, o.Browser, f.response(t, o.Options, 13, 6))
+	expectError(t, err, ErrUnauthorized)
+	if proof != (CredentialChallenge{}) || reports != 1 {
+		t.Fatal("credential proof or missing report")
+	}
+	o, err = s.BeginDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin)
+	must(t, err)
+	deletion, err := s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, o.Browser, f.response(t, o.Options, 13, 6))
+	expectError(t, err, ErrUnauthorized)
+	if deletion != (DeletionChallenge{}) || reports != 2 {
+		t.Fatal("deletion proof or missing report")
+	}
+	var clean bool
+	must(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM sessions)=3
+ AND NOT EXISTS (SELECT FROM totp_challenges)
+ AND NOT EXISTS (SELECT FROM deletion_challenges)
+ AND NOT EXISTS (SELECT FROM credential_authorizations WHERE stage='challenge')`).Scan(&clean))
+	if !clean {
+		t.Fatal("unexpected session or challenge")
+	}
 }

@@ -26,7 +26,7 @@ type clock struct{ now time.Time }
 func (c *clock) Now() time.Time { return c.now }
 
 func config(store Store) Config {
-	return Config{0, store, &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, time.Hour, 0, func(context.Context, Account) bool { return true }, func(context.Context, string) bool { return true }}
+	return Config{Store: store, Clock: &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, Lifetime: time.Hour, Admit: func(context.Context, Account) bool { return true }, Allow: func(context.Context, string) bool { return true }}
 }
 
 func TestLegacy(t *testing.T) {
@@ -373,7 +373,7 @@ func TestPasskeyConfig(t *testing.T) {
 	expectError(t, err, ErrInvalid)
 	_, err = enabled.Handler("https://unknown.example.org", "__Host-sid", "__Host-proof")
 	expectError(t, err, ErrInvalid)
-	_, err = plain.WithPasskeys(PasskeyConfig{false, "localhost", "Example", "__Host-passkey", []string{"https://localhost:8443"}})
+	_, err = plain.WithPasskeys(PasskeyConfig{RPID: "localhost", DisplayName: "Example", CookieName: "__Host-passkey", Origins: []string{"https://localhost:8443"}})
 	must(t, err)
 }
 

@@ -382,6 +382,17 @@ reference is empty afterwards.
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
 
+## Use HTTP on a development machine
+
+Leave `Config.AllowLoopbackHTTP` (bool) at its default of false on every
+server. Only on your development machine, set it to true to use
+`http://localhost:3000/invite` as the destination in WithInvitations or
+`http://localhost:9000` as the exact issuer in SignInVerifiedIdentity and
+AttachOIDCIdentity. HTTP accepts only ASCII `localhost` in any letter case,
+IPv4 addresses in `127.0.0.0/8` and IPv6 `[::1]`, with an optional port.
+The service never looks up the host. Browser origins, cookies, passkey
+origins and the HTTPS requirements of WithOIDC stay the same.
+
 ## Passkeys
 
 For new installations set PasskeyConfig.RequireUserVerification to true.
@@ -434,6 +445,29 @@ Under the account lock, verify the current key and save the count and
 backup state with the session or challenge. For passkey challenges,
 password_digest holds a binding to the credential ID, key and creation
 time. Recheck that binding before spending a second factor.
+
+### Record a rejected counter
+
+By default, `PasskeyConfig.CounterRejected` is nil. To record refusals,
+assign a function with this signature before calling WithPasskeys.
+
+```go
+func(ctx context.Context, accountID uuid.UUID, credentialID string)
+```
+
+For example, if the stored count is 7 and a valid assertion returns 6,
+the service calls your function once. It passes the request context, the
+account UUID and Passkey.ID in unpadded base64url. The call runs after
+rollback and finishes before FinishPasskeyLogin, FinishCredentialPasskey
+or FinishDeletionPasskey returns ErrUnauthorized. The browser still gets
+401 `unauthorized`. An expired assertion or a bad signature produces no
+report. A counter that stops increasing can indicate a copied passkey.
+It cannot prove that someone copied the key.
+
+For custom storage, call PasskeyAttempt.Verify with the locked key and
+its current count. Then check both the ceremony and operation deadlines.
+On expiry, return ErrUnauthorized. Otherwise, if verification fails,
+roll back, release the connection and propagate the verification error.
 
 ## OpenID Connect
 

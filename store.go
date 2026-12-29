@@ -132,6 +132,11 @@ type PasskeyStore interface {
 
 // PasskeyAttempt binds verification to the signed count, flags and deadline.
 // A nil ChallengeHash disables pending challenges.
+// For login, credential changes and deletion, call Verify with the locked
+// credential and its current counter. Recheck ceremony and operation deadlines
+// after verification. Return ErrUnauthorized on expiry. Otherwise roll back
+// on verification failure and propagate the error after releasing the connection
+// so the service can report a rejected counter.
 type PasskeyAttempt struct {
 	ID                    []byte
 	Count                 uint32

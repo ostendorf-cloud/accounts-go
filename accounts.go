@@ -46,8 +46,12 @@ type Config struct {
 	Lifetime        time.Duration
 	// IdleTimeout ends inactive sessions. Zero disables activity tracking.
 	IdleTimeout time.Duration
-	Admit       func(context.Context, Account) bool
-	Allow       func(context.Context, string) bool
+	// AllowLoopbackHTTP permits HTTP for invitation destinations and trusted
+	// identity issuers on localhost, 127.0.0.0/8 and ::1. It defaults to false.
+	// Enable it only on a developer’s machine, never on a server.
+	AllowLoopbackHTTP bool
+	Admit             func(context.Context, Account) bool
+	Allow             func(context.Context, string) bool
 }
 
 // Service manages accounts and sessions. Use New to construct one.

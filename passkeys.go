@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,12 +18,18 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/google/uuid"
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
 	"golang.org/x/net/publicsuffix"
 )
 
 // PasskeyConfig identifies one relying party and its trusted HTTPS origins.
 type PasskeyConfig struct {
+	// CounterRejected runs synchronously after rollback when only the counter
+	// fails for login, credential changes or deletion. The ID matches Passkey.ID
+	// (unpadded base64url). A nil hook disables reports. All refusals still
+	// return ErrUnauthorized.
+	CounterRejected func(ctx context.Context, accountID uuid.UUID, credentialID string)
 	// RequireUserVerification rejects assertions without user verification.
 	RequireUserVerification       bool
 	RPID, DisplayName, CookieName string
@@ -30,7 +37,8 @@ type PasskeyConfig struct {
 }
 
 type passkeyService struct {
-	required bool
+	counterRejected func(context.Context, uuid.UUID, string)
+	required        bool
 	*webauthn.WebAuthn
 	PasskeyStore
 	cookie string
@@ -64,7 +72,7 @@ func (s *Service) WithPasskeys(c PasskeyConfig) (*Service, error) {
 		return nil, ErrInvalid
 	}
 	copyService := *s
-	copyService.passkeys = &passkeyService{c.RequireUserVerification, w, store, c.CookieName}
+	copyService.passkeys = &passkeyService{counterRejected: c.CounterRejected, required: c.RequireUserVerification, WebAuthn: w, PasskeyStore: store, cookie: c.CookieName}
 	return &copyService, nil
 }
 
@@ -357,7 +365,7 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, origin, browser string
 	return s.issue(ctx, true, c, func(ctx context.Context, c Credential, g Session) error {
 		pending, err := s.passkeys.AuthenticatePasskey(ctx, c, s.cfg.Clock, attempt, g)
 		if err != nil {
-			return err
+			return s.assertionError(ctx, c.ID, attempt.ID, err)
 		}
 		if pending {
 			return &ChallengeRequired{challenge, g.CreatedAt.Add(5 * time.Minute)}
@@ -390,7 +398,7 @@ func (s *Service) assertion(ctx context.Context, origin string, state Ceremony, 
 	}
 	attempt := PasskeyAttempt{ID: parsed.RawID, Count: auth.Counter, Verified: auth.Flags.UserVerified(), BackupState: auth.Flags.HasBackupState(), ExpiresAt: state.ExpiresAt}
 	attempt.Verify = func(key webauthn.Credential) error {
-		_, _, err := s.passkeys.ValidatePasskeyLogin(func(rawID, handle []byte) (webauthn.User, error) {
+		_, credential, err := s.passkeys.ValidatePasskeyLogin(func(rawID, handle []byte) (webauthn.User, error) {
 			if !bytes.Equal(rawID, key.ID) || !bytes.Equal(handle, c.ID[:]) {
 				return nil, ErrUnauthorized
 			}
@@ -399,9 +407,24 @@ func (s *Service) assertion(ctx context.Context, origin string, state Ceremony, 
 		if err != nil {
 			return ErrUnauthorized
 		}
+		if credential.Authenticator.CloneWarning {
+			return errPasskeyCounter
+		}
 		return nil
 	}
 	return c, attempt, nil
+}
+
+var errPasskeyCounter = errors.New("passkey counter did not increase")
+
+func (s *Service) assertionError(ctx context.Context, accountID uuid.UUID, id []byte, err error) error {
+	if !errors.Is(err, errPasskeyCounter) {
+		return err
+	}
+	if report := s.passkeys.counterRejected; report != nil {
+		report(ctx, accountID, base64.RawURLEncoding.EncodeToString(id))
+	}
+	return ErrUnauthorized
 }
 
 // FinishDeletionPasskey returns a deletion challenge without issuing a session.
@@ -443,7 +466,7 @@ func (s *Service) finishAssertion(ctx context.Context, token, csrf, origin, brow
 		err = s.deletion.VerifyDeletionPasskey(ctx, c, h, s.cfg.Clock, state.SessionID, a)
 	}
 	if err != nil {
-		return DeletionChallenge{}, err
+		return DeletionChallenge{}, s.assertionError(ctx, owner.ID, a.ID, err)
 	}
 	return DeletionChallenge{challenge, state.ExpiresAt}, nil
 }

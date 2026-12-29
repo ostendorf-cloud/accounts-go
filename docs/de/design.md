@@ -413,6 +413,18 @@ Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
 mit aktivem TOTP bedienen.
 
+## HTTP auf dem Entwicklungsrechner nutzen
+
+Lass `Config.AllowLoopbackHTTP` (bool) auf jedem Server beim Standardwert
+false. Nur auf deinem Entwicklungsrechner kannst du true setzen. Dann kannst
+du in WithInvitations etwa `http://localhost:3000/invite` als Ziel angeben.
+SignInVerifiedIdentity und AttachOIDCIdentity akzeptieren dann zum Beispiel
+`http://localhost:9000` als exakte Kennung des Ausstellers.
+HTTP ist nur für `localhost` in ASCII unabhängig von der Großschreibung,
+IPv4 aus `127.0.0.0/8` und IPv6 `[::1]` erlaubt, jeweils mit oder ohne Port.
+Die Bibliothek fragt keinen DNS-Server ab. Die Regeln für Browser, Cookies
+und Passkey-Origins bleiben gleich. WithOIDC verlangt weiterhin HTTPS.
+
 ## Passkeys
 
 Setze PasskeyConfig.RequireUserVerification bei neuen Installationen auf
@@ -472,6 +484,35 @@ der Einrichtung. Der Zähler muss steigen oder bei null bleiben. Sperre das
 Konto, prüfe den aktuellen Schlüssel und speichere Zähler und Backup-Status
 mit der Sitzung oder Challenge. Prüfe vor dem zweiten Faktor, ob die Bindung
 in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
+
+### Einen abgelehnten Zählerstand protokollieren
+
+Der Standardwert von `PasskeyConfig.CounterRejected` ist nil. Wenn du
+Ablehnungen protokollieren willst, weise dem Feld vor WithPasskeys eine
+Funktion mit dieser Signatur zu.
+
+```go
+func(ctx context.Context, accountID uuid.UUID, credentialID string)
+```
+
+Steht der Zähler auf 7 und meldet eine sonst gültige Antwort 6, ruft die
+Bibliothek deine Funktion einmal auf. Sie erhält den Kontext der Anfrage,
+die Konto-UUID und Passkey.ID in Base64url ohne Füllzeichen. Der Aufruf
+beginnt nach dem Rollback und endet, bevor FinishPasskeyLogin,
+FinishCredentialPasskey oder FinishDeletionPasskey ErrUnauthorized
+zurückgibt. Der Browser erhält weiterhin 401 `unauthorized`. Ist die Frist
+abgelaufen oder die Signatur ungültig, bleibt die Meldung aus.
+Wenn der Zähler nicht mehr steigt, kann das auf eine Kopie des Passkeys
+hindeuten. Ein Beweis ist es nicht.
+
+Rufe bei einem eigenen Speicher PasskeyAttempt.Verify mit dem gesperrten
+Schlüssel und seinem aktuellen Zählerstand auf. Prüfe danach die Fristen
+für die Passkey-Prüfung und den Vorgang. Ist eine abgelaufen, gib
+ErrUnauthorized zurück. Schlägt die Prüfung innerhalb der Fristen fehl,
+rolle die Transaktion zurück und gib die Verbindung frei. Reiche dann den
+Prüffehler weiter.
+
+## OpenID Connect
 
 Reserviere für OpenID Connect accounts_go.oidc_identities,
 accounts_go.oidc_attempts und ag_rb_accounts_go_20261227111927.

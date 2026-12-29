@@ -69,7 +69,7 @@ func (s *Service) sessionAdapter(origin, sessionName, csrfName string) (*adapter
 	}
 	validName := hostCookie
 	if u.Scheme == "http" {
-		if !loopbackAuthority(u) {
+		if !loopbackAuthority(u, true) {
 			return nil, fmt.Errorf("HTTPS is required outside loopback: %w", ErrInvalid)
 		}
 		validName = localCookie
@@ -95,7 +95,7 @@ func (s *Service) sessionAdapter(origin, sessionName, csrfName string) (*adapter
 	return &adapter{service: s, origin: origin, token: sessionName, csrf: csrfName, secure: u.Scheme == "https"}, nil
 }
 
-func loopbackAuthority(u *url.URL) bool {
+func loopbackAuthority(u *url.URL, allowSubdomains bool) bool {
 	host := u.Hostname()
 	authority := host
 	if strings.Contains(host, ":") {
@@ -119,7 +119,7 @@ func loopbackAuthority(u *url.URL) bool {
 		}
 	}
 	host = strings.ToLower(host)
-	return validDomain(host) && (host == "localhost" || strings.HasSuffix(host, ".localhost"))
+	return validDomain(host) && (host == "localhost" || allowSubdomains && strings.HasSuffix(host, ".localhost"))
 }
 
 func localCookie(name string) bool {

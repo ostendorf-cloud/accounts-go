@@ -2383,3 +2383,33 @@ func TestSessionCookiesMounted(t *testing.T) {
 		}
 	}
 }
+
+func TestPasskeyCounterHTTP(t *testing.T) {
+	s, _, g, f := passkeySetup(t)
+	must(t, enrollKey(t, s, g, f))
+	_, err := assertion(t, s, f, 13, 7)()
+	must(t, err)
+	reports := 0
+	rp := rpConfig()
+	rp.CounterRejected = func(context.Context, uuid.UUID, string) { reports++ }
+	s, err = s.WithPasskeys(rp)
+	must(t, err)
+	handler, err := s.Handler(rpOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	want, err := json.Marshal(api.Problem{Status: 401, Code: "unauthorized", Detail: "Unauthorized"})
+	must(t, err)
+	for _, invalid := range []bool{false, true} {
+		o, err := s.BeginPasskeyLogin(t.Context(), rpOrigin)
+		must(t, err)
+		f.badSignature = invalid
+		r := httptest.NewRequest("POST", "/v1/sessions/passkeys/finish", bytes.NewReader(f.response(t, o.Options, 13, 6)))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", rpOrigin)
+		r.AddCookie(&http.Cookie{Name: "__Host-passkey", Value: o.Browser})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != 401 || !bytes.Equal(bytes.TrimSpace(w.Body.Bytes()), want) || reports != 1 {
+			t.Fatalf("bad signature %t: status %d, reports %d, expected generic refusal", invalid, w.Code, reports)
+		}
+	}
+}

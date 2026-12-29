@@ -1246,3 +1246,36 @@ func TestVerifiedIdentityFactor(t *testing.T) {
 	_, err = base.CompleteLogin(ctx, pending, Proof{RecoveryCode: codes.Codes[1]})
 	expectError(t, err, ErrUnauthorized)
 }
+
+func TestIdentityLoopbackHTTP(t *testing.T) {
+	cfg := config(NewPostgres(database(t)))
+	base, err := New(cfg)
+	must(t, err)
+	g, err := base.Signup(t.Context(), factorEmail, factorPassword)
+	must(t, err)
+	testTrustedURLs(t, func(t *testing.T, enabled bool, raw string, want error) {
+		ctx := t.Context()
+		cfg.AllowLoopbackHTTP = enabled
+		s, err := New(cfg)
+		must(t, err)
+		v := VerifiedIdentity{Identity: Identity{raw, "member"}, Email: "member@intranet"}
+		expectError(t, s.AttachOIDCIdentity(ctx, g.Account.ID, v.Identity, v.Email), ErrInvalid)
+		_, err = s.SignInVerifiedIdentity(ctx, v)
+		expectError(t, err, ErrInvalid)
+		v.Email = g.Account.Email
+		expectError(t, s.AttachOIDCIdentity(ctx, g.Account.ID, v.Identity, v.Email), want)
+		grant, err := s.SignInVerifiedIdentity(ctx, v)
+		expectError(t, err, want)
+		if want == nil && grant.Account.ID != g.Account.ID {
+			t.Fatal("wrong owner")
+		}
+	})
+	provider := OIDCProvider{ID: "dev", Issuer: "http://localhost:9000", ClientID: "app", ClientSecret: "example", AuthMethod: "client_secret_basic", RedirectURI: appOrigin + "/v1/oidc/dev/callback"}
+	s, err := New(cfg)
+	must(t, err)
+	_, err = s.WithOIDC(t.Context(), "__Host-oidc", provider)
+	expectError(t, err, ErrInvalid)
+	provider.Issuer, provider.RedirectURI = appOrigin, "http://localhost:9000/v1/oidc/dev/callback"
+	_, err = s.WithOIDC(t.Context(), "__Host-oidc", provider)
+	expectError(t, err, ErrInvalid)
+}
