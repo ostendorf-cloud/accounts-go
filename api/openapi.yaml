@@ -3033,6 +3033,8 @@ components:
       additionalProperties: false
       minProperties: 1
       maxProperties: 3
+      not:
+        required: [totp_code, recovery_code]
       oneOf:
         - required: [current_password]
         - required: [challenge]

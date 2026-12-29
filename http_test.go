@@ -1452,6 +1452,7 @@ func TestDeletionLinkHTTP(t *testing.T) {
 	for _, bad := range []string{`null`, `"false"`, `0`, `[]`, `{}`, `true,"expected_email_confirmation_required":false`} {
 		call(s, "POST", path, prefix+bad+"}", 400, `"code":"invalid"`)
 	}
+	call(s, "POST", path, `{"current_password":"synthetic example","totp_code":"123456","recovery_code":"abcde-23456"}`, 400, `"code":"invalid"`)
 	call(s, "POST", path, `{"expected_email_confirmation_required":true}`, 400, `"code":"invalid"`)
 	call(s, "POST", path, `{"current_password":"incorrect","expected_email_confirmation_required":false}`, 401, `"code":"unauthorized"`)
 	answer = DeletionRefusal("last_owner")
