@@ -26,7 +26,7 @@ type clock struct{ now time.Time }
 func (c *clock) Now() time.Time { return c.now }
 
 func config(store Store) Config {
-	return Config{0, store, &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, time.Hour, func(context.Context, Account) bool { return true }, func(context.Context, string) bool { return true }}
+	return Config{0, store, &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, time.Hour, 0, func(context.Context, Account) bool { return true }, func(context.Context, string) bool { return true }}
 }
 
 func TestLegacy(t *testing.T) {
@@ -1319,4 +1319,23 @@ func TestInvitedEmailSignIn(t *testing.T) {
 	if grants != 2 {
 		t.Fatal("unexpected grants")
 	}
+}
+
+func TestIdleTimeoutConfig(t *testing.T) {
+	t.Parallel()
+	c := config(NewPostgres(nil))
+	for _, d := range []time.Duration{-1, 10*time.Minute - 1, c.Lifetime + 1} {
+		c.IdleTimeout = d
+		_, err := New(c)
+		expectError(t, err, ErrInvalid)
+	}
+	c.IdleTimeout = c.Lifetime
+	_, err := New(c)
+	must(t, err)
+	c.Store = struct{ Store }{c.Store}
+	_, err = New(c)
+	expectError(t, err, ErrInvalid)
+	c.IdleTimeout = 0
+	_, err = New(c)
+	must(t, err)
 }

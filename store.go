@@ -419,3 +419,13 @@ type EmailSignInStore interface {
 type InvitationStore interface {
 	InvitationTransaction(context.Context, func(pgx.Tx, Store, string) error) error
 }
+
+// IdleSessionStore supports Config.IdleTimeout. The times are now and the
+// exclusive cutoff for the last use (creation until the first touch).
+// Both methods return ErrUnauthorized for revoked, expired or idle sessions.
+type IdleSessionStore interface {
+	// ActiveSession also returns the last recorded use.
+	ActiveSession(context.Context, [32]byte, time.Time, time.Time) (Credential, [32]byte, time.Time, error)
+	// TouchSession rechecks liveness and advances the last use atomically.
+	TouchSession(context.Context, [32]byte, time.Time, time.Time) error
+}

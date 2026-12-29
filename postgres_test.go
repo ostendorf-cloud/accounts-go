@@ -2267,3 +2267,65 @@ func TestSessionUseUpgrade(t *testing.T) {
 		t.Fatal("upgrade invented activity or address proof")
 	}
 }
+
+func TestIdleSessions(t *testing.T) {
+	ctx := t.Context()
+	pool := database(t)
+	cfg := config(NewPostgres(pool))
+	cfg.IdleTimeout = 10 * time.Minute
+	cfg.Lifetime = 15 * time.Minute
+	clock := cfg.Clock.(*clock)
+	start := clock.now
+	admit := true
+	cfg.Admit = func(context.Context, Account) bool { return admit }
+	s, err := New(cfg)
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	unused, err := s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	clock.now = start.Add(cfg.IdleTimeout/100 - time.Microsecond)
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	clock.now = start.Add(cfg.IdleTimeout - time.Microsecond)
+	_, err = s.CurrentPassive(ctx, g.Token)
+	must(t, err)
+	expectError(t, s.Logout(ctx, g.Token, "bad"), ErrForbidden)
+	admit = false
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrForbidden)
+	admit = true
+	var untouched bool
+	must(t, pool.QueryRow(ctx, "SELECT bool_and(last_used_at IS NULL) FROM sessions").Scan(&untouched))
+	if !untouched {
+		t.Fatal("unexpected touch")
+	}
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	clock.now = start.Add(cfg.IdleTimeout)
+	_, err = s.Current(ctx, unused.Token)
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	clock.now = g.ExpiresAt
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
+}
+
+func TestLogoutDuringTouch(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	cfg.IdleTimeout = 10 * time.Minute
+	other, err := New(cfg)
+	must(t, err)
+	g, err := other.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(time.Minute)
+	cfg.Admit = func(context.Context, Account) bool { must(t, other.Logout(ctx, g.Token, g.CSRF)); return true }
+	s, err := New(cfg)
+	must(t, err)
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
+	_, err = other.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
+}

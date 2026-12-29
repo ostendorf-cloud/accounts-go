@@ -808,3 +808,19 @@ func saveDeletionProof(ctx context.Context, q *db.Queries, clock Clock, proof db
 	}
 	return q.SaveDeletionChallenge(ctx, proof)
 }
+
+func (p postgresStore) ActiveSession(ctx context.Context, h [32]byte, now, after time.Time) (Credential, [32]byte, time.Time, error) {
+	a, err := p.schema.Queries(p.pool).ActiveSession(ctx, db.ActiveSessionParams{TokenHash: h[:], ExpiresAt: now, IdleAfter: after})
+	if err != nil {
+		return Credential{}, [32]byte{}, time.Time{}, lookupError(err)
+	}
+	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, [32]byte(a.CsrfHash), a.LastUse, nil
+}
+
+func (p postgresStore) TouchSession(ctx context.Context, h [32]byte, now, after time.Time) error {
+	n, err := p.schema.Queries(p.pool).TouchSession(ctx, db.TouchSessionParams{TokenHash: h[:], AtTime: now, IdleAfter: after})
+	if err == nil && n == 0 {
+		return ErrUnauthorized
+	}
+	return err
+}
