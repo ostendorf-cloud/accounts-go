@@ -2875,6 +2875,7 @@ components:
               type: string
             userVerification:
               type: string
+              description: The server requests preferred or required user verification.
     Assertion:
       description: Browser assertion with a 16-byte account UUID handle.
       example:

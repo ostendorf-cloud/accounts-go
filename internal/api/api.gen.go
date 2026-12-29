@@ -1008,8 +1008,10 @@ type Replacement struct {
 type RequestOptions struct {
 	// PublicKey WebAuthn options with binary fields encoded as unpadded base64url.
 	PublicKey struct {
-		Challenge        string `json:"challenge"`
-		RpId             string `json:"rpId"`
+		Challenge string `json:"challenge"`
+		RpId      string `json:"rpId"`
+
+		// UserVerification The server requests preferred or required user verification.
 		UserVerification string `json:"userVerification"`
 	} `json:"publicKey"`
 }

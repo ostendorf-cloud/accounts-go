@@ -373,7 +373,7 @@ func TestPasskeyConfig(t *testing.T) {
 	expectError(t, err, ErrInvalid)
 	_, err = enabled.Handler("https://unknown.example.org", "__Host-sid", "__Host-proof")
 	expectError(t, err, ErrInvalid)
-	_, err = plain.WithPasskeys(PasskeyConfig{"localhost", "Example", "__Host-passkey", []string{"https://localhost:8443"}})
+	_, err = plain.WithPasskeys(PasskeyConfig{false, "localhost", "Example", "__Host-passkey", []string{"https://localhost:8443"}})
 	must(t, err)
 }
 
