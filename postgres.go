@@ -824,3 +824,24 @@ func (p postgresStore) TouchSession(ctx context.Context, h [32]byte, now, after 
 	}
 	return err
 }
+
+func (p postgresStore) DeleteAsOperator(ctx context.Context, id uuid.UUID, clock Clock, check DeletionCheck) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		q := p.schema.Queries(tx)
+		_, err := q.LockActiveAccount(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			requested, err := q.DeletionRequested(ctx, id)
+			if err == nil && !requested {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if err = check(ctx, tx, id); err != nil {
+			return err
+		}
+		return disableAccount(ctx, q, id, clock.Now().UTC())
+	})
+}

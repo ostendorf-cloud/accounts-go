@@ -429,3 +429,10 @@ type IdleSessionStore interface {
 	// TouchSession rechecks liveness and advances the last use atomically.
 	TouchSession(context.Context, [32]byte, time.Time, time.Time) error
 }
+
+// OperatorDeletionStore supports trusted server deletion.
+type OperatorDeletionStore interface {
+	// DeleteAsOperator locks the account, checks policy and queues cleanup
+	// atomically. An unknown ID returns ErrUnauthorized.
+	DeleteAsOperator(context.Context, uuid.UUID, Clock, DeletionCheck) error
+}

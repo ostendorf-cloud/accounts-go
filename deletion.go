@@ -287,3 +287,17 @@ func (s *Service) RunPendingDeletions(ctx context.Context) error {
 		}
 	}
 }
+
+// DeleteAccountAsOperator accepts deletion without admission or an email link.
+// Trusted server code must confirm with the operator and write an audit entry
+// with the operator's name. Repeating an accepted deletion succeeds.
+func (s *Service) DeleteAccountAsOperator(ctx context.Context, accountID uuid.UUID) error {
+	store, ok := s.cfg.Store.(OperatorDeletionStore)
+	if s.deletion == nil || !ok {
+		return ErrForbidden
+	}
+	if accountID == uuid.Nil {
+		return ErrInvalid
+	}
+	return store.DeleteAsOperator(ctx, accountID, s.cfg.Clock, s.deletion.check)
+}
