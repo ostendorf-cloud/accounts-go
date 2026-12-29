@@ -208,13 +208,8 @@ func (s *Service) deliverInvitation(ctx context.Context, v InvitationInput, now 
 	}
 	msg := invitationMessage(InvitationMail, *v.Email, secret, link, *v.Locale, m, now, m.ExpiresAt)
 	forget := func(ctx context.Context, _ [32]byte) error { return s.cancelDelivery(ctx, id, nil) }
-	if !s.notices.Submit(func(ctx context.Context) { s.sendLink(ctx, msg, digest, forget) }) {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err = forget(cleanup, digest); err != nil {
-			return CreatedInvitation{}, err
-		}
-		return CreatedInvitation{}, ErrLimited
+	if err = s.submitLink(ctx, msg, digest, forget); err != nil {
+		return CreatedInvitation{}, err
 	}
 	return result, nil
 }

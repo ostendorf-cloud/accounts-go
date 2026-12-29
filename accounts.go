@@ -29,7 +29,8 @@ type Clock interface{ Now() time.Time }
 // the normalized email key before expensive work. Passkey login charges
 // "passkey" at begin and finish. OIDC charges "oidc" at start and callback.
 // Mail requests charge the address key. Redemption charges "confirmation",
-// "password_reset" or "email_sign_in". Invitations charge "invitation_create",
+// "password_reset" or "email_sign_in". Previewing and confirming an account
+// deletion by link charge "deletion". Invitations charge "invitation_create",
 // "invitation_list", "invitation_revoke", "invitation_preview", "invitation_accept",
 // "invitation_redeem" and "invitation_confirmation".
 // Include client identity in the limit. With mail,

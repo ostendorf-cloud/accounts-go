@@ -107,7 +107,7 @@ func TestStaleLogin(t *testing.T) {
 			} else {
 				owner, e := New(config(d.Store))
 				must(t, e)
-				err = deleting(t, owner).DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: value})
+				err = accepted(deleting(t, owner).DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: value}))
 			}
 			close(d.resume)
 			must(t, err)
@@ -442,7 +442,7 @@ func (b *mailbox) take(t *testing.T, purpose MailPurpose, email string) Message 
 	}
 	m := b.messages[0]
 	b.messages = nil
-	if m.Purpose != purpose || m.Recipient != email || (purpose == NewSignIn) != (m.Token == "" && m.ExpiresAt.IsZero()) {
+	if m.Purpose != purpose || m.Recipient != email || (purpose == NewSignIn || purpose == DeletionCompleted) != (m.Token == "" && m.ExpiresAt.IsZero()) {
 		t.Fatal("unexpected message")
 	}
 	return m

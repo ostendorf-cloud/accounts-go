@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/ostendorf-cloud/accounts-go/internal/api"
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
@@ -1274,6 +1275,9 @@ func TestDeletionHTTP(t *testing.T) {
 		cookies := w.Result().Cookies()
 		if want == 202 {
 			cookiePair{"__Host-sid", "__Host-proof", true}.check(t, cookies, s, true)
+			if w.Body.String() != "{\"status\":\"accepted\"}\n" {
+				t.Fatal("outcome", w.Body)
+			}
 		} else {
 			if w.Header().Get("Content-Type") != "application/problem+json" {
 				t.Fatal("expected problem")
@@ -1325,6 +1329,101 @@ func TestDeletionHTTP(t *testing.T) {
 	request("", withCode(wrongAuthenticatorCode(t, pending.URI, clock.now)), 401)
 	request("", withCode(authenticator(t, pending.URI, clock.now)), 202)
 	request("", data, 401)
+}
+
+func TestDeletionLinkHTTP(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var answer error
+	s, pool, g, _, b := linkSetup(t, func(context.Context, pgx.Tx, uuid.UUID) error { return answer })
+	other, err := s.Signup(ctx, "other@example.org", factorPassword)
+	must(t, err)
+	const path = "/v1/accounts/current/deletion"
+	const preview, confirm = "/v1/account-deletions/preview", "/v1/account-deletions/confirm"
+	const proof = `{"current_password":"synthetic example"}`
+	origin, csrf := appOrigin, g.CSRF
+	browser := g
+	call := func(s *Service, method, target, body string, status int, want string) {
+		t.Helper()
+		h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+		must(t, err)
+		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if method != "GET" {
+			r.Header.Set("Origin", origin)
+			r.Header.Set("X-CSRF-Token", csrf)
+		}
+		if browser.Token != "" {
+			r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: browser.Token})
+			r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: browser.CSRF})
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if got := strings.TrimSpace(w.Body.String()); w.Code != status || !strings.Contains(got, want) || want == "" && got != "" {
+			t.Fatalf("%s %s got %d %s, want %d %s", method, target, w.Code, got, status, want)
+		}
+		if len(w.Header().Values("Set-Cookie")) != 0 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("cookies or caching", w.Header())
+		}
+	}
+	off := *s
+	off.deletion = nil
+	for _, target := range []string{path, preview, confirm} {
+		call(&off, "POST", target, "{}", 404, `"code":"missing"`)
+	}
+	call(s, "GET", preview, "", 405, `"code":"method"`)
+	call(s, "GET", path, "", 200, `{"email_confirmation_required":true,"pending":false}`)
+
+	answer = DeletionRefusal("last_owner")
+	call(s, "POST", path, proof, 409, `"code":"deletion_refused"`)
+	call(s, "POST", path, proof, 409, `"reason":"last_owner"`)
+	answer = errors.New("private detail")
+	call(s, "POST", path, proof, 500, `{"code":"internal","detail":"Internal Server Error","status":500}`)
+	answer = nil
+	call(s, "POST", path, proof, 202, `{"status":"confirmation_pending"}`)
+	link := b.take(t, DeletionConfirmation, factorEmail)
+	token := `{"token":"` + link.Token + `"}`
+	call(s, "GET", path, "", 200, `{"email_confirmation_required":true,"pending":true}`)
+
+	csrf = other.CSRF
+	call(s, "DELETE", path, "", 403, `"code":"forbidden"`)
+	csrf = g.CSRF
+	origin = "https://other.example.org"
+	call(s, "DELETE", path, "", 403, `"code":"forbidden"`)
+	call(s, "POST", preview, token, 403, `"code":"forbidden"`)
+	call(s, "POST", confirm, token, 403, `"code":"forbidden"`)
+	origin = appOrigin
+	browser = Grant{}
+	call(s, "GET", path, "", 401, `"code":"unauthorized"`)
+	call(s, "DELETE", path, "", 401, `"code":"unauthorized"`)
+	for _, target := range []string{preview, confirm} {
+		call(s, "POST", target, strings.Repeat("x", 4097), 413, `"code":"large"`)
+		for _, body := range []string{`{}`, `{"token":"invalid"}`, `{"token":"` + session.New() + `"}`, `{"token":"` + link.Token + `","account":"x"}`} {
+			call(s, "POST", target, body, 400, `"code":"invalid"`)
+		}
+	}
+	for range 2 {
+		call(s, "POST", preview, token, 200, `{"email":"`+factorEmail+`","expires_at":"2030-01-01T00:30:00Z"}`)
+	}
+	browser = g
+	call(s, "DELETE", path, "", 204, "")
+	call(s, "DELETE", path, "", 204, "")
+	call(s, "POST", confirm, token, 400, `"code":"invalid"`)
+
+	call(s, "POST", path, proof, 202, `{"status":"confirmation_pending"}`)
+	token = `{"token":"` + b.take(t, DeletionConfirmation, factorEmail).Token + `"}`
+	// The confirming browser belongs to another account and keeps its session.
+	browser = other
+	answer = DeletionRefusal("last_owner")
+	call(s, "POST", confirm, token, 409, `"reason":"last_owner"`)
+	checkUntouched(t, s, pool, g, other)
+	answer = nil
+	call(s, "POST", confirm, token, 202, `{"status":"accepted"}`)
+	call(s, "POST", confirm, token, 400, `"code":"invalid"`)
+	_, err = s.Current(ctx, other.Token)
+	must(t, err)
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
 }
 
 type methodStore struct {
@@ -1515,6 +1614,7 @@ func TestHTTPRouteGuards(t *testing.T) {
 		current:                      g.Account.ID.String(),
 		account + "/api-keys":        k.Key.ID.String(),
 		account + "/passkeys":        encodeID(f.id),
+		account + "/deletion":        `"pending":false`,
 		callback:                     "", // The sole mutating GET. TestOIDCHTTP covers its return.
 	}
 	bodies := map[string]string{
@@ -1635,7 +1735,7 @@ func TestHTTPRouteGuards(t *testing.T) {
 			request(t, "GET", path, nil, g.Token, g.CSRF, "", 200, fragment)
 			if path != "/v1/sign-in-methods" {
 				request(t, "GET", path, nil, "", "", "", 401, `"code":"unauthorized"`)
-				if path != current {
+				if path != current && path != account+"/deletion" {
 					request(t, "GET", path+"?limit=0", nil, g.Token, g.CSRF, "", 400, `"code":"invalid"`)
 				}
 			}

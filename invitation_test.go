@@ -884,7 +884,7 @@ func TestInvitationImport(t *testing.T) {
 	missing := uuid.New()
 	orphan.IssuerID = &missing
 	expectError(t, s.ImportInvitation(ctx, orphan), ErrUnauthorized)
-	must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+	must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})))
 	orphan.IssuerID = &g.Account.ID
 	expectError(t, s.ImportInvitation(ctx, orphan), ErrUnauthorized)
 }
