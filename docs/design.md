@@ -236,8 +236,10 @@ and check MethodSnapshot.Remains after removal.
 
 ## Authorize a credential change
 
-A full sign-in at 12:00 lets you create an API key through 12:10 by
-default. Set `cfg.FreshAuthMaxAge = 3 * time.Minute` for three minutes.
+By default, you can create an API key up to ten minutes after the stored
+sign-in time. The PostgreSQL store drops fractions of a microsecond
+from that time. The check uses the full precision of Clock.Now.
+Set `cfg.FreshAuthMaxAge = 3 * time.Minute` for three minutes.
 This time.Duration defaults to ten minutes at zero. New rejects negative
 values. Signup counts. If sign-in requires another factor, time starts
 when you complete it. A change to the authenticator cancels freshness
@@ -838,9 +840,10 @@ invitation a scope for this, for example the ID of the organization.
    It is false by default, because a policy that ignores Scope would
    approve requests for every scope. While it is false, sessions get 403
    for any request with a scope.
-3. POST `scope` with the invitation. It is an opaque string of 1 to 100
-   characters without control characters and never changes. The library
-   compares it exactly. Authorize receives it with the proposed object.
+3. POST `scope` with the invitation. Use 1 to 100 characters without
+   control characters. Include at least one non-whitespace character.
+   The scope never changes. The library compares it exactly.
+   Authorize receives it with the proposed object.
 4. GET `/v1/invitations?scope=team-7`. Authorize first receives an object
    that holds nothing but the scope, then each stored invitation. Items
    carry `scope`, `email` and `payload`, so return true only for people who
