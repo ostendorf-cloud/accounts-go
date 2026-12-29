@@ -10,6 +10,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -958,4 +959,134 @@ func TestInvitedProvider(t *testing.T) {
 	}
 	expectError(t, only.AcceptInvitation(ctx, member.Token, member.CSRF, InvitedSignup{}), ErrInvitationInvalid)
 	must(t, only.AcceptInvitation(ctx, signed.Token, signed.CSRF, InvitedSignup{}))
+}
+
+func TestAttachIdentityValidation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := NewPostgres(nil)
+	legacy, err := New(config(struct{ Store }{store}))
+	must(t, err)
+	valid := Identity{Issuer: "https://id.example.org/realms/work", Subject: "person"}
+	expectError(t, legacy.AttachOIDCIdentity(ctx, uuid.New(), valid, ""), ErrForbidden)
+	s, err := New(config(store))
+	must(t, err)
+	expectError(t, s.AttachOIDCIdentity(ctx, uuid.Nil, valid, ""), ErrInvalid)
+	for _, tc := range []struct{ name, issuer, subject, email string }{
+		{"insecure issuer", "http://id.example.org", "person", ""},
+		{"empty issuer", "", "person", ""},
+		{"empty subject", valid.Issuer, "", ""},
+		{"blank subject", valid.Issuer, " ", ""},
+		{"NUL subject", valid.Issuer, "a\x00b", ""},
+		{"invalid subject", valid.Issuer, "a\xff", ""},
+		{"address", valid.Issuer, "person", "bad"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expectError(t, s.AttachOIDCIdentity(ctx, uuid.New(), Identity{tc.issuer, tc.subject}, tc.email), ErrInvalid)
+		})
+	}
+}
+
+func TestAttachIdentity(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured=%t", configured), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := database(t)
+			base, err := New(config(NewPostgres(pool)))
+			must(t, err)
+			s := deleting(t, base)
+			i := Identity{Issuer: "https://id.example.org/realms/work", Subject: "person"}
+			var f *testIssuer
+			if configured {
+				s, f = testProvider(t, s, i.Issuer)
+				f.claims["sub"] = i.Subject
+			}
+			g, err := s.Signup(ctx, factorEmail, factorPassword)
+			must(t, err)
+			other, err := s.Signup(ctx, "other@example.org", factorPassword)
+			must(t, err)
+			must(t, s.AttachOIDCIdentity(ctx, g.Account.ID, i, " Work@example.org "))
+			s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(time.Minute)
+			must(t, s.AttachOIDCIdentity(ctx, g.Account.ID, i, "changed@example.org"))
+			expectError(t, s.AttachOIDCIdentity(ctx, other.Account.ID, i, ""), ErrConflict)
+			var kept bool
+			must(t, pool.QueryRow(ctx, "SELECT i.account_id=$1 AND i.created_at=$2 AND e.email='Work@example.org' FROM oidc_identities i JOIN oidc_identity_emails e USING(issuer,subject)", g.Account.ID, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)).Scan(&kept))
+			if !kept {
+				t.Fatal("repeat changed the identity")
+			}
+			if configured {
+				signed, err := f.login(t, s)
+				must(t, err)
+				if signed.Account != g.Account {
+					t.Fatal("wrong owner")
+				}
+			}
+			second := Identity{Issuer: i.Issuer, Subject: "second"}
+			must(t, s.AttachOIDCIdentity(ctx, g.Account.ID, second, ""))
+			must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+			expectError(t, s.AttachOIDCIdentity(ctx, other.Account.ID, i, ""), ErrConflict)
+			expectError(t, s.AttachOIDCIdentity(ctx, g.Account.ID, i, ""), ErrUnauthorized)
+			expectError(t, s.AttachOIDCIdentity(ctx, uuid.New(), Identity{i.Issuer, "third"}, ""), ErrUnauthorized)
+			must(t, s.RunPendingDeletions(ctx))
+			must(t, s.AttachOIDCIdentity(ctx, other.Account.ID, i, ""))
+		})
+	}
+}
+
+func TestAttachReservedIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	base, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := base.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	other, err := base.Signup(ctx, "other@example.org", factorPassword)
+	must(t, err)
+	s, f := testProvider(t, base, tenantIssuer("common"))
+	_, err = pool.Exec(ctx, `INSERT INTO microsoft_identity_imports(id,account_id,client_id,subject,linked_at,created_at,updated_at)
+ VALUES ($1,$2,'app','person',$3,$3,$3)`, uuid.Must(uuid.NewV7()), g.Account.ID, s.cfg.Clock.Now())
+	must(t, err)
+	i := Identity{Issuer: tenantIssuer(tenantID), Subject: "person"}
+	for _, id := range []uuid.UUID{other.Account.ID, g.Account.ID} {
+		expectError(t, s.AttachOIDCIdentity(ctx, id, i, ""), ErrConflict)
+	}
+	signed, err := f.login(t, s)
+	must(t, err)
+	if signed.Account != g.Account {
+		t.Fatal("reservation lost")
+	}
+	must(t, s.AttachOIDCIdentity(ctx, g.Account.ID, i, ""))
+	expectError(t, s.AttachOIDCIdentity(ctx, other.Account.ID, i, ""), ErrConflict)
+}
+
+func TestAttachIdentityRace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	s, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	a, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	b, err := s.Signup(ctx, "other@example.org", factorPassword)
+	must(t, err)
+	for n := range 8 {
+		i := Identity{Issuer: "https://id.example.org", Subject: fmt.Sprint("person-", n)}
+		result := make(chan error, 2)
+		for _, id := range []uuid.UUID{a.Account.ID, b.Account.ID} {
+			go func() { result <- s.AttachOIDCIdentity(ctx, id, i, "work@example.org") }()
+		}
+		won, lost := <-result, <-result
+		if won != nil {
+			won, lost = lost, won
+		}
+		must(t, won)
+		expectError(t, lost, ErrConflict)
+	}
+	var single bool
+	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM oidc_identities)=8 AND (SELECT count(*) FROM oidc_identity_emails)=8").Scan(&single))
+	if !single {
+		t.Fatal("partial attachment")
+	}
 }

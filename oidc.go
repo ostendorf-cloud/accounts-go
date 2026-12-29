@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
@@ -627,6 +628,39 @@ func (s *Service) microsoftReservation(ctx context.Context, i Identity) (Microso
 	}
 	id, account, err := store.MicrosoftReservation(ctx, p.ClientID, i.Subject)
 	return store, id, account, err
+}
+
+// AttachOIDCIdentity links a verified external identity to an active account
+// from trusted server code, without a session and without WithOIDC. An empty
+// email saves none. Repeat calls for the same account succeed without a change.
+//
+// The caller must have validated an ID token from a provider it trusts for the
+// organization. The provider must have verified the address, the organization
+// must have proven that it owns the domain, and the account must already belong
+// to the organization. A matching address alone is never enough.
+//
+// It returns ErrUnauthorized for a missing or deleted account and ErrConflict
+// when another account holds the identity or a Microsoft import reserves it.
+func (s *Service) AttachOIDCIdentity(ctx context.Context, accountID uuid.UUID, i Identity, email string) error {
+	store, ok := s.cfg.Store.(IdentityAttachStore)
+	if !ok {
+		return ErrForbidden
+	}
+	email = strings.TrimSpace(email)
+	if accountID == uuid.Nil || !secureURL(i.Issuer) || !utf8.ValidString(i.Issuer+i.Subject) || strings.TrimSpace(i.Subject) == "" ||
+		strings.ContainsRune(i.Issuer+i.Subject, 0) || email != "" && !validAddress(email) {
+		return ErrInvalid
+	}
+	// A pending import converts at the next sign-in, which fails once the
+	// identity exists, even for the same account.
+	_, reserved, _, err := s.microsoftReservation(ctx, i)
+	if err != nil {
+		return err
+	}
+	if reserved != uuid.Nil {
+		return ErrConflict
+	}
+	return store.AttachIdentity(ctx, accountID, i, email, s.cfg.Clock.Now().UTC().Truncate(time.Microsecond))
 }
 
 func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string, deadline time.Time, ref *invitationRef) (Grant, error) {

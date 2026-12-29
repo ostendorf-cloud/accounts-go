@@ -175,6 +175,15 @@ type OIDCStore interface {
 	LoginIdentity(context.Context, Credential, Identity, Clock, *[32]byte, Session) (bool, error)
 }
 
+// IdentityAttachStore is optional and serves AttachOIDCIdentity. AttachIdentity
+// locks the active account and saves the identity with any email in the same
+// transaction. Repeat calls for the same account succeed without a change.
+// Return ErrUnauthorized for a missing or deleted account and ErrConflict when
+// another account, including one pending deletion, holds the identity.
+type IdentityAttachStore interface {
+	AttachIdentity(context.Context, uuid.UUID, Identity, string, time.Time) error
+}
+
 // MailPurpose distinguishes mailbox proofs, recovery and informational notices.
 type MailPurpose string
 
