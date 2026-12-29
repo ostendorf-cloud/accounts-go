@@ -74,7 +74,7 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
    Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
    die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
-   aufhebt und die Datenbank auf Version 20261229174612 bringt.
+   aufhebt und die Datenbank auf Version 20261229211020 bringt.
 2. Führe im Hauptverzeichnis als Eigentümer
    `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
    muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
@@ -420,33 +420,39 @@ verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | account_profiles (first_name, last_name), oidc_returns (Profildaten) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
-| 2 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
-| 3 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
-| 4 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
-| 5 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 6 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 7 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 8 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 9 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 10 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 11 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 12 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 13 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 14 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 15 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 16 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 17 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 18 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 19 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 20 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | Keine Änderung am aktiven Schema | — | — |
+| 2 | account_profiles (first_name, last_name), oidc_returns (Profildaten) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
+| 3 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
+| 4 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
+| 5 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 6 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 7 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 8 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 9 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 10 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 11 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 12 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 13 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 14 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 15 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 16 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 17 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 18 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 19 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 20 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 21 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Schritt 1 sichert ausgefüllte Felder unter der UUID der jeweiligen Zeile.
+Verwende für Rollback und Wiederherstellung durchgehend die Bibliothek mit
+Migration 20261229211020. Schritt 1 erhält die Daten von 0.8.0. Ab Schritt 2
+löscht ein Fremdschlüssel beim Entfernen eines Profils auch die gesicherten
+Namen. Prüfe nach Migrate die Rechte erneut.
+
+Schritt 2 sichert ausgefüllte Felder unter der UUID der jeweiligen Zeile.
 Migrate stellt nur Felder vorhandener Zeilen wieder her. Verstoßen gesicherte
 Werte gegen die Regeln, bricht Migrate ab. Erhalte die Sicherung, während
 du den Konflikt behebst.
 
-Schritt 6 verschiebt nur Einladungen, die zu einem Bereich gehören oder
+Schritt 7 verschiebt nur Einladungen, die zu einem Bereich gehören oder
 vom Server stammen, samt Annahmen und laufenden Vorgängen. Alle anderen
 Einladungen bleiben nutzbar. Migrate stellt die Zeilen wieder her. Wurde das
 Konto dazu inzwischen gelöscht, bleibt der Verweis darauf leer.
@@ -784,7 +790,7 @@ oder bestehenden Personen Rechte in deiner App. Den Ablauf im Browser
 beschreibt die [englische Fassung](../design.md#send-and-accept-a-link).
 
 1. Reserviere accounts_go.invitations, accounts_go.invitation_acceptances,
-   accounts_go.invitation_flows und die Rollback-Schemas aus den Zeilen 5 und 6
+   accounts_go.invitation_flows und die Rollback-Schemas aus den Zeilen 6 und 7
    der [Tabelle](#migrationen-zurücknehmen). Stoppe Datenverkehr und
    Hintergrundprozesse, führe Migrate aus und vergib die Rechte aus
    [serve.sql](../serve.sql). Aktualisiere alle Instanzen, bevor du die
@@ -1300,7 +1306,7 @@ dieser Version den Link. Ältere Instanzen sperren das Konto ohne Link.
    Löschanfragen wieder zu.
 
 Für den Rückweg stoppst du Datenverkehr und Hintergrundaufgaben und rufst
-Rollback bis einschließlich Schritt 5 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
+Rollback bis einschließlich Schritt 6 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
 Schema. Das nächste Migrate macht sie mit ihrem alten Ablauf wieder gültig. Lass
 den Datenverkehr von Rollback bis Migrate gestoppt. Die alte Version kann einen
 verschobenen Link nicht entfernen. Er würde deshalb eine Änderung oder ein
@@ -1489,11 +1495,11 @@ unter dem die API erreichbar ist. Prüfe das Zertifikat und lehne bei
 Anfragen mit Zugangsdaten Weiterleitungen ab.
 
 1. Reserviere mobile_authorizations und mobile_tokens im gewählten Schema.
-   Halte Anfragen und Hintergrundprozesse an. Führe Migrate bis 20261229170005
+   Halte Anfragen und Hintergrundprozesse an. Führe Migrate bis 20261229211020
    aus und vergib die Rechte aus [serve.sql](../serve.sql). Aktualisiere alle
    Instanzen, bevor du die Routen freigibst. Bestehende Browsersitzungen
    bleiben gültig. Halte beim Rollback den Betrieb bis zum nächsten Migrate
-   an. Schritt 2 verschiebt beide Tabellen mit Indizes und Fremdschlüsseln
+   an. Schritt 3 verschiebt beide Tabellen mit Indizes und Fremdschlüsseln
    in das geschützte Schema aus der Tabelle zum Rollback. Prüfe Eigentümer
    und Rechte dort und nach der Wiederherstellung die Rechte der Anwendung.
 2. Verwende die Kopie aus `s.WithMobileClients(map[string][]string{"my-wishes": {callback}})`.

@@ -171,7 +171,7 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    and check that you can restore it. Verify the migration owner, history
    and library tables against [move.sql](move.sql). An accounts table
    alone proves nothing. Run the package function Migrate in public to
-   restore any pending rollback and upgrade to version 20261229174612.
+   restore any pending rollback and upgrade to version 20261229211020.
 2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
    the repository root. The transaction requires a free destination.
    It checks owners, columns and history, moves the listed tables with
@@ -386,32 +386,38 @@ microsoft_identity_imports.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | account_profiles (first_name, last_name), oidc_returns (seed fields) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
-| 2 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
-| 3 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
-| 4 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
-| 5 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 6 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 7 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 8 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 9 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 10 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 11 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 12 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 13 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 14 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 15 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 16 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 17 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 18 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 19 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 20 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | No change to the active schema | — | — |
+| 2 | account_profiles (first_name, last_name), oidc_returns (seed fields) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
+| 3 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
+| 4 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
+| 5 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 6 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 7 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 8 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 9 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 10 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 11 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 12 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 13 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 14 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 15 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 16 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 17 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 18 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 19 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 20 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 21 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Step 1 sets aside populated fields by row UUID. Migrate restores only
+Use the library with migration 20261229211020 throughout rollback and
+restore. Step 1 preserves the data of 0.8.0. From step 2 onward a foreign
+key deletes the saved names when their profile is removed. Recheck grants
+after Migrate.
+
+Step 2 sets aside populated fields by row UUID. Migrate restores only
 surviving rows. It fails if the saved fields no longer satisfy the checks.
 Keep the backup intact while resolving a conflict.
 
-Step 6 moves only invitations that have a scope or no issuer, with their
+Step 7 moves only invitations that have a scope or no issuer, with their
 acceptances and flows. Your other invitations stay usable. Migrate restores
 the rows. If their issuer or recipient was erased in the meantime, that
 reference is empty afterwards.
@@ -750,7 +756,7 @@ Existing users still accept each invitation. With `invitation_only`, open
 an invitation before requesting the email link.
 
 Pause traffic and workers. Run Migrate and apply [the grants](serve.sql).
-Reserve the three tables and the rollback schemas in rows 5 and 6 of
+Reserve the three tables and the rollback schemas in rows 6 and 7 of
 the rollback table. Upgrade every replica before restricting signup or sending
 links. Older replicas can still create accounts or miss deletion cleanup.
 Stop traffic and workers before rollback. Restore with Migrate and apply
@@ -1272,7 +1278,7 @@ version. Older replicas disable the account without a link.
    account_mail_tokens, and reserve ag_rb_accounts_go_20261229002500.
 4. Upgrade every replica and worker, then allow deletion traffic again.
 
-To go back, stop traffic and workers and call Rollback through step 5. That step moves
+To go back, stop traffic and workers and call Rollback through step 6. That step moves
 live deletion links into the restricted schema, and the next Migrate makes
 them valid again with their old expiry. Keep traffic stopped from Rollback
 until Migrate. The old version cannot remove a link that is set aside, so the
@@ -1435,10 +1441,10 @@ Bind the entire attempt to that server, including its mount prefix. Require a
 trusted certificate and refuse redirects on credential requests.
 
 1. Reserve mobile_authorizations and mobile_tokens in the selected schema.
-   Stop traffic and workers, run Migrate through 20261229170005 and apply
+   Stop traffic and workers, run Migrate through 20261229211020 and apply
    [serve.sql](serve.sql). Upgrade all replicas before enabling the routes.
    Existing browser sessions remain usable. For rollback, stop traffic and
-   workers through the next Migrate. Step 2 moves both tables with their
+   workers through the next Migrate. Step 3 moves both tables with their
    indexes and foreign keys to the private schema in the rollback table.
    Check its ownership and grants. Recheck serving grants after restore.
 2. Keep the copy from `s.WithMobileClients(map[string][]string{"my-wishes": {callback}})`.

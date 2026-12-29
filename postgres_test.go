@@ -322,7 +322,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	}
 	before := snapshot()
 	if name != "public" {
-		for depth := 1; depth <= 20; depth++ {
+		for depth := 1; depth <= 21; depth++ {
 			for range depth {
 				must(t, cfg.Rollback(ctx, pool))
 			}
@@ -348,6 +348,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenDeletion bool
 	must(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM account_mail_tokens)=2 AND NOT EXISTS(SELECT FROM account_mail_tokens WHERE purpose='deletion')
  AND EXISTS(SELECT FROM accounts_go_deletion_links_rollback.account_mail_tokens WHERE purpose='deletion')`).Scan(&hiddenDeletion))
@@ -355,6 +356,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	if !hiddenDeletion || before != snapshot() {
 		t.Fatal("deletion link rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -379,12 +381,14 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenInvite bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.invitations') IS NULL AND EXISTS(TABLE accounts_go_invitations_rollback.invitations)").Scan(&hiddenInvite))
 	must(t, Migrate(ctx, pool))
 	if !hiddenInvite || before != snapshot() {
 		t.Fatal("invitation rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -408,12 +412,14 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenLink bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.email_sign_ins') IS NULL AND EXISTS(TABLE accounts_go_email_sign_ins_rollback.email_sign_ins)").Scan(&hiddenLink))
 	must(t, Migrate(ctx, pool))
 	if !hiddenLink || before != snapshot() {
 		t.Fatal("email sign-in rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -441,13 +447,14 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenProfile bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_profiles') IS NULL AND EXISTS(TABLE accounts_go_account_profiles_rollback.account_profiles)").Scan(&hiddenProfile))
 	must(t, Migrate(ctx, pool))
 	if !hiddenProfile || snapshot() != before {
 		t.Fatal("profile rollback changed storage")
 	}
-	for range 12 {
+	for range 13 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenEmail bool
@@ -456,7 +463,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	if !hiddenEmail || before != snapshot() {
 		t.Fatal("identity email rollback changed storage")
 	}
-	for range 13 {
+	for range 14 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenAuth bool
@@ -465,7 +472,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	if !hiddenAuth || snapshot() != before {
 		t.Fatal("authorization rollback changed storage")
 	}
-	for range 14 {
+	for range 15 {
 		must(t, Rollback(ctx, pool))
 	}
 	var deletionHidden bool
@@ -474,7 +481,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	if !deletionHidden || before != snapshot() {
 		t.Fatal("deletion rollback changed storage")
 	}
-	for range 15 {
+	for range 16 {
 		must(t, Rollback(ctx, pool))
 	}
 	var keysHidden bool
@@ -484,7 +491,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	if !keysHidden || before != snapshot() {
 		t.Fatal("key rollback")
 	}
-	for range 16 {
+	for range 17 {
 		must(t, Rollback(ctx, pool))
 	}
 	var moved bool
@@ -495,7 +502,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 		t.Fatal("mail rollback")
 	}
 
-	for range 17 {
+	for range 18 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hidden bool
@@ -508,7 +515,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	if before != snapshot() {
 		t.Fatal("OIDC restore")
 	}
-	for range 18 {
+	for range 19 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
@@ -519,7 +526,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
-	for range 19 {
+	for range 20 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
@@ -530,7 +537,7 @@ UPDATE oidc_returns SET seed_given_name='Ada',seed_family_name='Lovelace',seed_n
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
-	for range 20 {
+	for range 21 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
@@ -1150,7 +1157,7 @@ func TestAuthorizationUpgrade(t *testing.T) {
 	expectError(t, err, ErrFreshAuthenticationRequired)
 	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
-	for range 13 {
+	for range 14 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1450,7 +1457,7 @@ func TestCoexistence(t *testing.T) {
 			must(t, err)
 		}
 	}
-	for range 7 {
+	for range 8 {
 		must(t, cfg.Rollback(ctx, pool))
 		must(t, other.Rollback(ctx, pool))
 	}
@@ -1517,6 +1524,7 @@ func TestMove(t *testing.T) {
 	must(t, err)
 	pool := database(t)
 	public := PostgresConfig{Schema: "public"}
+	must(t, public.Rollback(ctx, pool))
 	must(t, public.Rollback(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	must(t, public.Migrate(ctx, pool))
@@ -1848,6 +1856,7 @@ func TestEmailSignInUpgradeAfterMicrosoftImports(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var versions []int64
 	must(t, pool.QueryRow(ctx, `SELECT ARRAY(
 		SELECT version_id FROM public.accounts_go_version ORDER BY id DESC LIMIT 3
@@ -1956,7 +1965,7 @@ func TestInvitationUpgrade(t *testing.T) {
 	if !stored {
 		t.Fatal("stored invitation secret")
 	}
-	for range 7 {
+	for range 8 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -2013,6 +2022,7 @@ func TestScopedInvitationUpgrade(t *testing.T) {
 	leaver, err := s.Signup(ctx, "leaver@example.org", factorPassword)
 	must(t, err)
 	left := handLink(t, s, leaver, v)
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -2267,6 +2277,7 @@ func TestDeletionLinkUpgrade(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var moved, private bool
 	must(t, pool.QueryRow(ctx, `SELECT (SELECT array_agg(purpose) FROM accounts_go_deletion_links_rollback.account_mail_tokens)=ARRAY['deletion']
  AND (SELECT array_agg(purpose) FROM account_mail_tokens)=ARRAY['password_reset'],
@@ -2452,6 +2463,7 @@ func TestAppleUpgrade(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	var ok bool
 	must(t, pool.QueryRow(ctx, "SELECT refresh_key_version='v1' AND refresh_ciphertext=sha256('fixture') FROM oidc_returns").Scan(&ok))
@@ -2626,6 +2638,7 @@ func TestMobileUpgrade(t *testing.T) {
 	exec := func(stmt string) { t.Helper(); _, err := pool.Exec(ctx, stmt); must(t, err) }
 	denied(t, app, "UPDATE mobile_authorizations SET challenge=sha256('replacement')")
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	exec("CREATE SCHEMA accounts_go_mobile_rollback")
 	if Rollback(ctx, pool) == nil {
 		t.Fatal("foreign backup")
@@ -2660,6 +2673,7 @@ func TestMobileEmptyUpgrade(t *testing.T) {
 			must(t, Migrate(ctx, pool))
 			must(t, Rollback(ctx, pool))
 			must(t, Rollback(ctx, pool))
+			must(t, Rollback(ctx, pool))
 			must(t, Migrate(ctx, pool))
 			var ready bool
 			must(t, pool.QueryRow(ctx, `SELECT NOT EXISTS(TABLE mobile_tokens) AND NOT EXISTS(TABLE mobile_authorizations) AND NOT EXISTS(TABLE apple_refresh_tokens)`).Scan(&ready))
@@ -2686,26 +2700,69 @@ func TestProfileSeedUpgrade(t *testing.T) {
  INSERT INTO account_profiles(id,account_id,display_name,created_at,updated_at)
  SELECT gen_random_uuid(),id,'Old',now(),now() FROM accounts;
  UPDATE account_profiles SET first_name='Ada';
+ INSERT INTO accounts(id,email,email_key,created_at,updated_at)
+ VALUES(gen_random_uuid(),'b@example.org','b@example.org',now(),now());
+ INSERT INTO account_profiles(id,account_id,display_name,last_name,created_at,updated_at)
+ SELECT gen_random_uuid(),id,'Kept','Byron',now(),now() FROM accounts WHERE email='b@example.org';
  INSERT INTO oidc_returns(id,state_hash,browser_hash,config_hash,provider_id,landing_path,kind,phase,issuer,subject,email,email_verified,created_at,updated_at,deadline,expires_at,seed_name)
  VALUES(gen_random_uuid(),sha256('a'),sha256('b'),sha256('c'),'demo','/resume','login','ready','issuer','subject','a@example.org',true,now(),now(),now()+interval '5 minutes',now()+interval '1 minute','Ada')`)
+	app := servingPool(t, pool, "public")
+	must(t, Rollback(ctx, pool))
+	snapshot := func() string {
+		t.Helper()
+		var result string
+		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM account_profiles p),
+ (SELECT jsonb_agg(to_jsonb(c) ORDER BY ordinal_position) FROM information_schema.columns c
+ WHERE table_schema='public' AND table_name='account_profiles'),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid='public.account_profiles'::regclass)
+ )::text`).Scan(&result))
+		return result
+	}
+	before := snapshot()
+	for _, down := range []bool{false, true, false, true} {
+		if down {
+			must(t, Rollback(ctx, pool))
+		} else {
+			must(t, Migrate(ctx, pool))
+		}
+		if snapshot() != before {
+			t.Fatal("profile schema or rows changed across upgrade")
+		}
+	}
 	exec("CREATE SCHEMA accounts_go_profile_seed_rollback")
 	if Rollback(ctx, pool) == nil {
 		t.Fatal("overwrote backup schema")
 	}
 	exec("DROP SCHEMA accounts_go_profile_seed_rollback")
 	must(t, Rollback(ctx, pool))
+	denied(t, app, "TABLE accounts_go_profile_seed_rollback.account_profiles")
 	exec("UPDATE oidc_returns SET email_verified=false")
 	if Migrate(ctx, pool) == nil {
 		t.Fatal("restored a seed without proof")
 	}
 	exec(`DELETE FROM oidc_returns;
- DELETE FROM account_profiles;
+ DELETE FROM account_profiles WHERE display_name='Old';
  INSERT INTO account_profiles(id,account_id,display_name,created_at,updated_at)
- SELECT gen_random_uuid(),id,'Replacement',now(),now() FROM accounts`)
+ SELECT gen_random_uuid(),id,'Replacement',now(),now() FROM accounts WHERE email='a@example.org'`)
+	var kept bool
+	must(t, pool.QueryRow(ctx, `SELECT count(*)=1 AND count(*) FILTER (WHERE last_name='Byron')=1 FROM accounts_go_profile_seed_rollback.account_profiles`).Scan(&kept))
+	if !kept {
+		t.Fatal("private copy retained erased names or lost survivor")
+	}
+	must(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid='accounts_go_profile_seed_rollback.account_profiles'::regclass
+ AND confrelid='public.account_profiles'::regclass AND confdeltype='c' AND convalidated)`).Scan(&kept))
+	if !kept {
+		t.Fatal("missing validated profile cascade")
+	}
+	for range 10 {
+		must(t, Rollback(ctx, pool))
+	}
 	must(t, Migrate(ctx, pool))
 	var ok bool
-	must(t, pool.QueryRow(ctx, `SELECT first_name IS NULL AND display_name='Replacement'
- AND NOT EXISTS(TABLE oidc_returns) AND to_regnamespace('accounts_go_profile_seed_rollback') IS NULL FROM account_profiles`).Scan(&ok))
+	must(t, pool.QueryRow(ctx, `SELECT first_name IS NULL AND last_name IS NULL AND display_name='Replacement'
+ AND EXISTS(SELECT FROM account_profiles WHERE display_name='Kept' AND last_name='Byron')
+ AND NOT EXISTS(TABLE oidc_returns) AND to_regnamespace('accounts_go_profile_seed_rollback') IS NULL FROM account_profiles WHERE display_name='Replacement'`).Scan(&ok))
 	if !ok {
 		t.Fatal("restored a consumed result or erased name")
 	}
