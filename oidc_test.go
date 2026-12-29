@@ -460,6 +460,52 @@ func TestProviderAvailability(t *testing.T) {
 	}
 }
 
+func TestProviderKind(t *testing.T) {
+	t.Parallel()
+	base, err := New(config(NewPostgres(nil)))
+	must(t, err)
+	const realm = "https://id.example.org/realms/demo"
+	for _, tc := range []struct{ name, issuer, kind, want string }{
+		{"google", googleIssuer, "", "google"},
+		{"apple", appleIssuer, "", "apple"},
+		{"microsoft common", tenantIssuer("common"), "", "microsoft"},
+		{"microsoft organizations", tenantIssuer("organizations"), "", "microsoft"},
+		{"microsoft consumers", tenantIssuer("consumers"), "", "microsoft"},
+		{"microsoft tenant", tenantIssuer(tenantID), "", "microsoft"},
+		{"generic", realm, "", "oidc"},
+		{"keycloak", realm, "keycloak", "keycloak"},
+		{"generic set to oidc", realm, "oidc", ""},
+		{"generic set to Keycloak", realm, "Keycloak", ""},
+		{"generic set to google", realm, "google", ""},
+		{"google set to keycloak", googleIssuer, "keycloak", ""},
+		{"apple set to keycloak", appleIssuer, "keycloak", ""},
+		{"microsoft set to keycloak", tenantIssuer("common"), "keycloak", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// testProvider accepts the same config without a kind, so only the kind can fail below.
+			plain, f := testProvider(t, base, tc.issuer)
+			c := f.config
+			c.Kind = tc.kind
+			ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{Transport: f})
+			s, err := base.WithOIDC(ctx, "__Host-oidc", c)
+			if tc.want == "" {
+				expectError(t, err, ErrInvalid)
+				return
+			}
+			must(t, err)
+			raw, err := json.Marshal(s.SignInMethods().Providers)
+			must(t, err)
+			if want := `[{"display_name":"demo","id":"demo","kind":"` + tc.want + `"}]`; string(raw) != want {
+				t.Fatalf("got %s, want %s", raw, want)
+			}
+			if s.oidc.providers["demo"].binding != plain.oidc.providers["demo"].binding {
+				t.Fatal("kind changed the binding")
+			}
+		})
+	}
+}
+
 func TestIdentityPages(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -498,7 +544,7 @@ func TestIdentityPages(t *testing.T) {
 			t.Fatal("unexpected page")
 		}
 		item := page.Identities.Items[0]
-		if item.Provider == nil || item.Provider.Id != "demo" || item.Subject != sub || !item.Removable || !item.LinkedAt.Equal(f.clock.Now()) {
+		if item.Provider == nil || item.Provider.Id != "demo" || item.Provider.Kind == nil || *item.Provider.Kind != "google" || item.Subject != sub || !item.Removable || !item.LinkedAt.Equal(f.clock.Now()) {
 			t.Fatal("link metadata", sub)
 		}
 		switch sub {

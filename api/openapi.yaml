@@ -2388,6 +2388,13 @@ components:
         display_name:
           type: string
           example: Work
+        kind:
+          type: string
+          description: >-
+            Kind of provider, for example to choose a logo. Known values are
+            google, microsoft, apple, keycloak and oidc. More can follow.
+            Treat an unknown or missing value like oidc.
+          example: keycloak
     OfferedMethods:
       type: object
       required: [password, passkey, signup, signup_mode, password_reset, email_sign_in, providers]
