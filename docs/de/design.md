@@ -74,7 +74,7 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
    Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
    die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
-   aufhebt und die Datenbank auf Version 20261229015000 bringt.
+   aufhebt und die Datenbank auf Version 20261229170005 bringt.
 2. Führe im Hauptverzeichnis als Eigentümer
    `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
    muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
@@ -385,26 +385,27 @@ verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
-| 2 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
-| 3 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 4 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 5 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 6 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 7 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 8 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 9 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 10 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 11 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 12 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 13 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 14 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 15 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 16 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 17 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 18 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
+| 2 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
+| 3 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 4 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 5 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 6 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 7 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 8 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 9 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 10 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 11 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 12 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 13 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 14 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 15 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 16 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 17 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 18 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 19 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Schritt 4 verschiebt nur Einladungen, die zu einem Bereich gehören oder
+Schritt 5 verschiebt nur Einladungen, die zu einem Bereich gehören oder
 vom Server stammen, samt Annahmen und laufenden Vorgängen. Alle anderen
 Einladungen bleiben nutzbar. Migrate stellt die Zeilen wieder her. Wurde das
 Konto dazu inzwischen gelöscht, bleibt der Verweis darauf leer.
@@ -1258,7 +1259,7 @@ dieser Version den Link. Ältere Instanzen sperren das Konto ohne Link.
    Löschanfragen wieder zu.
 
 Für den Rückweg stoppst du Datenverkehr und Hintergrundaufgaben und rufst
-Rollback bis einschließlich Schritt 3 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
+Rollback bis einschließlich Schritt 4 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
 Schema. Das nächste Migrate macht sie mit ihrem alten Ablauf wieder gültig. Lass
 den Datenverkehr von Rollback bis Migrate gestoppt. Die alte Version kann einen
 verschobenen Link nicht entfernen. Er würde deshalb eine Änderung oder ein
@@ -1382,3 +1383,93 @@ INSERT INTO accounts_go.account_profiles
     (id, account_id, display_name, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $4);
 ```
+
+## Mobile Sitzungen
+
+Bei der Anmeldung kann die Person den HTTPS-Server eingeben oder ändern.
+Die App merkt sich für den gesamten Vorgang diesen Server mit dem Pfad,
+unter dem die API erreichbar ist. Prüfe das Zertifikat und lehne bei
+Anfragen mit Zugangsdaten Weiterleitungen ab.
+
+1. Reserviere mobile_authorizations und mobile_tokens im gewählten Schema.
+   Halte Anfragen und Hintergrundprozesse an. Führe Migrate bis 20261229170005
+   aus und vergib die Rechte aus [serve.sql](../serve.sql). Aktualisiere alle
+   Instanzen, bevor du die Routen freigibst. Bestehende Browsersitzungen
+   bleiben gültig. Halte beim Rollback den Betrieb bis zum nächsten Migrate
+   an. Schritt 1 verschiebt beide Tabellen mit Indizes und Fremdschlüsseln
+   in das geschützte Schema aus der Tabelle zum Rollback. Prüfe Eigentümer
+   und Rechte dort und nach der Wiederherstellung die Rechte der Anwendung.
+2. Verwende die Kopie aus `s.WithMobileClients(map[string][]string{"my-wishes": {callback}})`.
+   Registriere für den offiziellen Dienst `https://app.my-wishes.de/mobile/callback`,
+   für den eigenen Server `my-wishes://auth/callback`. Registriere nur die
+   passende Adresse. Die Bibliothek gibt keine vor. Schreibe den Host klein,
+   verwende einen eindeutigen absoluten Pfad und für private Schemas einen
+   Namen mit Punkt oder Bindestrich. Benutzerangaben, Platzhalter, Parameter
+   und Fragmente sind unzulässig. Die Adresse muss bei beiden Prüfungen
+   exakt übereinstimmen. Das [Beispiel](../../examples/basic/main.go) liest
+   die Zeichenkette ACCOUNTS_MOBILE_CALLBACK. Bleibt sie leer, ist die
+   mobile Anmeldung ausgeschaltet.
+3. Erzeuge für state und den Verifier unabhängig je 32 Zufallsbytes.
+   Kodiere beide in Base64url ohne Füllzeichen. Bilde den SHA-256-Wert des
+   Verifiers in ASCII und kodiere ihn genauso. Öffne die Anmeldeseite im
+   Systembrowser mit response_type=code, client_id, redirect_uri, state,
+   code_challenge_method=S256 und code_challenge. Der Verifier bleibt auf
+   dem Gerät. Die App hat kein gemeinsames Geheimnis mit dem Server.
+4. Lehne doppelte Parameter ab und prüfe die Anfrage vor der Anmeldung mit
+   ValidateMobileAuthorization. Behalte sie in der ursprünglichen Seite
+   und entferne die Parameter aus der Adresse. Setze no-store und no-referrer.
+   Protokolliere weder Parameter noch Cookies, Authorization oder Inhalte
+   von Anfragen und Antworten. Verwende für den Anbieter eigene Werte für
+   state und PKCE. Schließe die Anmeldung mit Passwort, Passkey, E-Mail
+   oder Anbieter samt zweitem Faktor ab. Hole das OIDC-Ergebnis im Tab
+   der Anmeldung ab. Öffnet die E-Mail einen anderen Tab, prüfe die Sitzung
+   nach der Rückkehr zur ursprünglichen Seite. Bei 202 fehlt noch ein
+   Faktor. Verwirf beim Abbruch die Anfrage. Leite bei Fehlern nie weiter.
+5. Zeige App, Server und Konto an. Lies den CSRF-Wert vor der Kontoabfrage
+   und vergleiche ihn danach erneut. Sende erst nach ausdrücklicher Zustimmung
+   dieselben Felder mit beiden Cookies, vertrautem Origin und diesem Wert per
+   POST an den Endpunkt aus dem [Vertrag](../../api/openapi.yaml). Öffne
+   die zurückgegebene callback_url. Die App prüft Adresse und ursprünglichen
+   state einmal und tauscht den Code innerhalb von zwei Minuten beim gewählten
+   Server mit derselben Client-ID, Adresse und dem Verifier ein. Abmelden
+   im Browser entwertet offene Codes. Die neue Sitzung ist unabhängig.
+   Der Nachweis einer kürzlich erfolgten Anmeldung verlängert sich nicht.
+6. Speichere das Paar im Schlüsselbund und sende das Zugriffstoken als Bearer.
+   Native Anfragen enthalten weder Cookies noch Origin oder CSRF. Der Zugriff
+   gilt höchstens zehn Minuten. Erneuere die beiden Werte immer zusammen und
+   nur einmal gleichzeitig. Das alte Zugriffstoken verfällt sofort. Verwendet
+   die App das alte Refresh-Token erneut, endet die Sitzung auch bei verlorener
+   Antwort. Melde dich dann erneut an. Die Frist für Inaktivität gilt ebenfalls.
+   Das feste Ende in UTC liegt 30 Tage nach dem Tausch oder früher, falls
+   Config.Lifetime kürzer ist. Widerrufe beim Abmelden das aktuelle Refresh-Token
+   und lösche das Paar vom Gerät. Passwortwechsel, Zurücksetzen des Passworts
+   und die Annahme eines Löschantrags beenden alle Sitzungen.
+
+Mit dem Zugriffstoken kannst du das aktuelle Konto und seine Anmeldeverfahren
+lesen und die freigegebenen Profil- und Bildfunktionen nutzen. Die Regeln für
+die Sichtbarkeit von Bildern gelten weiter. Zugangsdaten, API-Schlüssel und
+Löschung bleiben im Browser. Begrenze Versuche unter `mobile` pro Aufrufer.
+Admit läuft unter einer Sperre und darf keine weitere Verbindung aus demselben
+Pool belegen. Eigene Speicher implementieren MobileStore. Speichere nur
+Hashwerte. Bewahre auch die der verbrauchten Refresh-Tokens bis zum Ende
+der Sitzung auf.
+
+Für Profiländerungen mit Bearer-Token brauchst du auch MobileProfileStore.
+Sonst antwortet der Dienst mit 401. Gib für jede Anfrage einen eigenen
+ProfileWriter mit dem Hashwert des Zugriffstokens und der Inaktivitätsfrist
+zurück. Sperre zuerst Konto und Sitzung, dann die passende Token-Generation
+dieser Sitzung. Lies erst jetzt die Uhr ab. Gib ErrUnauthorized zurück,
+wenn das Token fehlt, ersetzt wurde oder abgelaufen ist, wenn die Sitzung
+abgelaufen oder widerrufen ist oder wenn die Inaktivitätsfrist erreicht ist.
+Bei einer Frist von null entfällt die letzte Prüfung. Halte die Sperren bis
+zum Ende der Transaktion.
+
+Verwende in Wishlist die erste Version mit diesen Methoden. Ergänze die
+Schnittstelle von ownerStore um `accounts.MobileStore` und für Profiländerungen
+auch um `accounts.MobileProfileStore`. Rufe in
+OwnerSessions.Authenticate für Bearer `service.AuthenticateMobile(r)` auf.
+Verwende das zugelassene Konto und die Sitzungs-UUID. Lehne Fehler ohne
+weiteren Versuch mit Cookies ab. API-Schlüssel bleiben auf MCP beschränkt.
+Erlaube fehlenden Origin nur bei aktivierten nativen Token-POSTs und
+ausdrücklich erlaubten Bearer-Routen ohne Cookies. Prüfe in den Routen
+des Produkts die Rechte am jeweiligen Objekt.

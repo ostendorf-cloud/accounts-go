@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -418,7 +419,9 @@ func TestFactorHTTP(t *testing.T) {
 	cookies = nil
 	csrf = ""
 	var ch api.Challenge
+	pending := startMobileLogin(t, s)
 	post(login, credentials, 202, "", &ch)
+	mobileCall(t, pending.service, "POST", mobileConfirm, http.Header{"Origin": {origin}}, pending.input, 401, "unauthorized", nil)
 	if len(ch.Challenge) != 43 || !ch.ExpiresAt.Equal(cfg.Clock.Now().Add(5*time.Minute)) {
 		t.Fatal("challenge")
 	}
@@ -433,6 +436,7 @@ func TestFactorHTTP(t *testing.T) {
 	from = origin
 	var account api.Account
 	post(complete, body, 200, "", &account)
+	pending.resume(t, cookies)
 	if account.Email != factorEmail || csrf == saved {
 		t.Fatal("completion")
 	}
@@ -451,7 +455,9 @@ func TestFactorHTTP(t *testing.T) {
 	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(15 * time.Minute)
 	post(complete, replay, 401, "unauthorized", nil)
 	post(disable, `{"current_password":"synthetic example","recovery_code":"`+regenerated.RecoveryCodes[1]+`"}`, 204, "", nil)
+	pending = startMobileLogin(t, s)
 	post(login, credentials, 200, "", &account)
+	pending.resume(t, cookies)
 }
 
 func TestPasskeyHTTP(t *testing.T) {
@@ -465,7 +471,11 @@ func TestPasskeyHTTP(t *testing.T) {
 	const complete = "/v1/sessions/complete"
 	origins, csrf, token := []string{rpOrigin}, g.CSRF, g.Token
 	var browser string
+	var pending mobileLogin
 	request := func(method, path string, body []byte, status int) []byte {
+		if path == login+"/begin" && status == 200 {
+			pending = startMobileLogin(t, s)
+		}
 		t.Helper()
 		r := httptest.NewRequest(method, path, bytes.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -528,6 +538,9 @@ func TestPasskeyHTTP(t *testing.T) {
 		want := 0
 		if (path == complete || path == login+"/finish") && status == 200 || path == "/v1/sessions/current" && status == 204 {
 			want = 2
+		}
+		if (path == login+"/finish" || path == complete) && status == 200 {
+			pending.resume(t, []*http.Cookie{{Name: "__Host-sid", Value: token}, {Name: "__Host-proof", Value: csrf}})
 		}
 		if sessionCookies != want {
 			t.Fatalf("%s session cookies %d", path, sessionCookies)
@@ -2274,7 +2287,9 @@ func checkServingOIDC(t *testing.T, base *Service, g Grant) {
 				return call("POST", "/v1/oidc/results", `{"attempt_id":"`+a.AttemptId.String()+`"}`, want)
 			}
 			run("/v1/accounts/current/oidc/start", 204)
+			pending := startMobileLogin(t, s)
 			w := run("/v1/sessions/oidc/start", 200)
+			pending.resume(t, w.Result().Cookies())
 			var account api.Account
 			must(t, json.Unmarshal(w.Body.Bytes(), &account))
 			if account.Id != g.Account.ID {
@@ -2367,6 +2382,7 @@ func TestEmailSignInHTTP(t *testing.T) {
 		must(t, err)
 		enabled, err := worker.WithEmailSignIn()
 		must(t, err)
+		pending := startMobileLogin(t, s)
 		request(enabled)
 		close(gate.release)
 		<-done
@@ -2375,6 +2391,7 @@ func TestEmailSignInHTTP(t *testing.T) {
 		call(s, "GET", path+"/confirm", "", 405)
 		if i == 0 {
 			w := call(s, "POST", path+"/confirm", body, 200)
+			pending.resume(t, w.Result().Cookies())
 			cookies := w.Result().Cookies()
 			if len(cookies) != 2 {
 				t.Fatal("missing session cookies")
@@ -2394,6 +2411,7 @@ func TestEmailSignInHTTP(t *testing.T) {
 			if len(complete.Result().Cookies()) != 2 {
 				t.Fatal("missing cookies after factor")
 			}
+			pending.resume(t, complete.Result().Cookies())
 			b.take(t, NewSignIn, factorEmail)
 		}
 		call(s, "POST", path+"/confirm", body, 400)
@@ -2496,4 +2514,304 @@ func TestPasskeyCounterHTTP(t *testing.T) {
 			t.Fatalf("bad signature %t: status %d, reports %d, expected generic refusal", invalid, w.Code, reports)
 		}
 	}
+}
+
+const (
+	mobileRedirect = "my-wishes://auth/callback"
+	mobileConfirm  = "/v1/mobile/authorizations"
+	mobileTokens   = "/v1/mobile/tokens"
+	mobileCurrent  = "/v1/sessions/current"
+	mobileProfile  = "/v1/accounts/current/profile"
+)
+
+func mobileService(t *testing.T, s *Service) *Service {
+	t.Helper()
+	clients := map[string][]string{"phone": {mobileRedirect, "https://app.my-wishes.de/mobile/callback"}, "tablet": {mobileRedirect}}
+	enabled, err := s.WithMobileClients(clients)
+	must(t, err)
+	clients["phone"][0] = "changed"
+	delete(clients, "phone")
+	return enabled
+}
+
+func mobileInput() (MobileAuthorization, string) {
+	verifier := session.New()
+	sum := sha256.Sum256([]byte(verifier))
+	return MobileAuthorization{ClientId: "phone", RedirectUri: mobileRedirect, ResponseType: "code", State: session.New(), CodeChallengeMethod: "S256", CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:])}, verifier
+}
+
+func browserHeaders(g Grant) http.Header {
+	h := http.Header{}
+	h.Set("Origin", appOrigin)
+	h.Set("Cookie", "__Host-sid="+g.Token+"; __Host-proof="+g.CSRF)
+	h.Set("X-CSRF-Token", g.CSRF)
+	return h
+}
+
+func bearerHeaders(value string) http.Header {
+	return http.Header{"Authorization": {"Bearer " + value}}
+}
+
+func mobileCall(t *testing.T, s *Service, method, target string, headers http.Header, body any, status int, want string, dst any) {
+	t.Helper()
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	b, err := json.Marshal(body)
+	must(t, err)
+	media := "application/json"
+	if raw, ok := body.([]byte); ok {
+		b = raw
+		media = "image/png"
+	}
+	req := httptest.NewRequest(method, "/mounted"+target, bytes.NewReader(b))
+	if headers != nil {
+		req.Header = headers.Clone()
+	}
+	req.Header.Set("Content-Type", media)
+	w := httptest.NewRecorder()
+	http.StripPrefix("/mounted", h).ServeHTTP(w, req)
+	if w.Code != status || w.Header().Get("Location") != "" || w.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("%s %s got %d want %d or unexpected redirect/cookie", method, target, w.Code, status)
+	}
+	if strings.HasPrefix(target, "/v1/mobile/") && (w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer") {
+		t.Fatal("mobile headers")
+	}
+	if status >= 400 {
+		var problem api.Problem
+		must(t, json.Unmarshal(w.Body.Bytes(), &problem))
+		if string(problem.Code) != want || problem.Detail != http.StatusText(status) {
+			t.Fatalf("problem %s", problem.Code)
+		}
+	}
+	if dst != nil {
+		must(t, json.Unmarshal(w.Body.Bytes(), dst))
+	}
+}
+
+func mobileCode(t *testing.T, s *Service, g Grant) api.MobileExchange {
+	t.Helper()
+	v, verifier := mobileInput()
+	must(t, s.ValidateMobileAuthorization(v))
+	return confirmMobileLogin(t, s, g, v, verifier)
+}
+
+func confirmMobileLogin(t *testing.T, s *Service, g Grant, v MobileAuthorization, verifier string) api.MobileExchange {
+	t.Helper()
+	var result api.MobileCallback
+	mobileCall(t, s, "POST", mobileConfirm, browserHeaders(g), v, 200, "", &result)
+	u, err := url.Parse(result.CallbackUrl)
+	must(t, err)
+	if !strings.HasPrefix(result.CallbackUrl, v.RedirectUri+"?") || len(u.Query()) != 2 || u.Query().Get("state") != v.State || len(u.Query().Get("code")) != 43 {
+		t.Fatal("callback binding")
+	}
+	return api.MobileExchange{ClientId: v.ClientId, RedirectUri: v.RedirectUri, Code: u.Query().Get("code"), CodeVerifier: verifier}
+}
+
+func mobileIssue(t *testing.T, s *Service, g Grant) api.MobilePair {
+	t.Helper()
+	var pair api.MobilePair
+	mobileCall(t, s, "POST", mobileTokens, nil, mobileCode(t, s, g), 200, "", &pair)
+	return pair
+}
+
+type mobileLogin struct {
+	service  *Service
+	input    MobileAuthorization
+	verifier string
+}
+
+func startMobileLogin(t *testing.T, s *Service) mobileLogin {
+	t.Helper()
+	enabled := mobileService(t, s)
+	input, verifier := mobileInput()
+	must(t, enabled.ValidateMobileAuthorization(input))
+	return mobileLogin{enabled, input, verifier}
+}
+
+// Only the session cookies cross tabs. The initiating page still has the
+// original request and the native client still holds the verifier.
+func (p mobileLogin) resume(t *testing.T, cookies []*http.Cookie) {
+	t.Helper()
+	var g Grant
+	for _, c := range cookies {
+		switch c.Name {
+		case "__Host-sid":
+			g.Token = c.Value
+		case "__Host-proof":
+			g.CSRF = c.Value
+		}
+	}
+	var browser, native api.Account
+	mobileCall(t, p.service, "GET", mobileCurrent, browserHeaders(g), nil, 200, "", &browser)
+	code := confirmMobileLogin(t, p.service, g, p.input, p.verifier)
+	var pair api.MobilePair
+	mobileCall(t, p.service, "POST", mobileTokens, nil, code, 200, "", &pair)
+	mobileCall(t, p.service, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 200, "", &native)
+	if browser.Id != native.Id {
+		t.Fatal("mobile account changed")
+	}
+}
+
+func TestMobileHTTP(t *testing.T) {
+	base, pool, g, _ := passkeySetup(t)
+	s := mobileService(t, base)
+	s, err := s.WithProfiles(selfOnly)
+	must(t, err)
+	s, err = s.WithAPIKeys(keyPolicy())
+	must(t, err)
+	input, _ := mobileInput()
+	browser := browserHeaders(g)
+	mobileCall(t, base, "POST", mobileConfirm, browser, input, 404, "missing", nil)
+	mobileCall(t, s, "POST", mobileConfirm, nil, input, 403, "forbidden", nil)
+	for _, header := range []string{"Origin", "X-CSRF-Token"} {
+		wrong := browser.Clone()
+		wrong.Set(header, "wrong")
+		mobileCall(t, s, "POST", mobileConfirm, wrong, input, 403, "forbidden", nil)
+	}
+	invalid := input
+	invalid.CodeChallenge += "="
+	mobileCall(t, s, "POST", mobileConfirm, browser, invalid, 400, "invalid", nil)
+	invalid = input
+	invalid.RedirectUri += "/"
+	mobileCall(t, s, "POST", mobileConfirm, browser, invalid, 400, "invalid", nil)
+	limited := *s
+	limited.cfg.Allow = func(context.Context, string) bool { return false }
+	mobileCall(t, &limited, "POST", mobileConfirm, browser, input, 429, "limited", nil)
+	denied := *s
+	denied.cfg.Admit = func(context.Context, Account) bool { return false }
+	mobileCall(t, &denied, "POST", mobileConfirm, browser, input, 403, "forbidden", nil)
+	var count int
+	must(t, pool.QueryRow(t.Context(), "SELECT count(*) FROM mobile_authorizations").Scan(&count))
+	if count != 0 {
+		t.Fatal("code before confirmation")
+	}
+	code := mobileCode(t, s, g)
+	wrong := code
+	wrong.ClientId = "tablet"
+	mobileCall(t, s, "POST", mobileTokens, nil, wrong, 400, "invalid_grant", nil)
+	wrong = code
+	wrong.RedirectUri = "https://app.my-wishes.de/mobile/callback"
+	mobileCall(t, s, "POST", mobileTokens, nil, wrong, 400, "invalid_grant", nil)
+	wrong = code
+	wrong.CodeVerifier = session.New()
+	mobileCall(t, s, "POST", mobileTokens, nil, wrong, 400, "invalid_grant", nil)
+	wrong.CodeVerifier = "short"
+	mobileCall(t, s, "POST", mobileTokens, nil, wrong, 400, "invalid", nil)
+	mobileCall(t, s, "POST", mobileTokens, browser, code, 403, "forbidden", nil)
+	mobileCall(t, &denied, "POST", mobileTokens, nil, code, 403, "forbidden", nil)
+	var pair api.MobilePair
+	mobileCall(t, s, "POST", mobileTokens, nil, code, 200, "", &pair)
+	if pair.TokenType != "Bearer" || !pair.AccessExpiresAt.Equal(s.cfg.Clock.Now().Add(10*time.Minute)) || !pair.RefreshExpiresAt.Equal(g.ExpiresAt) {
+		t.Fatal("deadlines")
+	}
+	mobileCall(t, s, "POST", mobileTokens, nil, code, 400, "invalid_grant", nil)
+	access := bearerHeaders(pair.AccessToken)
+	mobileCall(t, &denied, "GET", mobileCurrent, access, nil, 403, "forbidden", nil)
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 200, "", nil)
+	mobileCall(t, s, "GET", "/v1/accounts/current/sign-in-methods", access, nil, 200, "", nil)
+	mobileCall(t, s, "GET", mobileProfile, access, nil, 200, "", nil)
+	mobileCall(t, s, "PUT", mobileProfile, access, map[string]string{"display_name": "Ada"}, 200, "", nil)
+	var profile api.Profile
+	mobileCall(t, s, "PUT", mobileProfile+"/picture", access, testPNG(t), 200, "", &profile)
+	picture := "/v1/accounts/" + g.Account.ID.String() + "/pictures/" + profile.PictureVersion.String()
+	mobileCall(t, s, "GET", picture, access, nil, 200, "", nil)
+	hidden, err := s.WithProfiles(func(context.Context, Account, uuid.UUID) bool { return false })
+	must(t, err)
+	mobileCall(t, hidden, "GET", picture, access, nil, 404, "missing", nil)
+	mobileCall(t, s, "DELETE", mobileProfile+"/picture", access, nil, 200, "", nil)
+	mobileCall(t, s, "DELETE", mobileCurrent, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "GET", "/v1/accounts/current/api-keys", access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", "/v1/accounts/current/password", access, nil, 401, "unauthorized", nil)
+	for _, key := range []string{"Origin", "Cookie", "X-CSRF-Token"} {
+		mixed := access.Clone()
+		mixed.Set(key, browser.Get(key))
+		mobileCall(t, s, "GET", mobileCurrent, mixed, nil, 403, "forbidden", nil)
+	}
+	for _, values := range [][]string{{access.Get("Authorization"), access.Get("Authorization")}, {"Basic " + pair.AccessToken}, {"Bearer " + pair.RefreshToken}, {"Bearer " + g.Token}, {"Bearer " + code.Code}} {
+		mobileCall(t, s, "GET", mobileCurrent, http.Header{"Authorization": values}, nil, 401, "unauthorized", nil)
+	}
+	key, err := s.CreateAPIKey(t.Context(), g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
+	must(t, err)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(key.Secret()), nil, 401, "unauthorized", nil)
+	product := httptest.NewRequest("GET", "https://example.org/items", nil)
+	product.Header = access
+	account, id, err := s.AuthenticateMobile(product)
+	must(t, err)
+	if account != g.Account || id.Version() != 7 {
+		t.Fatal("product identity")
+	}
+	refresh := api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}
+	mobileCall(t, &denied, "POST", mobileTokens+"/refresh", nil, refresh, 403, "forbidden", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "tablet", RefreshToken: pair.RefreshToken}, 400, "invalid_grant", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: pair.AccessToken}, 400, "invalid_grant", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", http.Header{"Origin": {appOrigin}}, refresh, 403, "forbidden", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, map[string]string{"client_id": strings.Repeat("x", 4097)}, 413, "large", nil)
+	var next api.MobilePair
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 200, "", &next)
+	if pair.RefreshExpiresAt != next.RefreshExpiresAt || pair.RefreshToken == next.RefreshToken || pair.AccessToken == next.AccessToken {
+		t.Fatal("rotation")
+	}
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(next.AccessToken), nil, 200, "", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(next.AccessToken), nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "GET", mobileCurrent, browser, nil, 200, "", nil)
+	product.Header = bearerHeaders(next.AccessToken)
+	_, _, err = s.AuthenticateMobile(product)
+	expectError(t, err, ErrUnauthorized)
+}
+
+func TestMobilePictureRotation(t *testing.T) {
+	base, _, g, _ := passkeySetup(t)
+	s, err := mobileService(t, base).WithProfiles(selfOnly)
+	must(t, err)
+	pair := mobileIssue(t, s, g)
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	reader := &logoutReader{Reader: bytes.NewReader(testPNG(t)), logout: func() {
+		mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}, 200, "", nil)
+	}}
+	req := httptest.NewRequest("PUT", mobileProfile+"/picture", reader)
+	req.Header = bearerHeaders(pair.AccessToken)
+	req.Header.Set("Content-Type", "image/png")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	p, err := s.Profile(t.Context(), g.Token)
+	must(t, err)
+	if w.Code != 401 || !strings.Contains(w.Body.String(), "unauthorized") || p.PictureVersion != nil {
+		t.Fatal("retired generation wrote a picture")
+	}
+}
+
+func TestMobileRegistration(t *testing.T) {
+	t.Parallel()
+	base, err := New(config(NewPostgres(nil)))
+	must(t, err)
+	for _, uri := range []string{"", "http://localhost/cb", "https://user@example.org/cb", "https://example.org/cb?", "https://example.org/cb#", "https://*.example.org/cb", "https://example.org/%2f", "https://example.org/../cb", "https://example.org:0/cb", "https://127.1/cb", "javascript://auth/cb", "my-wishes://auth//cb"} {
+		if _, err := base.WithMobileClients(map[string][]string{"phone": {uri}}); !errors.Is(err, ErrInvalid) {
+			t.Fatal("accepted", uri)
+		}
+	}
+	enabled := mobileService(t, base)
+	_, err = enabled.Handler("http://localhost", "sid", "proof")
+	expectError(t, err, ErrInvalid)
+	base.cfg.Store = struct{ Store }{base.cfg.Store}
+	_, err = base.WithMobileClients(map[string][]string{"phone": {mobileRedirect}})
+	expectError(t, err, ErrInvalid)
+}
+
+func TestMobileLogoutAfterAdmissionWithdrawal(t *testing.T) {
+	base, _, g, _ := passkeySetup(t)
+	s := mobileService(t, base)
+	pair := mobileIssue(t, s, g)
+	access := bearerHeaders(pair.AccessToken)
+	refresh := api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}
+	denied := *s
+	denied.cfg.Admit = func(context.Context, Account) bool { return false }
+	mobileCall(t, &denied, "GET", mobileCurrent, access, nil, 403, "forbidden", nil)
+	mobileCall(t, &denied, "POST", mobileTokens+"/revoke", nil, refresh, 204, "", nil)
+
+	// Restore admission to distinguish revocation from a policy refusal.
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
 }

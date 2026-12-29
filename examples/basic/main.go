@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -216,9 +217,20 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 	if err != nil {
 		return err
 	}
+	// Set one exact callback for this deployment. Leave it unset to disable.
+	callback := os.Getenv("ACCOUNTS_MOBILE_CALLBACK")
+	if callback != "" {
+		s, err = s.WithMobileClients(map[string][]string{"my-wishes": {callback}})
+		if err != nil {
+			return err
+		}
+	}
 	h, err := s.Handler(origin, "__Host-session", "__Host-csrf")
 	if err != nil {
 		return err
+	}
+	if callback != "" {
+		h = mobileBrowser(s, h)
 	}
 	worker, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -256,3 +268,133 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// Keep the pending request in the initiating page. The product can run its
+// existing login in another tab, including provider returns and email links.
+func mobileBrowser(s *accounts.Service, api http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", api)
+	mux.HandleFunc("GET /mobile/sign-in", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		if len(r.URL.RawQuery) > 4096 {
+			w.WriteHeader(413)
+			return
+		}
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q) != 6 {
+			w.WriteHeader(400)
+			return
+		}
+		for _, vs := range q {
+			if len(vs) != 1 {
+				w.WriteHeader(400)
+				return
+			}
+		}
+		if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" ||
+			s.ValidateMobileAuthorization(accounts.MobileAuthorization{
+				ResponseType: "code", CodeChallengeMethod: "S256", ClientId: q.Get("client_id"),
+				RedirectUri: q.Get("redirect_uri"), State: q.Get("state"), CodeChallenge: q.Get("code_challenge"),
+			}) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html lang="en"><meta charset="utf-8">
+<title>Confirm mobile sign-in</title><h1>Confirm mobile sign-in</h1>
+<p id="message">Finish signing in and return here.</p>
+<div id="signin" hidden>
+<label>Email <input id="email" type="email" autocomplete="username"></label>
+<label>Password <input id="password" type="password" autocomplete="current-password"></label>
+<button id="login">Sign in</button></div>
+<div id="factor" hidden><label>Authenticator code <input id="otp" autocomplete="one-time-code"></label>
+<button id="complete">Verify</button></div>
+<button id="resume">Check account</button>
+<button id="allow" hidden>Allow access</button>
+<button id="cancel">Cancel</button>
+<script src="/mobile/confirm.js"></script></html>`))
+	})
+	mux.HandleFunc("GET /mobile/confirm.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(confirmMobile))
+	})
+	return mux
+}
+
+const confirmMobile = `
+const pending = Object.fromEntries(new URLSearchParams(location.search));
+history.replaceState(null, "", location.pathname);
+const message = document.querySelector("#message");
+const resume = document.querySelector("#resume");
+const allow = document.querySelector("#allow");
+const cancel = document.querySelector("#cancel");
+const proof = () => document.cookie.split("; ").find(c => c.startsWith("__Host-csrf="))?.split("=")[1];
+const signin = document.querySelector("#signin");
+const factor = document.querySelector("#factor");
+let confirmedProof;
+async function login(path, body) {
+  signin.hidden = factor.hidden = resume.disabled = true;
+  try {
+    const response = await fetch(path, {method: "POST", redirect: "error",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (response.status === 202) {
+      const {challenge} = await response.json();
+      factor.hidden = false;
+      document.querySelector("#complete").onclick = () => {
+        const otp = document.querySelector("#otp");
+        login("/v1/sessions/complete", {challenge, totp_code: otp.value});
+        otp.value = "";
+      };
+      return;
+    }
+    if (response.status !== 200) throw new Error();
+    resume.disabled = false;
+    resume.click();
+  } catch {
+    message.textContent = "Sign-in failed. Try again.";
+    signin.hidden = resume.disabled = false;
+  }
+}
+document.querySelector("#login").onclick = () => {
+  const password = document.querySelector("#password");
+  login("/v1/sessions", {email: document.querySelector("#email").value, password: password.value});
+  password.value = "";
+};
+cancel.onclick = () => location.replace("about:blank");
+resume.onclick = async () => {
+  resume.disabled = signin.hidden = factor.hidden = allow.hidden = true;
+  message.textContent = "Finish signing in and return here.";
+  try {
+    const before = proof();
+    const response = await fetch("/v1/sessions/current", {redirect: "error"});
+    if (!before || !response.ok) { signin.hidden = false; return; }
+    const account = await response.json();
+    if (before !== proof()) return;
+    confirmedProof = before;
+    message.textContent = "Allow " + pending.client_id + " to access " + account.email + " on " + location.origin + "?";
+    allow.hidden = false;
+  } finally {
+    resume.disabled = false;
+  }
+};
+allow.onclick = async () => {
+  allow.hidden = true;
+  resume.disabled = cancel.disabled = true;
+  try {
+    const response = await fetch("/v1/mobile/authorizations", {
+      method: "POST", redirect: "error",
+      headers: {"Content-Type": "application/json", "X-CSRF-Token": confirmedProof},
+      body: JSON.stringify(pending)
+    });
+    if (!response.ok) throw new Error();
+    location.replace((await response.json()).callback_url);
+  } catch {
+    message.textContent = "Sign-in failed. Check your account and try again.";
+    resume.disabled = cancel.disabled = false;
+  }
+};
+resume.click();
+`

@@ -33,6 +33,8 @@ type Clock interface{ Now() time.Time }
 // deletion by link charge "deletion". Invitations charge "invitation_create",
 // "invitation_list", "invitation_revoke", "invitation_preview", "invitation_accept",
 // "invitation_redeem" and "invitation_confirmation".
+// Mobile confirmation and token operations charge "mobile". With mobile
+// enabled, Admit runs under lock and must not borrow from the same pool.
 // Include client identity in the limit. With mail,
 // Admit must also work in a background context without a browser session.
 // Invitation writes call Admit at redemption and Allow for the confirmation
@@ -56,6 +58,7 @@ type Config struct {
 
 // Service manages accounts and sessions. Use New to construct one.
 type Service struct {
+	mobile      map[string][]string
 	invitations *invitationService
 	profiles    *profileService
 	policy      SignInPolicy
@@ -376,6 +379,10 @@ func (s *Service) SignInMethods() OfferedMethods {
 // AccountSignInMethods returns a snapshot. Use a limit of 1 to 64 and
 // an empty cursor for the first page. Removability can change before unlink.
 func (s *Service) AccountSignInMethods(ctx context.Context, token string, limit int32, cursor string) (AccountMethods, error) {
+	return s.accountSignInMethods(ctx, s.browserAuth(token, nil), limit, cursor)
+}
+
+func (s *Service) accountSignInMethods(ctx context.Context, auth accountAuth, limit int32, cursor string) (AccountMethods, error) {
 	var out AccountMethods
 	if limit < 1 || limit > maxPasskeyPage || cursor != "" && len(cursor) != 64 {
 		return out, ErrInvalid
@@ -384,7 +391,7 @@ func (s *Service) AccountSignInMethods(ctx context.Context, token string, limit 
 	if err != nil || cursor != strings.ToLower(cursor) {
 		return out, ErrInvalid
 	}
-	c, h, err := s.authorize(ctx, token, nil)
+	c, h, err := auth(ctx)
 	if err != nil {
 		return out, err
 	}

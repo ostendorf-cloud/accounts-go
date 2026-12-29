@@ -10,8 +10,10 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/ostendorf-cloud/accounts-go/internal/api"
 	"github.com/ostendorf-cloud/accounts-go/internal/password"
 	db "github.com/ostendorf-cloud/accounts-go/internal/postgres"
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
@@ -234,6 +237,8 @@ func checkStorage(t *testing.T, name string) {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM mobile_tokens t),
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM mobile_authorizations t),
  (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM apple_refresh_tokens t),
  (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM account_profiles p),
  (SELECT jsonb_agg(to_jsonb(l) ORDER BY id) FROM email_sign_ins l),
@@ -257,9 +262,9 @@ func checkStorage(t *testing.T, name string) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c)-'ordinal_position'-'dtd_identifier' ORDER BY table_name, column_name)
- FROM information_schema.columns c WHERE table_schema=current_schema() AND table_name IN ('apple_refresh_tokens','invitations','invitation_acceptances','invitation_flows','microsoft_identity_imports','email_sign_ins','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname=current_schema() AND tablename IN ('apple_refresh_tokens','invitations','invitation_acceptances','invitation_flows','microsoft_identity_imports','email_sign_ins','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('apple_refresh_tokens'::regclass,'invitations'::regclass,'invitation_acceptances'::regclass,'invitation_flows'::regclass,'microsoft_identity_imports'::regclass,'email_sign_ins'::regclass,'oidc_returns'::regclass,'account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema=current_schema() AND table_name IN ('mobile_tokens','mobile_authorizations','apple_refresh_tokens','invitations','invitation_acceptances','invitation_flows','microsoft_identity_imports','email_sign_ins','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname=current_schema() AND tablename IN ('mobile_tokens','mobile_authorizations','apple_refresh_tokens','invitations','invitation_acceptances','invitation_flows','microsoft_identity_imports','email_sign_ins','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('mobile_tokens'::regclass,'mobile_authorizations'::regclass,'apple_refresh_tokens'::regclass,'invitations'::regclass,'invitation_acceptances'::regclass,'invitation_flows'::regclass,'microsoft_identity_imports'::regclass,'email_sign_ins'::regclass,'oidc_returns'::regclass,'account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	var indices int
@@ -305,9 +310,17 @@ func checkStorage(t *testing.T, name string) {
 INSERT INTO oidc_returns(id,state_hash,browser_hash,config_hash,provider_id,landing_path,kind,phase,issuer,subject,email,email_verified,created_at,updated_at,deadline,expires_at)
 SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,landing_path,'login','ready','issuer','subject','a@example.org',true,created_at,updated_at,deadline,created_at+interval '1 minute' FROM oidc_returns`)
 	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO mobile_authorizations VALUES(gen_random_uuid(),$1,'demo','app-demo://auth/callback',sha256('code'),sha256('proof'),$2,$2,$3)`, s.ID, now, s.ExpiresAt)
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO mobile_tokens VALUES(gen_random_uuid(),$1,'demo',sha256('access'),sha256('refresh'),$2,$2,$3,$3,$2)`, s.ID, now, s.ExpiresAt)
+	must(t, err)
+	must(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND tablename IN ('mobile_tokens','mobile_authorizations') AND indexdef ~ ' USING btree [(](session_id|expires_at)[)]$'`).Scan(&indices))
+	if indices != 4 {
+		t.Fatal("mobile indexes")
+	}
 	before := snapshot()
 	if name != "public" {
-		for depth := 1; depth <= 18; depth++ {
+		for depth := 1; depth <= 19; depth++ {
 			for range depth {
 				must(t, cfg.Rollback(ctx, pool))
 			}
@@ -331,6 +344,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenDeletion bool
 	must(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM account_mail_tokens)=2 AND NOT EXISTS(SELECT FROM account_mail_tokens WHERE purpose='deletion')
  AND EXISTS(SELECT FROM accounts_go_deletion_links_rollback.account_mail_tokens WHERE purpose='deletion')`).Scan(&hiddenDeletion))
@@ -338,6 +352,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !hiddenDeletion || before != snapshot() {
 		t.Fatal("deletion link rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -358,12 +373,14 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenInvite bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.invitations') IS NULL AND EXISTS(TABLE accounts_go_invitations_rollback.invitations)").Scan(&hiddenInvite))
 	must(t, Migrate(ctx, pool))
 	if !hiddenInvite || before != snapshot() {
 		t.Fatal("invitation rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -383,12 +400,14 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenLink bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.email_sign_ins') IS NULL AND EXISTS(TABLE accounts_go_email_sign_ins_rollback.email_sign_ins)").Scan(&hiddenLink))
 	must(t, Migrate(ctx, pool))
 	if !hiddenLink || before != snapshot() {
 		t.Fatal("email sign-in rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -412,13 +431,14 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenProfile bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_profiles') IS NULL AND EXISTS(TABLE accounts_go_account_profiles_rollback.account_profiles)").Scan(&hiddenProfile))
 	must(t, Migrate(ctx, pool))
 	if !hiddenProfile || snapshot() != before {
 		t.Fatal("profile rollback changed storage")
 	}
-	for range 10 {
+	for range 11 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenEmail bool
@@ -427,7 +447,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !hiddenEmail || before != snapshot() {
 		t.Fatal("identity email rollback changed storage")
 	}
-	for range 11 {
+	for range 12 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenAuth bool
@@ -436,7 +456,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !hiddenAuth || snapshot() != before {
 		t.Fatal("authorization rollback changed storage")
 	}
-	for range 12 {
+	for range 13 {
 		must(t, Rollback(ctx, pool))
 	}
 	var deletionHidden bool
@@ -445,7 +465,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !deletionHidden || before != snapshot() {
 		t.Fatal("deletion rollback changed storage")
 	}
-	for range 13 {
+	for range 14 {
 		must(t, Rollback(ctx, pool))
 	}
 	var keysHidden bool
@@ -455,7 +475,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !keysHidden || before != snapshot() {
 		t.Fatal("key rollback")
 	}
-	for range 14 {
+	for range 15 {
 		must(t, Rollback(ctx, pool))
 	}
 	var moved bool
@@ -466,7 +486,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 		t.Fatal("mail rollback")
 	}
 
-	for range 15 {
+	for range 16 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hidden bool
@@ -479,7 +499,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if before != snapshot() {
 		t.Fatal("OIDC restore")
 	}
-	for range 16 {
+	for range 17 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
@@ -490,7 +510,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
-	for range 17 {
+	for range 18 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
@@ -501,7 +521,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
-	for range 18 {
+	for range 19 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
@@ -523,6 +543,8 @@ func checkStorageConstraints(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := t.Context()
 	for _, stmt := range []string{
+		"UPDATE mobile_tokens SET client_id=' '", "UPDATE mobile_tokens SET access_hash='x'", "UPDATE mobile_tokens SET refresh_hash='x'", "UPDATE mobile_tokens SET rotated_at=expires_at", "UPDATE mobile_tokens SET rotated_at=created_at-interval '1 second'", "UPDATE mobile_tokens SET access_expires_at=created_at", "UPDATE mobile_tokens SET access_expires_at=expires_at+interval '1 second'", "UPDATE mobile_tokens SET session_id=gen_random_uuid()",
+		"UPDATE mobile_authorizations SET client_id=' '", "UPDATE mobile_authorizations SET redirect_uri=''", "UPDATE mobile_authorizations SET challenge='x'", "UPDATE mobile_authorizations SET code_hash='x'", "UPDATE mobile_authorizations SET expires_at=created_at", "UPDATE mobile_authorizations SET updated_at=created_at-interval '1 second'", "UPDATE mobile_authorizations SET session_id=gen_random_uuid()",
 		"UPDATE apple_refresh_tokens SET client_id=''", "UPDATE apple_refresh_tokens SET subject=''", "UPDATE apple_refresh_tokens SET key_version=''", "UPDATE apple_refresh_tokens SET secret_ciphertext='x'", "UPDATE apple_refresh_tokens SET secret_ciphertext=repeat('x',4125)::bytea", "UPDATE apple_refresh_tokens SET updated_at=created_at-interval '1 second'", "UPDATE apple_refresh_tokens SET account_id=gen_random_uuid()", "UPDATE oidc_returns SET refresh_key_version='v1'", "UPDATE oidc_returns SET refresh_ciphertext=sha256('fixture'),refresh_key_version='v1'",
 		"UPDATE invitations SET scope=''", "UPDATE invitations SET scope='   '", "UPDATE invitations SET scope=repeat('a',101)", "UPDATE invitations SET issuer_id=gen_random_uuid()", "UPDATE invitations SET uses=3", "UPDATE invitations SET max_uses=0", "UPDATE invitations SET delivery='mail'", "UPDATE invitations SET confirmation_hash=token_hash", "UPDATE invitations SET expires_at=created_at", "UPDATE invitation_flows SET kind='other'", "UPDATE invitation_flows SET proof_hash='x'", "UPDATE invitation_acceptances SET invitation_id=gen_random_uuid()",
 		"UPDATE microsoft_identity_imports SET subject=' '", "UPDATE microsoft_identity_imports SET client_id=''", "UPDATE microsoft_identity_imports SET email=''", "UPDATE microsoft_identity_imports SET issuer=NULL", "UPDATE microsoft_identity_imports SET issuer='wrong'", "UPDATE microsoft_identity_imports SET challenge_id=NULL", "UPDATE microsoft_identity_imports SET account_id=gen_random_uuid()",
@@ -1111,7 +1133,7 @@ func TestAuthorizationUpgrade(t *testing.T) {
 	expectError(t, err, ErrFreshAuthenticationRequired)
 	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
-	for range 11 {
+	for range 12 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1407,7 +1429,7 @@ func TestCoexistence(t *testing.T) {
 			must(t, err)
 		}
 	}
-	for range 5 {
+	for range 6 {
 		must(t, cfg.Rollback(ctx, pool))
 		must(t, other.Rollback(ctx, pool))
 	}
@@ -1498,6 +1520,8 @@ func TestMove(t *testing.T) {
  (SELECT jsonb_agg(jsonb_build_array(oid,conrelid,confrelid) ORDER BY oid) FROM pg_constraint WHERE contype='f'))::text`, "lib", name)).Scan(&result))
 		return result
 	}
+	pair := mobileIssue(t, mobileService(t, legacy), g)
+	pending := mobileCode(t, mobileService(t, legacy), g)
 	before := snapshot("public")
 	_, err = pool.Exec(ctx, string(script))
 	must(t, err)
@@ -1523,6 +1547,9 @@ func TestMove(t *testing.T) {
 	if current != g.Account || fresh.Account != g.Account {
 		t.Fatal("changed identity")
 	}
+	enabled := mobileService(t, s)
+	mobileCall(t, enabled, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 200, "", nil)
+	mobileCall(t, enabled, "POST", mobileTokens, nil, pending, 200, "", nil)
 	checkServingFlows(t, store, g)
 	checkEmailSignup(t, store, "moved@example.org")
 	_, err = app.Exec(ctx, "UPDATE accounts_go.accounts SET email=$1,email_key=$1 WHERE id=$2", "changed@example.org", g.Account.ID)
@@ -1796,6 +1823,7 @@ func TestEmailSignInUpgradeAfterMicrosoftImports(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var versions []int64
 	must(t, pool.QueryRow(ctx, `SELECT ARRAY(
 		SELECT version_id FROM public.accounts_go_version ORDER BY id DESC LIMIT 3
@@ -1904,7 +1932,7 @@ func TestInvitationUpgrade(t *testing.T) {
 	if !stored {
 		t.Fatal("stored invitation secret")
 	}
-	for range 5 {
+	for range 6 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1961,6 +1989,7 @@ func TestScopedInvitationUpgrade(t *testing.T) {
 	leaver, err := s.Signup(ctx, "leaver@example.org", factorPassword)
 	must(t, err)
 	left := handLink(t, s, leaver, v)
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -2211,6 +2240,7 @@ func TestDeletionLinkUpgrade(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var moved, private bool
 	must(t, pool.QueryRow(ctx, `SELECT (SELECT array_agg(purpose) FROM accounts_go_deletion_links_rollback.account_mail_tokens)=ARRAY['deletion']
  AND (SELECT array_agg(purpose) FROM account_mail_tokens)=ARRAY['password_reset'],
@@ -2220,6 +2250,8 @@ func TestDeletionLinkUpgrade(t *testing.T) {
 		t.Fatal("rollback copy", moved, private)
 	}
 	denied(t, app, "TABLE accounts_go_deletion_links_rollback.account_mail_tokens")
+	denied(t, app, "TABLE accounts_go_mobile_rollback.mobile_tokens")
+	denied(t, app, "TABLE accounts_go_mobile_rollback.mobile_authorizations")
 	denied(t, app, "TABLE accounts_go_apple_tokens_rollback.apple_refresh_tokens")
 	if _, err = pool.Exec(ctx, "UPDATE account_mail_tokens SET purpose='deletion'"); err == nil {
 		t.Fatal("kept the new purpose")
@@ -2380,10 +2412,219 @@ func TestAppleUpgrade(t *testing.T) {
 	_, err = pool.Exec(ctx, "UPDATE oidc_returns SET refresh_key_version='v1', refresh_ciphertext=sha256('fixture') WHERE refresh_ciphertext IS NULL")
 	must(t, err)
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	must(t, Migrate(ctx, pool))
 	var ok bool
 	must(t, pool.QueryRow(ctx, "SELECT refresh_key_version='v1' AND refresh_ciphertext=sha256('fixture') FROM oidc_returns").Scan(&ok))
 	if !ok {
 		t.Fatal("lost ready token")
+	}
+}
+
+func TestMobileRaces(t *testing.T) {
+	base, pool, g, _ := passkeySetup(t)
+	s := mobileService(t, base)
+	sibling := mobileIssue(t, s, g)
+	code := mobileCode(t, s, g)
+	var ok bool
+	must(t, pool.QueryRow(t.Context(), "SELECT code_hash=sha256($1::bytea) AND strpos(to_json(m)::text,$2)=0 FROM mobile_authorizations m", []byte(code.Code), code.Code).Scan(&ok))
+	if !ok {
+		t.Fatal("code digest")
+	}
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	race := func(path string, body any) api.MobilePair {
+		t.Helper()
+		b, err := json.Marshal(body)
+		must(t, err)
+		start := make(chan struct{})
+		results := make(chan *httptest.ResponseRecorder, 2)
+		for range 2 {
+			go func() {
+				r := httptest.NewRequest("POST", path, bytes.NewReader(b))
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				<-start
+				h.ServeHTTP(w, r)
+				results <- w
+			}()
+		}
+		close(start)
+		a, bad := <-results, <-results
+		if bad.Code == 200 {
+			a, bad = bad, a
+		}
+		if a.Code != 200 || bad.Code != 400 || !strings.Contains(bad.Body.String(), "invalid_grant") {
+			t.Fatalf("race %d %d", a.Code, bad.Code)
+		}
+		var pair api.MobilePair
+		must(t, json.Unmarshal(a.Body.Bytes(), &pair))
+		return pair
+	}
+	first := race(mobileTokens, code)
+	must(t, pool.QueryRow(t.Context(), `SELECT count(*)=1 FROM mobile_tokens m WHERE access_hash=sha256($1::bytea) AND refresh_hash=sha256($2::bytea) AND strpos(to_json(m)::text,$3)=0 AND strpos(to_json(m)::text,$4)=0`, []byte(first.AccessToken), []byte(first.RefreshToken), first.AccessToken, first.RefreshToken).Scan(&ok))
+	if !ok {
+		t.Fatal("token digests")
+	}
+	winner := race(mobileTokens+"/refresh", api.MobileRefresh{ClientId: "phone", RefreshToken: first.RefreshToken})
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(winner.AccessToken), nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: winner.RefreshToken}, 400, "invalid_grant", nil)
+	mobileCall(t, s, "GET", mobileCurrent, browserHeaders(g), nil, 200, "", nil)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(sibling.AccessToken), nil, 200, "", nil)
+	pending := mobileCode(t, s, g)
+	must(t, s.Logout(t.Context(), g.Token, g.CSRF))
+	mobileCall(t, s, "POST", mobileTokens, nil, pending, 400, "invalid_grant", nil)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(sibling.AccessToken), nil, 200, "", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/revoke", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: sibling.RefreshToken}, 204, "", nil)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(sibling.AccessToken), nil, 401, "unauthorized", nil)
+}
+
+func TestMobileLifetime(t *testing.T) {
+	pool := database(t)
+	for i, mode := range []string{"short", "idle", "absolute", "password", "reset", "delete"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := config(NewPostgres(pool))
+			cfg.Lifetime = 45 * 24 * time.Hour
+			if mode == "short" {
+				cfg.Lifetime = time.Minute
+			}
+			if mode == "idle" {
+				cfg.IdleTimeout = 10 * time.Minute
+			}
+			base, err := New(cfg)
+			must(t, err)
+			s := mobileService(t, base)
+			email := fmt.Sprintf("mobile%d@example.org", i)
+			g, err := s.Signup(ctx, email, factorPassword)
+			must(t, err)
+			pair := mobileIssue(t, s, g)
+			now := cfg.Clock.(*clock)
+			if !pair.RefreshExpiresAt.Equal(now.now.Add(min(cfg.Lifetime, 30*24*time.Hour))) {
+				t.Fatal("family deadline")
+			}
+			refresh := api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}
+			switch mode {
+			case "short":
+				if pair.AccessExpiresAt != pair.RefreshExpiresAt {
+					t.Fatal("short access")
+				}
+				now.now = pair.RefreshExpiresAt
+			case "idle":
+				now.now = now.now.Add(5 * time.Minute)
+				mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 200, "", nil)
+				now.now = now.now.Add(6 * time.Minute)
+				mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 200, "", &pair)
+				refresh.RefreshToken = pair.RefreshToken
+				now.now = now.now.Add(cfg.IdleTimeout)
+			case "absolute":
+				code := mobileCode(t, s, g)
+				now.now = now.now.Add(2 * time.Minute)
+				mobileCall(t, s, "POST", mobileTokens, nil, code, 400, "invalid_grant", nil)
+				now.now = pair.AccessExpiresAt
+				mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 401, "unauthorized", nil)
+				now.now = pair.RefreshExpiresAt.Add(-time.Minute)
+				mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 200, "", &pair)
+				refresh.RefreshToken = pair.RefreshToken
+				now.now = now.now.Add(time.Minute)
+			case "password":
+				must(t, s.ChangePassword(ctx, g.Token, g.CSRF, "updated passphrase", CredentialProof{}))
+			case "reset":
+				box := new(mailbox)
+				mail := emailService(t, s, box)
+				must(t, mail.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+				must(t, mail.ConfirmEmail(ctx, box.take(t, Confirmation, email).Token))
+				must(t, mail.RequestPasswordReset(ctx, email))
+				must(t, mail.ResetPassword(ctx, box.take(t, PasswordReset, email).Token, "updated passphrase"))
+			case "delete":
+				must(t, accepted(deleting(t, s).DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})))
+			}
+			mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 401, "unauthorized", nil)
+			mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
+		})
+	}
+}
+
+func TestMobileUpgrade(t *testing.T) {
+	for name, damage := range map[string]string{
+		"missing column":     "ALTER TABLE accounts_go_mobile_rollback.mobile_tokens DROP COLUMN refresh_hash",
+		"missing uniqueness": "ALTER TABLE accounts_go_mobile_rollback.mobile_authorizations DROP CONSTRAINT mobile_authorizations_code_hash_key",
+		"missing index":      "DROP INDEX accounts_go_mobile_rollback.mobile_tokens_expiry_idx",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := databaseAt(t, 20261229170005)
+			must(t, Rollback(ctx, pool))
+			_, err := pool.Exec(ctx, damage)
+			must(t, err)
+			if err = Migrate(ctx, pool); err == nil || !strings.Contains(err.Error(), "incomplete mobile rollback") {
+				t.Fatalf("expected incomplete mobile rollback, got %v", err)
+			}
+			var intact bool
+			must(t, pool.QueryRow(ctx, `SELECT to_regclass('public.mobile_tokens') IS NULL
+				AND to_regclass('public.mobile_authorizations') IS NULL
+				AND to_regclass('accounts_go_mobile_rollback.mobile_tokens') IS NOT NULL
+				AND to_regclass('accounts_go_mobile_rollback.mobile_authorizations') IS NOT NULL`).Scan(&intact))
+			if !intact {
+				t.Fatal("partial restore")
+			}
+		})
+	}
+
+	ctx := t.Context()
+	pool := databaseAt(t, 20261229015000)
+	base, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := base.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	must(t, Migrate(ctx, pool))
+	app := servingPool(t, pool, "public")
+	base, err = New(config(NewPostgres(app)))
+	must(t, err)
+	s := mobileService(t, base)
+	pair := mobileIssue(t, s, g)
+	code := mobileCode(t, s, g)
+	exec := func(stmt string) { t.Helper(); _, err := pool.Exec(ctx, stmt); must(t, err) }
+	denied(t, app, "UPDATE mobile_authorizations SET challenge=sha256('replacement')")
+	exec("CREATE SCHEMA accounts_go_mobile_rollback")
+	if Rollback(ctx, pool) == nil {
+		t.Fatal("foreign backup")
+	}
+	exec("DROP SCHEMA accounts_go_mobile_rollback")
+	must(t, Rollback(ctx, pool))
+	denied(t, app, "TABLE accounts_go_mobile_rollback.mobile_tokens")
+	exec("ALTER TABLE accounts_go_mobile_rollback.mobile_tokens RENAME TO displaced")
+	if Migrate(ctx, pool) == nil {
+		t.Fatal("incomplete backup")
+	}
+	exec("ALTER TABLE accounts_go_mobile_rollback.displaced RENAME TO mobile_tokens")
+	exec("CREATE TABLE public.mobile_tokens(id uuid)")
+	if Migrate(ctx, pool) == nil {
+		t.Fatal("collision")
+	}
+	exec("DROP TABLE public.mobile_tokens")
+	must(t, Migrate(ctx, pool))
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 200, "", nil)
+	mobileCall(t, s, "POST", mobileTokens, nil, code, 200, "", nil)
+}
+
+func TestMobileEmptyUpgrade(t *testing.T) {
+	for _, exclude := range [][]int64{nil, {20261229015000}} {
+		t.Run(fmt.Sprint(exclude), func(t *testing.T) {
+			version := int64(20261229015000)
+			if len(exclude) > 0 {
+				version = 20261229170005
+			}
+			pool := databaseAt(t, version, exclude...)
+			ctx := t.Context()
+			must(t, Migrate(ctx, pool))
+			must(t, Rollback(ctx, pool))
+			must(t, Migrate(ctx, pool))
+			var ready bool
+			must(t, pool.QueryRow(ctx, `SELECT NOT EXISTS(TABLE mobile_tokens) AND NOT EXISTS(TABLE mobile_authorizations) AND NOT EXISTS(TABLE apple_refresh_tokens)`).Scan(&ready))
+			if !ready {
+				t.Fatal("unexpected grants")
+			}
+		})
 	}
 }

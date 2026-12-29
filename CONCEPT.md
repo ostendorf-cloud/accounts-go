@@ -51,6 +51,13 @@ clear either field. A new provider account can start with a name from
 the provider. The app decides who can see each picture and includes
 profile data in its own exports.
 
+An app can register mobile clients for a user-selected HTTPS server.
+After full system-browser sign-in the person confirms the client and account.
+A one-time code with S256 PKCE opens a separate session. Each refresh
+replaces both opaque credentials. Reusing an old refresh ends that session.
+The app can authenticate product requests and offer current account and
+profile access. Credential changes, API keys and deletion stay in the browser.
+
 Signed-in users can create, list and revoke scoped API keys. Creation
 shows the secret once. The app decides which channels and permissions a
 scope allows. A key cannot start a session or manage accounts or keys.

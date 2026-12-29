@@ -2269,6 +2269,68 @@ func (q *Queries) LockMicrosoftImport(ctx context.Context, arg LockMicrosoftImpo
 	return i, err
 }
 
+const lockMobileSession = `-- name: LockMobileSession :one
+SELECT token_hash,csrf_hash,expires_at,coalesce(last_used_at,created_at)::timestamptz AS last_use
+FROM public.sessions WHERE id=$1 AND account_id=$2 AND revoked_at IS NULL FOR UPDATE
+`
+
+type LockMobileSessionParams struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+}
+
+type LockMobileSessionRow struct {
+	TokenHash []byte
+	CsrfHash  []byte
+	ExpiresAt time.Time
+	LastUse   time.Time
+}
+
+func (q *Queries) LockMobileSession(ctx context.Context, arg LockMobileSessionParams) (LockMobileSessionRow, error) {
+	row := q.db.QueryRow(ctx, lockMobileSession, arg.ID, arg.AccountID)
+	var i LockMobileSessionRow
+	err := row.Scan(
+		&i.TokenHash,
+		&i.CsrfHash,
+		&i.ExpiresAt,
+		&i.LastUse,
+	)
+	return i, err
+}
+
+const lockMobileToken = `-- name: LockMobileToken :one
+SELECT id,client_id,access_expires_at,expires_at,rotated_at FROM public.mobile_tokens
+WHERE session_id=$1 AND (refresh_hash=$2::bytea OR access_hash=$3::bytea)
+FOR UPDATE
+`
+
+type LockMobileTokenParams struct {
+	SessionID uuid.UUID
+	Refresh   []byte
+	Access    []byte
+}
+
+type LockMobileTokenRow struct {
+	ID              uuid.UUID
+	ClientID        string
+	AccessExpiresAt time.Time
+	ExpiresAt       time.Time
+	RotatedAt       pgtype.Timestamptz
+}
+
+func (q *Queries) LockMobileToken(ctx context.Context, arg LockMobileTokenParams) (LockMobileTokenRow, error) {
+	row := q.db.QueryRow(ctx, lockMobileToken, arg.SessionID, arg.Refresh, arg.Access)
+	var i LockMobileTokenRow
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.AccessExpiresAt,
+		&i.ExpiresAt,
+		&i.RotatedAt,
+	)
+	return i, err
+}
+
 const mailAddress = `-- name: MailAddress :one
 SELECT email,(email_verified_at IS NOT NULL)::boolean AS verified
 FROM public.accounts WHERE id=$1 AND deleted_at IS NULL
@@ -2355,6 +2417,50 @@ func (q *Queries) MicrosoftImport(ctx context.Context, arg MicrosoftImportParams
 	row := q.db.QueryRow(ctx, microsoftImport, arg.ClientID, arg.Subject)
 	var i MicrosoftImportRow
 	err := row.Scan(&i.ID, &i.AccountID)
+	return i, err
+}
+
+const mobileOwner = `-- name: MobileOwner :one
+SELECT a.id,a.email,a.email_key,a.password_hash,s.id AS session_id
+FROM public.accounts a JOIN public.sessions s ON s.account_id=a.id
+WHERE s.id=(
+    SELECT id FROM public.sessions WHERE token_hash=$1::bytea
+    UNION ALL SELECT session_id FROM public.mobile_authorizations WHERE code_hash=$2::bytea
+    UNION ALL SELECT session_id FROM public.mobile_tokens WHERE refresh_hash=$3::bytea
+    UNION ALL SELECT session_id FROM public.mobile_tokens WHERE access_hash=$4::bytea
+) AND a.deleted_at IS NULL
+`
+
+type MobileOwnerParams struct {
+	Browser []byte
+	Code    []byte
+	Refresh []byte
+	Access  []byte
+}
+
+type MobileOwnerRow struct {
+	ID           uuid.UUID
+	Email        string
+	EmailKey     string
+	PasswordHash *string
+	SessionID    uuid.UUID
+}
+
+func (q *Queries) MobileOwner(ctx context.Context, arg MobileOwnerParams) (MobileOwnerRow, error) {
+	row := q.db.QueryRow(ctx, mobileOwner,
+		arg.Browser,
+		arg.Code,
+		arg.Refresh,
+		arg.Access,
+	)
+	var i MobileOwnerRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailKey,
+		&i.PasswordHash,
+		&i.SessionID,
+	)
 	return i, err
 }
 
@@ -2797,6 +2903,21 @@ func (q *Queries) RevokeOthers(ctx context.Context, arg RevokeOthersParams) erro
 	return err
 }
 
+const rotateMobileToken = `-- name: RotateMobileToken :exec
+UPDATE public.mobile_tokens SET rotated_at=$2::timestamptz,updated_at=$2
+WHERE id=$1
+`
+
+type RotateMobileTokenParams struct {
+	ID     uuid.UUID
+	AtTime time.Time
+}
+
+func (q *Queries) RotateMobileToken(ctx context.Context, arg RotateMobileTokenParams) error {
+	_, err := q.db.Exec(ctx, rotateMobileToken, arg.ID, arg.AtTime)
+	return err
+}
+
 const saveAcceptance = `-- name: SaveAcceptance :exec
 INSERT INTO public.invitation_acceptances(id,invitation_id,account_id,created_at,updated_at)
 VALUES ($1,$2,$4::uuid,$3,$3)
@@ -3152,6 +3273,66 @@ func (q *Queries) SaveMail(ctx context.Context, arg SaveMailParams) error {
 	return err
 }
 
+const saveMobileCode = `-- name: SaveMobileCode :exec
+INSERT INTO public.mobile_authorizations(id,session_id,client_id,redirect_uri,code_hash,challenge,created_at,updated_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8)
+`
+
+type SaveMobileCodeParams struct {
+	ID          uuid.UUID
+	SessionID   uuid.UUID
+	ClientID    string
+	RedirectUri string
+	CodeHash    []byte
+	Challenge   []byte
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+func (q *Queries) SaveMobileCode(ctx context.Context, arg SaveMobileCodeParams) error {
+	_, err := q.db.Exec(ctx, saveMobileCode,
+		arg.ID,
+		arg.SessionID,
+		arg.ClientID,
+		arg.RedirectUri,
+		arg.CodeHash,
+		arg.Challenge,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
+const saveMobilePair = `-- name: SaveMobilePair :exec
+INSERT INTO public.mobile_tokens(id,session_id,client_id,access_hash,refresh_hash,created_at,updated_at,expires_at,access_expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8)
+`
+
+type SaveMobilePairParams struct {
+	ID              uuid.UUID
+	SessionID       uuid.UUID
+	ClientID        string
+	AccessHash      []byte
+	RefreshHash     []byte
+	CreatedAt       time.Time
+	ExpiresAt       time.Time
+	AccessExpiresAt time.Time
+}
+
+func (q *Queries) SaveMobilePair(ctx context.Context, arg SaveMobilePairParams) error {
+	_, err := q.db.Exec(ctx, saveMobilePair,
+		arg.ID,
+		arg.SessionID,
+		arg.ClientID,
+		arg.AccessHash,
+		arg.RefreshHash,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+		arg.AccessExpiresAt,
+	)
+	return err
+}
+
 const saveOIDC = `-- name: SaveOIDC :exec
 INSERT INTO public.oidc_attempts(state_hash,browser_hash,nonce_hash,provider_id,issuer,client_id,redirect_uri,config_hash,kind,method,verifier,account_id,session_id,created_at,expires_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
@@ -3467,6 +3648,35 @@ func (q *Queries) TakeCeremony(ctx context.Context, browserHash []byte) (TakeCer
 		&i.SessionData,
 		&i.ExpiresAt,
 	)
+	return i, err
+}
+
+const takeMobileCode = `-- name: TakeMobileCode :one
+DELETE FROM public.mobile_authorizations WHERE code_hash=$1 AND session_id=$2
+AND client_id=$3 AND redirect_uri=$4 RETURNING challenge,expires_at
+`
+
+type TakeMobileCodeParams struct {
+	CodeHash    []byte
+	SessionID   uuid.UUID
+	ClientID    string
+	RedirectUri string
+}
+
+type TakeMobileCodeRow struct {
+	Challenge []byte
+	ExpiresAt time.Time
+}
+
+func (q *Queries) TakeMobileCode(ctx context.Context, arg TakeMobileCodeParams) (TakeMobileCodeRow, error) {
+	row := q.db.QueryRow(ctx, takeMobileCode,
+		arg.CodeHash,
+		arg.SessionID,
+		arg.ClientID,
+		arg.RedirectUri,
+	)
+	var i TakeMobileCodeRow
+	err := row.Scan(&i.Challenge, &i.ExpiresAt)
 	return i, err
 }
 

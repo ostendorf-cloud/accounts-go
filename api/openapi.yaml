@@ -16,7 +16,9 @@ info:
     Direct callbacks clear the proof only after consuming a matching provider,
     state and browser proof, even on denial or exchange failure.
     Redirect callbacks and result requests leave the proof to expire.
-    Supply the exact configured Origin on writes except Apple callbacks. Cookie names shown
+    Supply the exact configured Origin on writes except Apple callbacks and native requests.
+    Native token and mobile bearer requests omit Origin, cookies and CSRF headers.
+    Mobile responses use Cache-Control no-store and Referrer-Policy no-referrer. Cookie names shown
     are examples. HTTPS requires the __Host- prefix and distinct nonempty
     suffixes. On loopback HTTP, choose distinct valid session and CSRF cookie
     names without a __Host-, __Secure- or __Http- prefix in any case.
@@ -38,6 +40,171 @@ tags:
   - name: Accounts
     description: Password accounts and browser sessions.
 paths:
+  /v1/mobile/authorizations:
+    post:
+      tags: [Accounts]
+      operationId: AuthorizeMobile
+      summary: Confirm mobile sign-in
+      description: After complete login and explicit confirmation, return the registered callback with the original state and a single-use two-minute code. Disabled returns 404 missing. Invalid request fields return 400 invalid. Admission denial returns 403 forbidden.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MobileAuthorization'
+      responses:
+        '200':
+          description: Confirm mobile sign-in.
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            Referrer-Policy:
+              schema: {type: string, enum: [no-referrer]}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MobileCallback'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/mobile/tokens:
+    post:
+      tags: [Accounts]
+      operationId: ExchangeMobileCode
+      summary: Exchange a mobile code
+      description: Verify S256 and the exact callback. Start an independent session for up to 30 days or the configured session lifetime. Disabled returns 404 missing. Invalid grants return 400 invalid_grant. Admission denial returns 403 forbidden.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MobileExchange'
+      responses:
+        '200':
+          description: Exchange a mobile code.
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            Referrer-Policy:
+              schema: {type: string, enum: [no-referrer]}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MobilePair'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/mobile/tokens/refresh:
+    post:
+      tags: [Accounts]
+      operationId: RefreshMobileSession
+      summary: Rotate mobile credentials
+      description: Replace both credentials without moving the family deadline. Reuse revokes the family. Disabled returns 404 missing. Invalid grants return 400 invalid_grant. Admission denial returns 403 forbidden.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MobileRefresh'
+      responses:
+        '200':
+          description: Rotate mobile credentials.
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            Referrer-Policy:
+              schema: {type: string, enum: [no-referrer]}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MobilePair'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/mobile/tokens/revoke:
+    post:
+      tags: [Accounts]
+      operationId: RevokeMobileSession
+      summary: End a mobile session
+      description: Revoke the session identified by the refresh token. Disabled returns 404 missing. Invalid grants return 400 invalid_grant. An active session can be revoked even after admission is withdrawn. Requests with Origin return 403 forbidden.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MobileRefresh'
+      responses:
+        '204':
+          description: End a mobile session.
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            Referrer-Policy:
+              schema: {type: string, enum: [no-referrer]}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /v1/invitations:
     get:
       tags: [Accounts]
@@ -316,6 +483,7 @@ paths:
       summary: Read your profile
       description: Use the full email when unnamed and render initials locally when there is no picture.
       security:
+        - MobileBearer: []
         - Session: []
       responses:
         '200':
@@ -343,11 +511,12 @@ paths:
       summary: Set or clear your name
       description: Supply display_name. Null clears it. Reject controls and trim outer whitespace before counting 1 to 100 code points.
       security:
+        - MobileBearer: []
         - Session: []
           CSRF: []
           Proof: []
       parameters:
-        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/ProfileOrigin'
       requestBody:
         required: true
         content:
@@ -394,11 +563,12 @@ paths:
       summary: Replace your picture
       description: Send raw JPEG, PNG or static WebP up to 5 MiB, 8192 per side and 16 million pixels. JPEG files may contain up to 32 scans. Store a centered 256 by 256 JPEG up to 256 KiB.
       security:
+        - MobileBearer: []
         - Session: []
           CSRF: []
           Proof: []
       parameters:
-        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/ProfileOrigin'
       requestBody:
         required: true
         content:
@@ -440,11 +610,12 @@ paths:
       summary: Remove your picture
       description: Clear the picture and retire its URL.
       security:
+        - MobileBearer: []
         - Session: []
           CSRF: []
           Proof: []
       parameters:
-        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/ProfileOrigin'
       responses:
         '200':
           description: Current profile. Do not cache.
@@ -472,6 +643,7 @@ paths:
       summary: Read a profile picture
       description: Use this mount-relative URL with the current version. Check permission even for cached pictures. Return 404 for denied, absent or stale pictures.
       security:
+        - MobileBearer: []
         - Session: []
       parameters:
         - name: account_id
@@ -570,6 +742,7 @@ paths:
             pattern: '^[a-f0-9]{64}$'
           example: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       security:
+        - MobileBearer: []
         - Session: []
       responses:
         '200':
@@ -1545,6 +1718,7 @@ paths:
       summary: Read the current account
       description: Return only ID and email.
       security:
+        - MobileBearer: []
         - Session: []
       responses:
         '200':
@@ -2380,6 +2554,11 @@ paths:
           $ref: '#/components/responses/Error'
 components:
   parameters:
+    ProfileOrigin:
+      name: Origin
+      in: header
+      description: Required trusted origin with cookies. Omit for mobile access.
+      schema: {type: string, example: https://example.org}
     Origin:
       description: Exact trusted HTTPS origin without a trailing slash.
       name: Origin
@@ -2389,6 +2568,10 @@ components:
         type: string
         example: https://example.org
   securitySchemes:
+    MobileBearer:
+      type: http
+      scheme: bearer
+      description: Current opaque mobile access token on explicitly enabled operations only.
     Browser:
       type: apiKey
       in: cookie
@@ -2417,7 +2600,8 @@ components:
   responses:
     Error:
       description: |
-        400 invalid input, 401 invalid credentials or session, 403 forbidden,
+        400 invalid input or invalid_grant for a failed mobile grant,
+        401 unauthorized credentials or session, 403 forbidden,
         404 unknown route, 405 wrong method, 409 duplicate, enrollment or last sign-in method conflict or refused deletion, 413 too large,
         410 stale provider result, 415 wrong content type, 429 throttled,
         500 internal failure, 502 provider failure.
@@ -2434,6 +2618,49 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    MobileAuthorization:
+      type: object
+      additionalProperties: false
+      required: [response_type, client_id, redirect_uri, state, code_challenge_method, code_challenge]
+      properties:
+        response_type: {type: string, enum: [code], example: code}
+        client_id: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$', example: phone}
+        redirect_uri: {type: string, minLength: 1, maxLength: 1024, example: https://example.org/mobile/callback}
+        state: {type: string, minLength: 22, maxLength: 256, pattern: '^[A-Za-z0-9._~-]+$', example: random-state-per-request}
+        code_challenge_method: {type: string, enum: [S256], example: S256}
+        code_challenge: {type: string, minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]+$', example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+    MobileCallback:
+      type: object
+      additionalProperties: false
+      required: [callback_url]
+      properties:
+        callback_url: {type: string, format: uri, example: 'https://example.org/mobile/callback?code=opaque&state=random-state-per-request'}
+    MobileExchange:
+      type: object
+      additionalProperties: false
+      required: [client_id, redirect_uri, code, code_verifier]
+      properties:
+        client_id: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$', example: phone}
+        redirect_uri: {type: string, minLength: 1, maxLength: 1024, example: https://example.org/mobile/callback}
+        code: {type: string, minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]+$', example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+        code_verifier: {type: string, minLength: 43, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$', example: abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ}
+    MobileRefresh:
+      type: object
+      additionalProperties: false
+      required: [client_id, refresh_token]
+      properties:
+        client_id: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$', example: phone}
+        refresh_token: {type: string, minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]+$', example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+    MobilePair:
+      type: object
+      additionalProperties: false
+      required: [token_type, access_token, refresh_token, access_expires_at, refresh_expires_at]
+      properties:
+        token_type: {type: string, enum: [Bearer], example: Bearer}
+        access_token: {type: string, minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]+$', example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+        refresh_token: {type: string, minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]+$', example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+        access_expires_at: {type: string, format: date-time, example: '2027-01-01T00:00:00Z'}
+        refresh_expires_at: {type: string, format: date-time, example: '2027-01-01T00:00:00Z'}
     EmailLoginInput:
       type: object
       required: [email]
@@ -3279,7 +3506,7 @@ components:
           example: 401
         code:
           type: string
-          enum: [invalid, unauthorized, forbidden, fresh_authentication_required, missing, method, conflict, large, media, limited, internal, oidc_stale, oidc_failed, oidc_refused, deletion_refused, invitation_invalid, invitation_expired, invitation_revoked, invitation_exhausted, invitation_mismatch, invitation_confirmation]
+          enum: [invalid, invalid_grant, unauthorized, forbidden, fresh_authentication_required, missing, method, conflict, large, media, limited, internal, oidc_stale, oidc_failed, oidc_refused, deletion_refused, invitation_invalid, invitation_expired, invitation_revoked, invitation_exhausted, invitation_mismatch, invitation_confirmation]
           example: unauthorized
         detail:
           type: string

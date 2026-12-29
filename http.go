@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -69,7 +70,7 @@ func (s *Service) sessionAdapter(origin, sessionName, csrfName string) (*adapter
 	}
 	validName := hostCookie
 	if u.Scheme == "http" {
-		if !loopbackAuthority(u, true) {
+		if s.mobile != nil || !loopbackAuthority(u, true) {
 			return nil, fmt.Errorf("HTTPS is required outside loopback: %w", ErrInvalid)
 		}
 		validName = localCookie
@@ -131,6 +132,9 @@ func localCookie(name string) bool {
 // Keep generated registrations so route errors have the same JSON shape.
 func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
 	method, path, _ := strings.Cut(pattern, " ")
+	if a.service.mobile == nil && strings.HasPrefix(path, "/v1/mobile/") {
+		return
+	}
 	if a.service.invitations == nil && strings.HasPrefix(path, "/v1/invitations") {
 		return
 	}
@@ -157,6 +161,10 @@ func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.R
 
 func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	mobile := strings.HasPrefix(r.URL.Path, "/v1/mobile/")
+	if mobile {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+	}
 	routes := a.routes[r.URL.Path]
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/accounts/"); ok {
 		if id, v, ok := strings.Cut(rest, "/pictures/"); ok && id != "" && v != "" && !strings.ContainsAny(id+v, "/") {
@@ -225,9 +233,40 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, 405, "method")
 		return
 	}
-	if r.Method != "GET" && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != expectedOrigin) {
+	native := mobile && r.URL.Path != "/v1/mobile/authorizations"
+	if a.service.mobile != nil && len(r.Header.Values("Authorization")) > 0 {
+		if !bearerRoute(r) {
+			failure(w, ErrUnauthorized)
+			return
+		}
+		native = true
+		if r.Method != "GET" {
+			// Carry a restriction, never an authorization, across image decoding.
+			hash, ok := bearerDigest(r)
+			if !ok {
+				failure(w, ErrUnauthorized)
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), mobileWriteKey{}, mobileWrite{hash, a.service.cfg.IdleTimeout}))
+		}
+	}
+	if native && !nativeHeaders(r) {
 		failure(w, ErrForbidden)
 		return
+	}
+	if !native && r.Method != "GET" && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != expectedOrigin) {
+		failure(w, ErrForbidden)
+		return
+	}
+	if mobile {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Content-Type")) > 1 {
+			failure(w, ErrInvalid)
+			return
+		}
+		if !a.service.cfg.Allow(r.Context(), "mobile") {
+			failure(w, ErrLimited)
+			return
+		}
 	}
 	h(w, r)
 }
@@ -393,12 +432,12 @@ func (a *adapter) Login(w http.ResponseWriter, r *http.Request, _ api.LoginParam
 }
 
 func (a *adapter) Current(w http.ResponseWriter, r *http.Request) {
-	c, err := a.service.Current(r.Context(), cookie(r, a.token))
+	c, _, err := a.accountAuth(r)(r.Context())
 	if err != nil {
 		failure(w, err)
 		return
 	}
-	accountJSON(w, 200, c)
+	accountJSON(w, 200, c.Account)
 }
 
 func (a *adapter) finish(w http.ResponseWriter, err error) {
@@ -1087,7 +1126,7 @@ func (a *adapter) AccountSignInMethods(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	limit, cursor := pageValues(params.Limit, params.Cursor)
-	result, err := a.service.AccountSignInMethods(r.Context(), cookie(r, a.token), limit, cursor)
+	result, err := a.service.accountSignInMethods(r.Context(), a.accountAuth(r), limit, cursor)
 	if err != nil {
 		failure(w, err)
 		return

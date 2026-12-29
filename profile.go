@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -70,10 +71,14 @@ func ValidateDisplayName(raw string) (string, error) {
 
 // Profile returns the signed-in person's profile.
 func (s *Service) Profile(ctx context.Context, token string) (Profile, error) {
+	return s.profile(ctx, s.browserAuth(token, nil))
+}
+
+func (s *Service) profile(ctx context.Context, auth accountAuth) (Profile, error) {
 	if s.profiles == nil {
 		return Profile{}, ErrInvalid
 	}
-	a, err := s.Current(ctx, token)
+	a, _, err := auth(ctx)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -88,12 +93,41 @@ func (s *Service) ExportProfile(ctx context.Context, id uuid.UUID) (ProfileExpor
 	return s.profiles.ExportProfile(ctx, id)
 }
 
+type (
+	mobileWriteKey struct{}
+	mobileWrite    struct {
+		access [32]byte
+		idle   time.Duration
+	}
+)
+
+func (s *Service) authorizeProfileWrite(ctx context.Context, auth accountAuth) (Credential, [32]byte, ProfileWriter, error) {
+	c, h, err := auth(ctx)
+	if err != nil {
+		return c, h, nil, err
+	}
+	m, mobile := ctx.Value(mobileWriteKey{}).(mobileWrite)
+	if !mobile {
+		return c, h, s.profiles, nil
+	}
+	if store, ok := s.profiles.ProfileStore.(MobileProfileStore); ok {
+		if writer := store.MobileProfileWriter(m.access, m.idle); writer != nil {
+			return c, h, writer, nil
+		}
+	}
+	return c, h, nil, ErrUnauthorized
+}
+
 // SetDisplayName updates the name. A nil name clears it.
 func (s *Service) SetDisplayName(ctx context.Context, token, csrf string, name *string) (Profile, error) {
+	return s.setDisplayName(ctx, s.browserAuth(token, &csrf), name)
+}
+
+func (s *Service) setDisplayName(ctx context.Context, auth accountAuth, name *string) (Profile, error) {
 	if s.profiles == nil {
 		return Profile{}, ErrInvalid
 	}
-	c, h, err := s.authorize(ctx, token, &csrf)
+	c, h, writer, err := s.authorizeProfileWrite(ctx, auth)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -104,15 +138,19 @@ func (s *Service) SetDisplayName(ctx context.Context, token, csrf string, name *
 		}
 		name = &value
 	}
-	return s.profiles.SaveDisplayName(ctx, c, h, s.cfg.Clock, name)
+	return writer.SaveDisplayName(ctx, c, h, s.cfg.Clock, name)
 }
 
 // PutPicture reads a bounded image after authorization and saves a fresh JPEG.
 func (s *Service) PutPicture(ctx context.Context, token, csrf, media string, r io.Reader) (Profile, error) {
+	return s.putPicture(ctx, s.browserAuth(token, &csrf), media, r)
+}
+
+func (s *Service) putPicture(ctx context.Context, auth accountAuth, media string, r io.Reader) (Profile, error) {
 	if s.profiles == nil || r == nil {
 		return Profile{}, ErrInvalid
 	}
-	c, h, err := s.authorize(ctx, token, &csrf)
+	c, h, writer, err := s.authorizeProfileWrite(ctx, auth)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -124,31 +162,39 @@ func (s *Service) PutPicture(ctx context.Context, token, csrf, media string, r i
 	if err != nil {
 		return Profile{}, err
 	}
-	return s.profiles.SavePicture(ctx, c, h, s.cfg.Clock, data, &version)
+	return writer.SavePicture(ctx, c, h, s.cfg.Clock, data, &version)
 }
 
 // DeletePicture clears both the image and its version.
 func (s *Service) DeletePicture(ctx context.Context, token, csrf string) (Profile, error) {
+	return s.deletePicture(ctx, s.browserAuth(token, &csrf))
+}
+
+func (s *Service) deletePicture(ctx context.Context, auth accountAuth) (Profile, error) {
 	if s.profiles == nil {
 		return Profile{}, ErrInvalid
 	}
-	c, h, err := s.authorize(ctx, token, &csrf)
+	c, h, writer, err := s.authorizeProfileWrite(ctx, auth)
 	if err != nil {
 		return Profile{}, err
 	}
-	return s.profiles.SavePicture(ctx, c, h, s.cfg.Clock, nil, nil)
+	return writer.SavePicture(ctx, c, h, s.cfg.Clock, nil, nil)
 }
 
 // Picture returns only the target's current JPEG to an authorized viewer.
 func (s *Service) Picture(ctx context.Context, token string, target, version uuid.UUID) ([]byte, error) {
+	return s.picture(ctx, s.browserAuth(token, nil), target, version)
+}
+
+func (s *Service) picture(ctx context.Context, auth accountAuth, target, version uuid.UUID) ([]byte, error) {
 	if s.profiles == nil {
 		return nil, ErrInvalid
 	}
-	viewer, err := s.Current(ctx, token)
+	viewer, _, err := auth(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !s.profiles.visible(ctx, viewer, target) {
+	if !s.profiles.visible(ctx, viewer.Account, target) {
 		return nil, ErrPictureMissing
 	}
 	return s.profiles.ReadPicture(ctx, target, version)
