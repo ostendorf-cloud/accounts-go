@@ -550,7 +550,11 @@ func (p postgresStore) RequestDeletion(ctx context.Context, c Credential, h [32]
 			if err != nil {
 				return lookupError(err)
 			}
-			if v.Link == nil || !a.Verified {
+			required := v.Link != nil && a.Verified
+			if expected := v.ExpectedEmailConfirmationRequired; expected != nil && *expected != required {
+				return ErrConflict
+			}
+			if !required {
 				return disableAccount(ctx, q, c.ID, now)
 			}
 			if v.Link.Purpose != DeletionConfirmation || !now.Before(v.Link.ExpiresAt) {

@@ -454,7 +454,7 @@ func validFields(body []byte, fields []string) bool {
 			}
 			continue
 		}
-		if name == "redirect" {
+		if name == "redirect" || name == "expected_email_confirmation_required" {
 			if _, ok := value.(bool); err != nil || !ok {
 				return false
 			}
@@ -914,7 +914,7 @@ func validPage(r *http.Request) bool {
 
 func (a *adapter) DeleteAccount(w http.ResponseWriter, r *http.Request, _ api.DeleteAccountParams) {
 	var body api.DeletionProof
-	if !readBody(w, r, &body, "current_password", "challenge", "totp_code", "recovery_code") {
+	if !readBody(w, r, &body, "current_password", "challenge", "totp_code", "recovery_code", "expected_email_confirmation_required") {
 		return
 	}
 	proof := DeletionProof{Factor: proofInput(body.TotpCode, body.RecoveryCode)}
@@ -924,7 +924,7 @@ func (a *adapter) DeleteAccount(w http.ResponseWriter, r *http.Request, _ api.De
 	if body.Challenge != nil {
 		proof.Challenge = string(*body.Challenge)
 	}
-	outcome, err := a.service.DeleteAccount(r.Context(), cookie(r, a.token), a.proof(r), proof)
+	outcome, err := a.service.deleteAccount(r.Context(), cookie(r, a.token), a.proof(r), proof, body.ExpectedEmailConfirmationRequired)
 	if err != nil {
 		failure(w, err)
 		return

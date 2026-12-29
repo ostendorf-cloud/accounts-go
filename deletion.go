@@ -133,6 +133,10 @@ func (DeletionChallenge) GoString() string { return "[deletion challenge]" }
 // runs separately. ErrLimited also reports a full mail queue. The account then
 // stays usable and the caller can retry.
 func (s *Service) DeleteAccount(ctx context.Context, token, csrf string, p DeletionProof) (DeletionOutcome, error) {
+	return s.deleteAccount(ctx, token, csrf, p, nil)
+}
+
+func (s *Service) deleteAccount(ctx context.Context, token, csrf string, p DeletionProof, expected *bool) (DeletionOutcome, error) {
 	if s.deletion == nil {
 		return "", ErrForbidden
 	}
@@ -147,7 +151,10 @@ func (s *Service) DeleteAccount(ctx context.Context, token, csrf string, p Delet
 	if a.MaxAge != 0 {
 		return "", ErrInvalid
 	}
-	intent := DeletionIntent{Challenge: a.Challenge, Factor: a.Factor, Check: s.deletion.check}
+	intent := DeletionIntent{
+		Challenge: a.Challenge, Factor: a.Factor, Check: s.deletion.check,
+		ExpectedEmailConfirmationRequired: expected,
+	}
 	var msg Message
 	if s.notices != nil {
 		now := s.cfg.Clock.Now().UTC().Truncate(time.Microsecond)

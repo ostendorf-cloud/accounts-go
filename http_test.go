@@ -1331,6 +1331,99 @@ func TestDeletionHTTP(t *testing.T) {
 	request("", data, 401)
 }
 
+func deletionRequest(t *testing.T, s *Service, browser Grant, origin, csrf, method, target, body string, status int, want string) {
+	t.Helper()
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	if method != "GET" {
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-CSRF-Token", csrf)
+	}
+	if browser.Token != "" {
+		r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: browser.Token})
+		r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: browser.CSRF})
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if got := strings.TrimSpace(w.Body.String()); w.Code != status || !strings.Contains(got, want) || want == "" && got != "" {
+		t.Fatalf("%s %s got %d %s, want %d %s", method, target, w.Code, got, status, want)
+	}
+	if target == "/v1/accounts/current/deletion" && want == `{"status":"accepted"}` {
+		cookiePair{"__Host-sid", "__Host-proof", true}.check(t, w.Result().Cookies(), s, true)
+	} else if len(w.Header().Values("Set-Cookie")) != 0 {
+		t.Fatal("unexpected cookie")
+	}
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("cookies or caching", w.Header())
+	}
+}
+
+func TestDeletionExpectationHTTP(t *testing.T) {
+	t.Parallel()
+	for _, required := range []bool{true, false} {
+		t.Run("required="+strconv.FormatBool(required), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			on, pool, g, _, b := linkSetup(t, nil)
+			on, err := on.WithAPIKeys(keyPolicy())
+			must(t, err)
+			key, err := on.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
+			must(t, err)
+			codes := confirmForDeletion(t, on, g).Codes
+			other, err := on.CompleteLogin(ctx, challengeFor(t, on), Proof{RecoveryCode: codes[2]})
+			must(t, err)
+			b.take(t, NewSignIn, factorEmail)
+			code := codes[0]
+			from, to := silent(on), on
+			if !required {
+				from, to = to, from
+			}
+			const path = "/v1/accounts/current/deletion"
+			post := func(expected bool, status int, want string) {
+				t.Helper()
+				body := `{"current_password":"synthetic example","recovery_code":"` + code + `","expected_email_confirmation_required":` + strconv.FormatBool(expected) + `}`
+				deletionRequest(t, to, g, appOrigin, g.CSRF, "POST", path, body, status, want)
+			}
+			access := func() {
+				t.Helper()
+				checkUntouched(t, on, pool, g, other)
+				_, err := on.VerifyAPIKey(ctx, key.Secret(), "mcp", "read")
+				must(t, err)
+				if len(b.messages) != 0 {
+					t.Fatal("unexpected mail")
+				}
+			}
+			deletionRequest(t, from, g, appOrigin, g.CSRF, "GET", path, "", 200, `"email_confirmation_required":`+strconv.FormatBool(!required))
+			post(!required, 409, `"code":"conflict"`)
+			checkDeletionState(t, on, g, true, false)
+			access()
+			old := requestLink(t, on, g, b, DeletionProof{Password: factorPassword, Factor: Proof{RecoveryCode: codes[1]}})
+			post(!required, 409, `"code":"conflict"`)
+			_, err = on.PreviewAccountDeletion(ctx, old.Token)
+			must(t, err)
+			access()
+			deletionRequest(t, to, g, appOrigin, g.CSRF, "GET", path, "", 200, `"email_confirmation_required":`+strconv.FormatBool(required))
+			if required {
+				post(true, 202, `{"status":"confirmation_pending"}`)
+				link := b.take(t, DeletionConfirmation, factorEmail)
+				_, err = on.PreviewAccountDeletion(ctx, link.Token)
+				must(t, err)
+				access()
+				return
+			}
+			post(false, 202, `{"status":"accepted"}`)
+			for _, grant := range []Grant{g, other} {
+				_, err = on.Current(ctx, grant.Token)
+				expectError(t, err, ErrUnauthorized)
+			}
+			_, err = on.VerifyAPIKey(ctx, key.Secret(), "mcp", "read")
+			expectError(t, err, ErrUnauthorized)
+		})
+	}
+}
+
 func TestDeletionLinkHTTP(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1345,26 +1438,7 @@ func TestDeletionLinkHTTP(t *testing.T) {
 	browser := g
 	call := func(s *Service, method, target, body string, status int, want string) {
 		t.Helper()
-		h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
-		must(t, err)
-		r := httptest.NewRequest(method, target, strings.NewReader(body))
-		r.Header.Set("Content-Type", "application/json")
-		if method != "GET" {
-			r.Header.Set("Origin", origin)
-			r.Header.Set("X-CSRF-Token", csrf)
-		}
-		if browser.Token != "" {
-			r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: browser.Token})
-			r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: browser.CSRF})
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if got := strings.TrimSpace(w.Body.String()); w.Code != status || !strings.Contains(got, want) || want == "" && got != "" {
-			t.Fatalf("%s %s got %d %s, want %d %s", method, target, w.Code, got, status, want)
-		}
-		if len(w.Header().Values("Set-Cookie")) != 0 || w.Header().Get("Cache-Control") != "no-store" {
-			t.Fatal("cookies or caching", w.Header())
-		}
+		deletionRequest(t, s, browser, origin, csrf, method, target, body, status, want)
 	}
 	off := *s
 	off.deletion = nil
@@ -1374,8 +1448,14 @@ func TestDeletionLinkHTTP(t *testing.T) {
 	call(s, "GET", preview, "", 405, `"code":"method"`)
 	call(s, "GET", path, "", 200, `{"email_confirmation_required":true,"pending":false}`)
 
+	const prefix = `{"current_password":"synthetic example","expected_email_confirmation_required":`
+	for _, bad := range []string{`null`, `"false"`, `0`, `[]`, `{}`, `true,"expected_email_confirmation_required":false`} {
+		call(s, "POST", path, prefix+bad+"}", 400, `"code":"invalid"`)
+	}
+	call(s, "POST", path, `{"expected_email_confirmation_required":true}`, 400, `"code":"invalid"`)
+	call(s, "POST", path, `{"current_password":"incorrect","expected_email_confirmation_required":false}`, 401, `"code":"unauthorized"`)
 	answer = DeletionRefusal("last_owner")
-	call(s, "POST", path, proof, 409, `"code":"deletion_refused"`)
+	call(s, "POST", path, prefix+"false}", 409, `"code":"deletion_refused"`)
 	call(s, "POST", path, proof, 409, `"reason":"last_owner"`)
 	answer = errors.New("private detail")
 	call(s, "POST", path, proof, 500, `{"code":"internal","detail":"Internal Server Error","status":500}`)
@@ -1424,6 +1504,9 @@ func TestDeletionLinkHTTP(t *testing.T) {
 	must(t, err)
 	_, err = s.Current(ctx, g.Token)
 	expectError(t, err, ErrUnauthorized)
+	csrf = other.CSRF
+	call(s, "POST", path, prefix+"true}", 409, `"code":"conflict"`)
+	call(s, "POST", path, prefix+"false}", 202, `{"status":"accepted"}`)
 }
 
 type methodStore struct {
