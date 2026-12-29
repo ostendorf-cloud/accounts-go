@@ -542,6 +542,39 @@ func TestPasskeyCounterReports(t *testing.T) {
 		t.Fatal("invalid assertions must stay silent")
 	}
 
+	for _, tc := range []struct {
+		name     string
+		lifetime time.Duration
+		elapsed  time.Duration
+	}{
+		{"ceremony expires", time.Hour, 5 * time.Minute},
+		{"session expires", time.Minute, time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			login := *s
+			login.cfg.Lifetime = tc.lifetime
+			finish := assertion(t, &login, f, 13, 6)
+			now := cfg.Clock.Now()
+			// Consume the ceremony and issue the session at the original time.
+			// Only the store sees the deadline pass.
+			reads := 0
+			login.cfg.Clock = snapshotClock(func() time.Time {
+				reads++
+				if reads <= 2 {
+					return now
+				}
+				return now.Add(tc.elapsed)
+			})
+			grant, err := finish()
+			expectError(t, err, ErrUnauthorized)
+			var count int
+			must(t, pool.QueryRow(ctx, "SELECT sign_count FROM passkey_credentials").Scan(&count))
+			if grant != (Grant{}) || reports != 0 || notices != 2 || count != 7 {
+				t.Fatalf("unexpected grant or events after expiry, count %d", count)
+			}
+		})
+	}
+
 	o, err := s.BeginCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, RemovePasskey)
 	must(t, err)
 	proof, err := s.FinishCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, o.Browser, f.response(t, o.Options, 13, 6))
