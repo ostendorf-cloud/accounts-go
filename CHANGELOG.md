@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.8.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.7.0...v0.8.0) (2026-12-29)
+
+### Features
+
+- add structured profiles, provisioning, and session management ([#50](https://github.com/ostendorf-cloud/accounts-go/pull/50))
+- add mobile sign-in with PKCE and rotating sessions ([#47](https://github.com/ostendorf-cloud/accounts-go/pull/47))
+
+### Bug Fixes
+
+- validate invitation dates before storage ([#48](https://github.com/ostendorf-cloud/accounts-go/pull/48))
+- honor the email confirmation requirement shown before deletion ([#44](https://github.com/ostendorf-cloud/accounts-go/pull/44))
+
 ## [v0.7.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.6.0...v0.7.0) (2026-12-29)
 
 ### Features
