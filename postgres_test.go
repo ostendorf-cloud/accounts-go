@@ -227,11 +227,14 @@ func checkStorage(t *testing.T, name string) {
 	}
 	_, err = pool.Exec(ctx, "INSERT INTO account_profiles VALUES ($1,$2,'Ada','jpeg',$3,$4,$4)", uuid.New(), c.ID, uuid.New(), now)
 	must(t, err)
+	_, err = pool.Exec(ctx, "INSERT INTO apple_refresh_tokens VALUES(gen_random_uuid(),$1,'demo','person','v1',sha256('fixture'),$2,$2)", c.ID, now)
+	must(t, err)
 	// A dropped and restored column gets a new position, which two fields report.
 	snapshot := func() string {
 		t.Helper()
 		var value string
 		must(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(
+ (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM apple_refresh_tokens t),
  (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM account_profiles p),
  (SELECT jsonb_agg(to_jsonb(l) ORDER BY id) FROM email_sign_ins l),
  (SELECT jsonb_agg(to_jsonb(l) ORDER BY id) FROM oidc_identity_emails l),
@@ -254,9 +257,9 @@ func checkStorage(t *testing.T, name string) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
  (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
  (SELECT jsonb_agg(to_jsonb(c)-'ordinal_position'-'dtd_identifier' ORDER BY table_name, column_name)
- FROM information_schema.columns c WHERE table_schema=current_schema() AND table_name IN ('invitations','invitation_acceptances','invitation_flows','microsoft_identity_imports','email_sign_ins','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname=current_schema() AND tablename IN ('invitations','invitation_acceptances','invitation_flows','microsoft_identity_imports','email_sign_ins','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
- (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('invitations'::regclass,'invitation_acceptances'::regclass,'invitation_flows'::regclass,'microsoft_identity_imports'::regclass,'email_sign_ins'::regclass,'oidc_returns'::regclass,'account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
+ FROM information_schema.columns c WHERE table_schema=current_schema() AND table_name IN ('apple_refresh_tokens','invitations','invitation_acceptances','invitation_flows','microsoft_identity_imports','email_sign_ins','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE schemaname=current_schema() AND tablename IN ('apple_refresh_tokens','invitations','invitation_acceptances','invitation_flows','microsoft_identity_imports','email_sign_ins','oidc_returns','account_profiles','oidc_identity_emails','credential_authorizations','accounts','sessions','totp_enrollments','totp_challenges','totp_recovery_codes','passkey_credentials','passkey_ceremonies','oidc_identities','oidc_attempts','account_mail_tokens','account_deletions','deletion_challenges','api_keys')),
+ (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY conname) FROM pg_constraint WHERE conrelid IN ('apple_refresh_tokens'::regclass,'invitations'::regclass,'invitation_acceptances'::regclass,'invitation_flows'::regclass,'microsoft_identity_imports'::regclass,'email_sign_ins'::regclass,'oidc_returns'::regclass,'account_profiles'::regclass,'oidc_identity_emails'::regclass,'credential_authorizations'::regclass,'accounts'::regclass,'sessions'::regclass,'totp_enrollments'::regclass,'totp_challenges'::regclass,'totp_recovery_codes'::regclass,'passkey_credentials'::regclass,'passkey_ceremonies'::regclass,'oidc_identities'::regclass,'oidc_attempts'::regclass,'account_mail_tokens'::regclass,'account_deletions'::regclass,'deletion_challenges'::regclass,'api_keys'::regclass)))::text`).Scan(&value))
 		return value
 	}
 	var indices int
@@ -304,7 +307,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	must(t, err)
 	before := snapshot()
 	if name != "public" {
-		for depth := 1; depth <= 17; depth++ {
+		for depth := 1; depth <= 18; depth++ {
 			for range depth {
 				must(t, cfg.Rollback(ctx, pool))
 			}
@@ -327,6 +330,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	}
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenDeletion bool
 	must(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM account_mail_tokens)=2 AND NOT EXISTS(SELECT FROM account_mail_tokens WHERE purpose='deletion')
  AND EXISTS(SELECT FROM accounts_go_deletion_links_rollback.account_mail_tokens WHERE purpose='deletion')`).Scan(&hiddenDeletion))
@@ -334,6 +338,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !hiddenDeletion || before != snapshot() {
 		t.Fatal("deletion link rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -352,12 +357,14 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenInvite bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.invitations') IS NULL AND EXISTS(TABLE accounts_go_invitations_rollback.invitations)").Scan(&hiddenInvite))
 	must(t, Migrate(ctx, pool))
 	if !hiddenInvite || before != snapshot() {
 		t.Fatal("invitation rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -375,12 +382,14 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenLink bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.email_sign_ins') IS NULL AND EXISTS(TABLE accounts_go_email_sign_ins_rollback.email_sign_ins)").Scan(&hiddenLink))
 	must(t, Migrate(ctx, pool))
 	if !hiddenLink || before != snapshot() {
 		t.Fatal("email sign-in rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -402,13 +411,14 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenProfile bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_profiles') IS NULL AND EXISTS(TABLE accounts_go_account_profiles_rollback.account_profiles)").Scan(&hiddenProfile))
 	must(t, Migrate(ctx, pool))
 	if !hiddenProfile || snapshot() != before {
 		t.Fatal("profile rollback changed storage")
 	}
-	for range 9 {
+	for range 10 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenEmail bool
@@ -417,7 +427,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !hiddenEmail || before != snapshot() {
 		t.Fatal("identity email rollback changed storage")
 	}
-	for range 10 {
+	for range 11 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenAuth bool
@@ -426,7 +436,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !hiddenAuth || snapshot() != before {
 		t.Fatal("authorization rollback changed storage")
 	}
-	for range 11 {
+	for range 12 {
 		must(t, Rollback(ctx, pool))
 	}
 	var deletionHidden bool
@@ -435,7 +445,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !deletionHidden || before != snapshot() {
 		t.Fatal("deletion rollback changed storage")
 	}
-	for range 12 {
+	for range 13 {
 		must(t, Rollback(ctx, pool))
 	}
 	var keysHidden bool
@@ -445,7 +455,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if !keysHidden || before != snapshot() {
 		t.Fatal("key rollback")
 	}
-	for range 13 {
+	for range 14 {
 		must(t, Rollback(ctx, pool))
 	}
 	var moved bool
@@ -456,7 +466,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 		t.Fatal("mail rollback")
 	}
 
-	for range 14 {
+	for range 15 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hidden bool
@@ -469,7 +479,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if before != snapshot() {
 		t.Fatal("OIDC restore")
 	}
-	for range 15 {
+	for range 16 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
@@ -480,7 +490,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
-	for range 16 {
+	for range 17 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
@@ -491,7 +501,7 @@ SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,la
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
-	for range 17 {
+	for range 18 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
@@ -513,6 +523,7 @@ func checkStorageConstraints(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := t.Context()
 	for _, stmt := range []string{
+		"UPDATE apple_refresh_tokens SET client_id=''", "UPDATE apple_refresh_tokens SET subject=''", "UPDATE apple_refresh_tokens SET key_version=''", "UPDATE apple_refresh_tokens SET secret_ciphertext='x'", "UPDATE apple_refresh_tokens SET secret_ciphertext=repeat('x',4125)::bytea", "UPDATE apple_refresh_tokens SET updated_at=created_at-interval '1 second'", "UPDATE apple_refresh_tokens SET account_id=gen_random_uuid()", "UPDATE oidc_returns SET refresh_key_version='v1'", "UPDATE oidc_returns SET refresh_ciphertext=sha256('fixture'),refresh_key_version='v1'",
 		"UPDATE invitations SET scope=''", "UPDATE invitations SET scope='   '", "UPDATE invitations SET scope=repeat('a',101)", "UPDATE invitations SET issuer_id=gen_random_uuid()", "UPDATE invitations SET uses=3", "UPDATE invitations SET max_uses=0", "UPDATE invitations SET delivery='mail'", "UPDATE invitations SET confirmation_hash=token_hash", "UPDATE invitations SET expires_at=created_at", "UPDATE invitation_flows SET kind='other'", "UPDATE invitation_flows SET proof_hash='x'", "UPDATE invitation_acceptances SET invitation_id=gen_random_uuid()",
 		"UPDATE microsoft_identity_imports SET subject=' '", "UPDATE microsoft_identity_imports SET client_id=''", "UPDATE microsoft_identity_imports SET email=''", "UPDATE microsoft_identity_imports SET issuer=NULL", "UPDATE microsoft_identity_imports SET issuer='wrong'", "UPDATE microsoft_identity_imports SET challenge_id=NULL", "UPDATE microsoft_identity_imports SET account_id=gen_random_uuid()",
 		"UPDATE account_profiles SET display_name=''",
@@ -1100,7 +1111,7 @@ func TestAuthorizationUpgrade(t *testing.T) {
 	expectError(t, err, ErrFreshAuthenticationRequired)
 	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
-	for range 10 {
+	for range 11 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1225,7 +1236,7 @@ func TestReturnUpgrade(t *testing.T) {
 	ctx := t.Context()
 	pool := databaseAt(t, 20261228134532)
 	var err error
-	for _, kind := range []string{"TABLE oidc_returns", "TABLE oidc_returns_expiry_idx", "SCHEMA accounts_go_oidc_returns_rollback", "TABLE microsoft_identity_imports", "TABLE microsoft_identity_imports_account_idx", "SCHEMA accounts_go_microsoft_identity_imports_rollback", "TABLE invitations", "TABLE invitation_acceptances", "TABLE invitation_flows_expiry_idx", "SCHEMA accounts_go_invitations_rollback"} {
+	for _, kind := range []string{"TABLE apple_refresh_tokens", "TABLE apple_refresh_tokens_account_idx", "SCHEMA accounts_go_apple_tokens_rollback", "TABLE oidc_returns", "TABLE oidc_returns_expiry_idx", "SCHEMA accounts_go_oidc_returns_rollback", "TABLE microsoft_identity_imports", "TABLE microsoft_identity_imports_account_idx", "SCHEMA accounts_go_microsoft_identity_imports_rollback", "TABLE invitations", "TABLE invitation_acceptances", "TABLE invitation_flows_expiry_idx", "SCHEMA accounts_go_invitations_rollback"} {
 		create := "CREATE " + kind
 		if kind[0] == 'T' {
 			create += "(id int)"
@@ -1376,7 +1387,7 @@ func TestCoexistence(t *testing.T) {
 			must(t, err)
 		}
 	}
-	for range 4 {
+	for range 5 {
 		must(t, cfg.Rollback(ctx, pool))
 		must(t, other.Rollback(ctx, pool))
 	}
@@ -1764,6 +1775,7 @@ func TestEmailSignInUpgradeAfterMicrosoftImports(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var versions []int64
 	must(t, pool.QueryRow(ctx, `SELECT ARRAY(
 		SELECT version_id FROM public.accounts_go_version ORDER BY id DESC LIMIT 3
@@ -1872,7 +1884,7 @@ func TestInvitationUpgrade(t *testing.T) {
 	if !stored {
 		t.Fatal("stored invitation secret")
 	}
-	for range 4 {
+	for range 5 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1929,6 +1941,7 @@ func TestScopedInvitationUpgrade(t *testing.T) {
 	leaver, err := s.Signup(ctx, "leaver@example.org", factorPassword)
 	must(t, err)
 	left := handLink(t, s, leaver, v)
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -2176,6 +2189,7 @@ func TestDeletionLinkUpgrade(t *testing.T) {
 
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var moved, private bool
 	must(t, pool.QueryRow(ctx, `SELECT (SELECT array_agg(purpose) FROM accounts_go_deletion_links_rollback.account_mail_tokens)=ARRAY['deletion']
  AND (SELECT array_agg(purpose) FROM account_mail_tokens)=ARRAY['password_reset'],
@@ -2328,4 +2342,24 @@ func TestLogoutDuringTouch(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 	_, err = other.Current(ctx, g.Token)
 	expectError(t, err, ErrUnauthorized)
+}
+
+func TestAppleUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261229011000)
+	_, err := pool.Exec(ctx, `INSERT INTO oidc_returns
+ (id,state_hash,browser_hash,config_hash,provider_id,landing_path,kind,phase,issuer,subject,created_at,updated_at,deadline,expires_at)
+ VALUES(gen_random_uuid(),$1,$1,$1,'demo','/resume','login','ready',$2,'person',now(),now(),now()+interval '5 minutes',now()+interval '1 minute')`, make([]byte, 32), appleIssuer)
+	must(t, err)
+	must(t, Migrate(ctx, pool))
+	_, err = pool.Exec(ctx, "UPDATE oidc_returns SET refresh_key_version='v1', refresh_ciphertext=sha256('fixture') WHERE refresh_ciphertext IS NULL")
+	must(t, err)
+	must(t, Rollback(ctx, pool))
+	must(t, Migrate(ctx, pool))
+	var ok bool
+	must(t, pool.QueryRow(ctx, "SELECT refresh_key_version='v1' AND refresh_ciphertext=sha256('fixture') FROM oidc_returns").Scan(&ok))
+	if !ok {
+		t.Fatal("lost ready token")
+	}
 }

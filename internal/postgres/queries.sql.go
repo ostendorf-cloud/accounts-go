@@ -595,6 +595,48 @@ func (q *Queries) DeleteKey(ctx context.Context, arg DeleteKeyParams) (DeleteKey
 	return i, err
 }
 
+const deletionAppleTokens = `-- name: DeletionAppleTokens :many
+SELECT t.id,t.client_id,t.subject,t.key_version,t.secret_ciphertext
+FROM public.apple_refresh_tokens t JOIN public.accounts a ON a.id=t.account_id
+JOIN public.account_deletions d ON d.account_id=a.id
+WHERE t.account_id=$1 AND a.deleted_at IS NOT NULL AND d.completed_at IS NULL
+ORDER BY t.id LIMIT 100
+`
+
+type DeletionAppleTokensRow struct {
+	ID               uuid.UUID
+	ClientID         string
+	Subject          string
+	KeyVersion       string
+	SecretCiphertext []byte
+}
+
+func (q *Queries) DeletionAppleTokens(ctx context.Context, accountID uuid.UUID) ([]DeletionAppleTokensRow, error) {
+	rows, err := q.db.Query(ctx, deletionAppleTokens, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeletionAppleTokensRow
+	for rows.Next() {
+		var i DeletionAppleTokensRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClientID,
+			&i.Subject,
+			&i.KeyVersion,
+			&i.SecretCiphertext,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deletionCandidate = `-- name: DeletionCandidate :one
 SELECT a.id,a.email,a.email_key,a.password_hash,m.expires_at
 FROM public.account_mail_tokens m JOIN public.accounts a ON a.id=m.account_id
@@ -784,6 +826,33 @@ func (q *Queries) EraseApiKeys(ctx context.Context, accountID uuid.UUID) error {
 	return err
 }
 
+const eraseAppleToken = `-- name: EraseAppleToken :exec
+DELETE FROM public.apple_refresh_tokens WHERE account_id=$1 AND id=$2 AND secret_ciphertext=$3
+`
+
+type EraseAppleTokenParams struct {
+	AccountID        uuid.UUID
+	ID               uuid.UUID
+	SecretCiphertext []byte
+}
+
+func (q *Queries) EraseAppleToken(ctx context.Context, arg EraseAppleTokenParams) error {
+	_, err := q.db.Exec(ctx, eraseAppleToken, arg.AccountID, arg.ID, arg.SecretCiphertext)
+	return err
+}
+
+const eraseAppleTokens = `-- name: EraseAppleTokens :execrows
+DELETE FROM public.apple_refresh_tokens WHERE account_id=$1
+`
+
+func (q *Queries) EraseAppleTokens(ctx context.Context, accountID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, eraseAppleTokens, accountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const eraseDeletionChallenges = `-- name: EraseDeletionChallenges :exec
 DELETE FROM public.deletion_challenges WHERE account_id=$1
 `
@@ -969,7 +1038,7 @@ func (q *Queries) Find(ctx context.Context, emailKey string) (FindRow, error) {
 
 const findReturn = `-- name: FindReturn :one
 SELECT state_hash, config_hash, session_hash, provider_id, landing_path, kind, phase,
-       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline
+       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline, refresh_key_version, refresh_ciphertext
 FROM public.oidc_returns
 WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND phase IN ('ready','refused','failed')
 `
@@ -981,22 +1050,24 @@ type FindReturnParams struct {
 }
 
 type FindReturnRow struct {
-	StateHash     []byte
-	ConfigHash    []byte
-	SessionHash   []byte
-	ProviderID    string
-	LandingPath   string
-	Kind          string
-	Phase         string
-	Operation     *string
-	AccountID     pgtype.UUID
-	SessionID     pgtype.UUID
-	Issuer        *string
-	Subject       *string
-	Email         *string
-	EmailVerified bool
-	CreatedAt     time.Time
-	Deadline      time.Time
+	StateHash         []byte
+	ConfigHash        []byte
+	SessionHash       []byte
+	ProviderID        string
+	LandingPath       string
+	Kind              string
+	Phase             string
+	Operation         *string
+	AccountID         pgtype.UUID
+	SessionID         pgtype.UUID
+	Issuer            *string
+	Subject           *string
+	Email             *string
+	EmailVerified     bool
+	CreatedAt         time.Time
+	Deadline          time.Time
+	RefreshKeyVersion *string
+	RefreshCiphertext []byte
 }
 
 func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (FindReturnRow, error) {
@@ -1019,25 +1090,29 @@ func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (FindRet
 		&i.EmailVerified,
 		&i.CreatedAt,
 		&i.Deadline,
+		&i.RefreshKeyVersion,
+		&i.RefreshCiphertext,
 	)
 	return i, err
 }
 
 const finishReturn = `-- name: FinishReturn :execrows
-UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,email_verified=$7,
-expires_at=least(deadline,$8::timestamptz)
+UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,refresh_key_version=$7,refresh_ciphertext=$8,email_verified=$9,
+expires_at=least(deadline,$10::timestamptz)
 WHERE id=$1 AND phase='verifying' AND expires_at>$6
 `
 
 type FinishReturnParams struct {
-	ID            uuid.UUID
-	Phase         string
-	Issuer        *string
-	Subject       *string
-	Email         *string
-	UpdatedAt     time.Time
-	EmailVerified bool
-	RetrieveUntil time.Time
+	ID                uuid.UUID
+	Phase             string
+	Issuer            *string
+	Subject           *string
+	Email             *string
+	UpdatedAt         time.Time
+	RefreshKeyVersion *string
+	RefreshCiphertext []byte
+	EmailVerified     bool
+	RetrieveUntil     time.Time
 }
 
 func (q *Queries) FinishReturn(ctx context.Context, arg FinishReturnParams) (int64, error) {
@@ -1048,6 +1123,8 @@ func (q *Queries) FinishReturn(ctx context.Context, arg FinishReturnParams) (int
 		arg.Subject,
 		arg.Email,
 		arg.UpdatedAt,
+		arg.RefreshKeyVersion,
+		arg.RefreshCiphertext,
 		arg.EmailVerified,
 		arg.RetrieveUntil,
 	)
@@ -1134,6 +1211,17 @@ DELETE FROM public.account_mail_tokens WHERE account_id=$1 AND purpose='password
 func (q *Queries) ForgetReset(ctx context.Context, accountID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, forgetReset, accountID)
 	return err
+}
+
+const hasAppleTokens = `-- name: HasAppleTokens :one
+SELECT EXISTS(SELECT FROM public.apple_refresh_tokens WHERE account_id=$1)
+`
+
+func (q *Queries) HasAppleTokens(ctx context.Context, accountID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasAppleTokens, accountID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const hasFactor = `-- name: HasFactor :one
@@ -2729,6 +2817,41 @@ func (q *Queries) SaveAcceptance(ctx context.Context, arg SaveAcceptanceParams) 
 		arg.Owner,
 	)
 	return err
+}
+
+const saveAppleToken = `-- name: SaveAppleToken :execrows
+INSERT INTO public.apple_refresh_tokens(id,account_id,client_id,subject,key_version,secret_ciphertext,created_at,updated_at)
+SELECT $1,a.id,$3,$4,$5,$6,$7,$7 FROM public.accounts a
+JOIN public.oidc_identities i ON i.account_id=a.id
+WHERE a.id=$2 AND a.deleted_at IS NULL AND i.issuer='https://appleid.apple.com' AND i.subject=$4
+ON CONFLICT (client_id,subject) DO UPDATE SET account_id=excluded.account_id,
+key_version=excluded.key_version,secret_ciphertext=excluded.secret_ciphertext,updated_at=excluded.updated_at
+`
+
+type SaveAppleTokenParams struct {
+	ID               uuid.UUID
+	ID_2             uuid.UUID
+	ClientID         string
+	Subject          string
+	KeyVersion       string
+	SecretCiphertext []byte
+	CreatedAt        time.Time
+}
+
+func (q *Queries) SaveAppleToken(ctx context.Context, arg SaveAppleTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveAppleToken,
+		arg.ID,
+		arg.ID_2,
+		arg.ClientID,
+		arg.Subject,
+		arg.KeyVersion,
+		arg.SecretCiphertext,
+		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const saveAuthorization = `-- name: SaveAuthorization :exec

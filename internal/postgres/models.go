@@ -60,6 +60,17 @@ type ApiKey struct {
 	ExpiresAt  pgtype.Timestamptz
 }
 
+type AppleRefreshToken struct {
+	ID               uuid.UUID
+	AccountID        uuid.UUID
+	ClientID         string
+	Subject          string
+	KeyVersion       string
+	SecretCiphertext []byte
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
 type CredentialAuthorization struct {
 	ID               uuid.UUID
 	AccountID        uuid.UUID
@@ -187,26 +198,28 @@ type OidcIdentityEmail struct {
 }
 
 type OidcReturn struct {
-	ID            uuid.UUID
-	StateHash     []byte
-	BrowserHash   []byte
-	ConfigHash    []byte
-	SessionHash   []byte
-	ProviderID    string
-	LandingPath   string
-	Kind          string
-	Phase         string
-	Operation     *string
-	AccountID     pgtype.UUID
-	SessionID     pgtype.UUID
-	Issuer        *string
-	Subject       *string
-	Email         *string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	Deadline      time.Time
-	ExpiresAt     time.Time
-	EmailVerified bool
+	ID                uuid.UUID
+	StateHash         []byte
+	BrowserHash       []byte
+	ConfigHash        []byte
+	SessionHash       []byte
+	ProviderID        string
+	LandingPath       string
+	Kind              string
+	Phase             string
+	Operation         *string
+	AccountID         pgtype.UUID
+	SessionID         pgtype.UUID
+	Issuer            *string
+	Subject           *string
+	Email             *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	Deadline          time.Time
+	ExpiresAt         time.Time
+	EmailVerified     bool
+	RefreshKeyVersion *string
+	RefreshCiphertext []byte
 }
 
 type PasskeyCeremony struct {
