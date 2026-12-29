@@ -2761,9 +2761,7 @@ func testExpiryUnderLock(t *testing.T, edit bool) {
 		}
 		result <- s.LogoutAll(ctx, g.Token, g.CSRF)
 	}()
-	for waiting := false; !waiting; {
-		must(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting))
-	}
+	waitForSessionWriter(t, ctx, pool, tx)
 	expired.Store(true)
 	must(t, tx.Commit(ctx))
 	expectError(t, <-result, ErrUnauthorized)
@@ -2885,5 +2883,81 @@ func TestSeedIdentity(t *testing.T) {
 	must(t, err)
 	if !bytes.Equal(jpeg, prepared.JPEG) {
 		t.Fatal("changed picture")
+	}
+}
+
+func TestSessionPageLiveness(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pool := database(t)
+	cfg := config(NewPostgres(pool))
+	cfg.IdleTimeout = cfg.Lifetime
+	c := cfg.Clock.(*clock)
+	s, err := New(cfg)
+	must(t, err)
+	old, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	c.now = c.now.Add(time.Minute)
+	_, err = s.Current(ctx, old.Token)
+	must(t, err)
+	login := func() Grant {
+		t.Helper()
+		g, err := s.Login(ctx, factorEmail, factorPassword)
+		must(t, err)
+		return g
+	}
+	caller, revoked := login(), login()
+	must(t, s.Logout(ctx, revoked.Token, revoked.CSRF))
+	c.now = old.ExpiresAt
+	for _, g := range []Grant{old, revoked} {
+		_, err = s.ListSessions(ctx, g.Token, 64, "")
+		expectError(t, err, ErrUnauthorized)
+	}
+	page, err := s.ListSessions(ctx, caller.Token, 64, "")
+	must(t, err)
+	if len(page.Items) != 1 || !page.Items[0].Current || page.NextCursor != "" {
+		t.Fatal("dead sibling listed")
+	}
+
+	newest := login()
+	c.now = c.now.Add(40 * time.Second)
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SELECT id FROM sessions FOR UPDATE")
+	must(t, err)
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Current(ctx, newest.Token)
+		result <- err
+	}()
+	waitForSessionWriter(t, ctx, pool, tx)
+	first, err := s.ListSessions(ctx, caller.Token, 1, "")
+	must(t, err)
+	if len(first.Items) != 1 || first.Items[0].Current || first.NextCursor == "" || !first.Items[0].LastUsedAt.Equal(old.ExpiresAt) {
+		t.Fatal("unexpected page during touch")
+	}
+	must(t, tx.Commit(ctx))
+	must(t, <-result)
+	again, err := s.ListSessions(ctx, caller.Token, 1, "")
+	must(t, err)
+	if len(again.Items) != 1 || !again.Items[0].LastUsedAt.Equal(c.now) || again.NextCursor != first.NextCursor {
+		t.Fatal("touch changed pagination or was not recorded")
+	}
+	rest, err := s.ListSessions(ctx, caller.Token, 1, first.NextCursor)
+	must(t, err)
+	if len(rest.Items) != 1 || !rest.Items[0].Current || rest.NextCursor != "" {
+		t.Fatal("lost caller after touch")
+	}
+	must(t, deleting(t, s).DeleteAccountAsOperator(ctx, caller.Account.ID))
+	_, err = s.ListSessions(ctx, caller.Token, 64, "")
+	expectError(t, err, ErrUnauthorized)
+}
+
+func waitForSessionWriter(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx) {
+	t.Helper()
+	for waiting := false; !waiting; {
+		must(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting))
 	}
 }
