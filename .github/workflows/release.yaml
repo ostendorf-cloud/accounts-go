@@ -67,6 +67,6 @@ jobs:
 
       - name: Open the release pull request, tag and release
         id: release-me
-        uses: ostendorf-cloud/release-me/action@57ee03933d0564f6c094448ccff32ef97ff69f5d  # v0.7.0
+        uses: ostendorf-cloud/release-me/action@31c343f7285a2d2bce3dad54a92ad8e689c20c41  # v0.10.1
         with:
           token: ${{ steps.app-token.outputs.token }}
