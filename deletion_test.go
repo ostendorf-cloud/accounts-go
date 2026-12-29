@@ -102,7 +102,7 @@ func TestDeletionLifecycle(t *testing.T) {
 		t.Fatal("partial cleanup")
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	for range 8 {
+	for range 9 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -459,7 +459,7 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
-	for range 8 {
+	for range 9 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -543,4 +543,60 @@ func TestInvitationAfterUnverifiedAccountDeletion(t *testing.T) {
 	must(t, err)
 	s = verifiedEmailService(t, s, recipient, new(mailbox))
 	must(t, s.AcceptInvitation(ctx, recipient.Token, recipient.CSRF, addressed))
+}
+
+func TestScopedInvitationDeletion(t *testing.T) {
+	ctx := t.Context()
+	base, pool, admin := invitationSetup(t)
+	policy := invitationPolicy()
+	policy.Scoped = true
+	base, err := base.WithInvitations(policy)
+	must(t, err)
+	s := deleting(t, base)
+	issuer, err := s.Signup(ctx, "issuer@example.org", factorPassword)
+	must(t, err)
+	unscoped := handLink(t, s, issuer, invitationInput(s))
+	scope := "team"
+	count := int32(3)
+	v := invitationInput(s)
+	v.Scope, v.MaxUses = &scope, &count
+	scoped := handLink(t, s, issuer, v)
+	must(t, s.AcceptInvitation(ctx, admin.Token, admin.CSRF, scoped))
+	member, err := s.SignupInvited(ctx, "first@example.org", factorPassword, scoped)
+	must(t, err)
+
+	must(t, s.DeleteAccount(ctx, issuer.Token, issuer.CSRF, DeletionProof{Password: factorPassword}))
+	expectError(t, s.AcceptInvitation(ctx, member.Token, member.CSRF, unscoped), ErrInvitationRevoked)
+	page, err := s.ListScopedInvitations(ctx, admin.Token, scope, "open", 64, "")
+	must(t, err)
+	if len(page.Items) != 1 {
+		t.Fatal("deletion request revoked a scoped invitation")
+	}
+
+	must(t, s.RunPendingDeletions(ctx))
+	expectError(t, s.AcceptInvitation(ctx, member.Token, member.CSRF, unscoped), ErrInvitationInvalid)
+	page, err = s.ListScopedInvitations(ctx, admin.Token, scope, "open", 64, "")
+	must(t, err)
+	if len(page.Items) != 1 || page.Items[0].Inviter != v.Inviter || page.Items[0].Uses != 2 {
+		t.Fatal("cleanup changed a scoped invitation")
+	}
+	var cleared bool
+	must(t, pool.QueryRow(ctx, "SELECT issuer_id IS NULL AND (SELECT count(*) FROM invitation_acceptances)=2 FROM invitations").Scan(&cleared))
+	if !cleared {
+		t.Fatal("issuer kept or acceptances lost")
+	}
+	_, err = s.SignupInvited(ctx, "second@example.org", factorPassword, scoped)
+	must(t, err)
+
+	v.MaxUses = nil
+	other := handLink(t, s, member, v)
+	must(t, s.DeleteAccount(ctx, member.Token, member.CSRF, DeletionProof{Password: factorPassword}))
+	must(t, s.RunPendingDeletions(ctx))
+	page, err = s.ListScopedInvitations(ctx, admin.Token, scope, "open", 64, "")
+	must(t, err)
+	if len(page.Items) != 1 {
+		t.Fatal("missing invitation of a deleted issuer")
+	}
+	must(t, s.RevokeScopedInvitation(ctx, admin.Token, admin.CSRF, scope, page.Items[0].Id))
+	expectError(t, s.AcceptInvitation(ctx, admin.Token, admin.CSRF, other), ErrInvitationRevoked)
 }

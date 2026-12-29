@@ -87,11 +87,22 @@ func (s *Service) withActor(ctx context.Context, c Credential, h [32]byte, run f
 }
 
 func metadata(r db.Invitation) InvitationMetadata {
-	return InvitationMetadata{Id: r.ID, Delivery: r.Delivery, Inviter: r.Inviter, Purpose: r.Purpose, CreatedAt: r.CreatedAt.UTC(), ExpiresAt: r.ExpiresAt.UTC(), RevokedAt: optionalTime(r.RevokedAt), Uses: r.Uses, MaxUses: r.MaxUses}
+	return InvitationMetadata{Id: r.ID, Delivery: r.Delivery, Inviter: r.Inviter, Purpose: r.Purpose, Scope: r.Scope, CreatedAt: r.CreatedAt.UTC(), ExpiresAt: r.ExpiresAt.UTC(), RevokedAt: optionalTime(r.RevokedAt), Uses: r.Uses, MaxUses: r.MaxUses}
+}
+
+// detailed adds what only scoped and trusted server lists show.
+func detailed(r db.Invitation) InvitationMetadata {
+	m := metadata(r)
+	m.Email, m.Payload = r.EmailKey, r.Payload
+	return m
 }
 
 func proposal(r db.Invitation) *ManagedInvitation {
 	return &ManagedInvitation{metadata(r), r.EmailKey, r.Payload}
+}
+
+func (w invitationWork) add(ctx context.Context, issuer pgtype.UUID, m InvitationMetadata, v InvitationInput, d [32]byte) error {
+	return w.AddInvitation(ctx, db.AddInvitationParams{ID: m.Id, IssuerID: issuer, TokenHash: d[:], Delivery: m.Delivery, EmailKey: v.Email, Inviter: m.Inviter, Purpose: m.Purpose, Payload: v.Payload, CreatedAt: m.CreatedAt, ExpiresAt: m.ExpiresAt, MaxUses: m.MaxUses, Scope: m.Scope})
 }
 
 func (s *Service) saveInvitation(ctx context.Context, c Credential, h [32]byte, m InvitationMetadata, v InvitationInput, d [32]byte) error {
@@ -102,40 +113,118 @@ func (s *Service) saveInvitation(ctx context.Context, c Credential, h [32]byte, 
 		if !s.cfg.Clock.Now().Before(m.ExpiresAt) {
 			return ErrInvalid
 		}
-		return w.AddInvitation(ctx, db.AddInvitationParams{ID: m.Id, IssuerID: c.ID, TokenHash: d[:], Delivery: m.Delivery, EmailKey: v.Email, Inviter: m.Inviter, Purpose: m.Purpose, Payload: v.Payload, CreatedAt: m.CreatedAt, ExpiresAt: m.ExpiresAt, MaxUses: m.MaxUses})
+		return w.add(ctx, pgtype.UUID{Bytes: c.ID, Valid: true}, m, v, d)
 	})
 }
 
-func (s *Service) invitationPage(ctx context.Context, c Credential, h [32]byte, used bool, limit int32, after uuid.UUID) (InvitationPage, error) {
-	if !s.invitations.Authorize(ctx, c.Account, "list", nil) {
-		return InvitationPage{}, ErrForbidden
-	}
-	var rows []db.Invitation
-	err := s.withActor(ctx, c, h, func(w invitationWork) error {
-		var err error
-		rows, err = w.InvitationPage(ctx, db.InvitationPageParams{IssuerID: c.ID, ID: after, Used: used, AtTime: s.cfg.Clock.Now(), PageSize: limit + 1})
+func (s *Service) saveServerInvitation(ctx context.Context, m InvitationMetadata, v InvitationInput, d [32]byte) error {
+	return s.invitationWork(ctx, func(w invitationWork) error { return w.add(ctx, pgtype.UUID{}, m, v, d) })
+}
+
+func (s *Service) importInvitation(ctx context.Context, v ImportedInvitation) error {
+	return s.invitationWork(ctx, func(w invitationWork) error {
+		p := db.ImportInvitationParams{ID: v.ID, Scope: v.Scope, TokenHash: v.TokenHash[:], Delivery: string(v.Delivery), EmailKey: v.Email, Inviter: v.Inviter, Purpose: v.Purpose, Payload: v.Payload, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, ExpiresAt: v.ExpiresAt, MaxUses: v.MaxUses, Uses: v.Uses}
+		if v.IssuerID != nil {
+			// The lock keeps a concurrent deletion from missing this invitation.
+			if _, err := w.LockActiveAccount(ctx, *v.IssuerID); err != nil {
+				return lookupError(err)
+			}
+			p.IssuerID = pgtype.UUID{Bytes: *v.IssuerID, Valid: true}
+		}
+		if v.RevokedAt != nil {
+			p.RevokedAt = pgtype.Timestamptz{Time: *v.RevokedAt, Valid: true}
+		}
+		n, err := w.ImportInvitation(ctx, p)
+		if err == nil && n == 0 {
+			return ErrConflict
+		}
 		return err
 	})
-	if err != nil {
-		return InvitationPage{}, err
-	}
+}
+
+// collectPage expects one row more than the limit when another page follows.
+// A nil visible keeps every row. The cursor also passes hidden rows.
+func collectPage(rows []db.Invitation, limit int32, visible func(db.Invitation) bool, show func(db.Invitation) InvitationMetadata) InvitationPage {
 	page := InvitationPage{Items: []InvitationMetadata{}}
 	if len(rows) > int(limit) {
 		rows = rows[:limit]
 		page.NextCursor = rows[limit-1].ID.String()
 	}
 	for _, r := range rows {
-		if s.invitations.Authorize(ctx, c.Account, "list", proposal(r)) {
-			page.Items = append(page.Items, metadata(r))
+		if visible == nil || visible(r) {
+			page.Items = append(page.Items, show(r))
 		}
 	}
-	return page, nil
+	return page
 }
 
-func (s *Service) withdrawInvitation(ctx context.Context, c Credential, h [32]byte, id uuid.UUID) error {
+func (s *Service) listable(ctx context.Context, a Account) func(db.Invitation) bool {
+	return func(r db.Invitation) bool { return s.invitations.Authorize(ctx, a, "list", proposal(r)) }
+}
+
+func (s *Service) invitationPage(ctx context.Context, c Credential, h [32]byte, q invitationQuery) (InvitationPage, error) {
+	if !s.invitations.Authorize(ctx, c.Account, "list", nil) {
+		return InvitationPage{}, ErrForbidden
+	}
+	var rows []db.Invitation
+	err := s.withActor(ctx, c, h, func(w invitationWork) error {
+		var err error
+		rows, err = w.InvitationPage(ctx, db.InvitationPageParams{IssuerID: pgtype.UUID{Bytes: c.ID, Valid: true}, ID: q.after, Used: q.used, AtTime: s.cfg.Clock.Now(), PageSize: q.limit + 1})
+		return err
+	})
+	if err != nil {
+		return InvitationPage{}, err
+	}
+	return collectPage(rows, q.limit, s.listable(ctx, c.Account), metadata), nil
+}
+
+func (s *Service) scopeRows(ctx context.Context, w invitationWork, scope string, q invitationQuery) ([]db.Invitation, error) {
+	return w.ScopedInvitationPage(ctx, db.ScopedInvitationPageParams{Scope: scope, ID: q.after, Used: q.used, AtTime: s.cfg.Clock.Now(), PageSize: q.limit + 1})
+}
+
+func (s *Service) scopedInvitationPage(ctx context.Context, c Credential, h [32]byte, scope string, q invitationQuery) (InvitationPage, error) {
+	var rows []db.Invitation
+	err := s.withActor(ctx, c, h, func(w invitationWork) error {
+		var err error
+		rows, err = s.scopeRows(ctx, w, scope, q)
+		return err
+	})
+	if err != nil {
+		return InvitationPage{}, err
+	}
+	return collectPage(rows, q.limit, s.listable(ctx, c.Account), detailed), nil
+}
+
+func (s *Service) serverInvitationPage(ctx context.Context, scope *string, q invitationQuery) (InvitationPage, error) {
+	var rows []db.Invitation
+	err := s.invitationWork(ctx, func(w invitationWork) error {
+		var err error
+		if scope != nil {
+			rows, err = s.scopeRows(ctx, w, *scope, q)
+			return err
+		}
+		rows, err = w.UnscopedServerInvitationPage(ctx, db.UnscopedServerInvitationPageParams{ID: q.after, Used: q.used, AtTime: s.cfg.Clock.Now(), PageSize: q.limit + 1})
+		return err
+	})
+	if err != nil {
+		return InvitationPage{}, err
+	}
+	return collectPage(rows, q.limit, nil, detailed), nil
+}
+
+// manages reports whether the row is within reach of the request: the named
+// scope, or without one the account's own unscoped invitations.
+func manages(r db.Invitation, id uuid.UUID, scope *string) bool {
+	if scope != nil {
+		return r.Scope != nil && *r.Scope == *scope
+	}
+	return r.Scope == nil && r.IssuerID.Valid && r.IssuerID.Bytes == id
+}
+
+func (s *Service) withdrawInvitation(ctx context.Context, c Credential, h [32]byte, id uuid.UUID, scope *string) error {
 	return s.withActor(ctx, c, h, func(w invitationWork) error {
 		r, err := w.LockInvitation(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && r.IssuerID != c.ID {
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !manages(r, c.ID, scope) {
 			return nil
 		}
 		if err != nil {

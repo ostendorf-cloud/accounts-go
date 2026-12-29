@@ -113,13 +113,13 @@ func (q *Queries) Active(ctx context.Context, arg ActiveParams) (ActiveRow, erro
 }
 
 const addInvitation = `-- name: AddInvitation :exec
-INSERT INTO public.invitations(id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,max_uses)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11)
+INSERT INTO public.invitations(id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,max_uses,scope)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12)
 `
 
 type AddInvitationParams struct {
 	ID        uuid.UUID
-	IssuerID  uuid.UUID
+	IssuerID  pgtype.UUID
 	TokenHash []byte
 	Delivery  string
 	EmailKey  *string
@@ -129,6 +129,7 @@ type AddInvitationParams struct {
 	CreatedAt time.Time
 	ExpiresAt time.Time
 	MaxUses   int32
+	Scope     *string
 }
 
 func (q *Queries) AddInvitation(ctx context.Context, arg AddInvitationParams) error {
@@ -144,6 +145,7 @@ func (q *Queries) AddInvitation(ctx context.Context, arg AddInvitationParams) er
 		arg.CreatedAt,
 		arg.ExpiresAt,
 		arg.MaxUses,
+		arg.Scope,
 	)
 	return err
 }
@@ -630,7 +632,7 @@ DELETE FROM public.invitation_flows WHERE binding_hash IN (
  SELECT token_hash FROM public.sessions s WHERE s.account_id=$1
  UNION ALL SELECT challenge_hash FROM public.totp_challenges c JOIN public.totp_enrollments e ON c.enrollment_id=e.id WHERE e.account_id=$1
  UNION ALL SELECT token_hash FROM public.email_sign_ins m WHERE m.account_id=$1)
- OR invitation_id IN (SELECT id FROM public.invitations WHERE issuer_id=$1)
+ OR invitation_id IN (SELECT id FROM public.invitations WHERE issuer_id=$1 AND scope IS NULL)
 `
 
 func (q *Queries) EraseAccountBindings(ctx context.Context, accountID uuid.UUID) error {
@@ -673,6 +675,15 @@ DELETE FROM public.deletion_challenges WHERE account_id=$1
 
 func (q *Queries) EraseDeletionChallenges(ctx context.Context, accountID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, eraseDeletionChallenges, accountID)
+	return err
+}
+
+const eraseIssuedUnscoped = `-- name: EraseIssuedUnscoped :exec
+DELETE FROM public.invitations WHERE issuer_id=$1 AND scope IS NULL
+`
+
+func (q *Queries) EraseIssuedUnscoped(ctx context.Context, issuerID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, eraseIssuedUnscoped, issuerID)
 	return err
 }
 
@@ -1008,6 +1019,22 @@ func (q *Queries) HasFactor(ctx context.Context, accountID uuid.UUID) (bool, err
 	return exists, err
 }
 
+const identityAccount = `-- name: IdentityAccount :one
+SELECT account_id FROM public.oidc_identities WHERE issuer=$1 AND subject=$2
+`
+
+type IdentityAccountParams struct {
+	Issuer  string
+	Subject string
+}
+
+func (q *Queries) IdentityAccount(ctx context.Context, arg IdentityAccountParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, identityAccount, arg.Issuer, arg.Subject)
+	var account_id uuid.UUID
+	err := row.Scan(&account_id)
+	return account_id, err
+}
+
 const identityBindings = `-- name: IdentityBindings :many
 SELECT issuer,subject,created_at FROM public.oidc_identities WHERE account_id=$1
 ORDER BY issuer,subject LIMIT $2 OFFSET $3
@@ -1203,6 +1230,53 @@ func (q *Queries) IdentityPage(ctx context.Context, arg IdentityPageParams) ([]I
 	return items, nil
 }
 
+const importInvitation = `-- name: ImportInvitation :execrows
+INSERT INTO public.invitations(id,issuer_id,scope,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING
+`
+
+type ImportInvitationParams struct {
+	ID        uuid.UUID
+	IssuerID  pgtype.UUID
+	Scope     *string
+	TokenHash []byte
+	Delivery  string
+	EmailKey  *string
+	Inviter   string
+	Purpose   string
+	Payload   []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	ExpiresAt time.Time
+	RevokedAt pgtype.Timestamptz
+	MaxUses   int32
+	Uses      int32
+}
+
+func (q *Queries) ImportInvitation(ctx context.Context, arg ImportInvitationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, importInvitation,
+		arg.ID,
+		arg.IssuerID,
+		arg.Scope,
+		arg.TokenHash,
+		arg.Delivery,
+		arg.EmailKey,
+		arg.Inviter,
+		arg.Purpose,
+		arg.Payload,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+		arg.ExpiresAt,
+		arg.RevokedAt,
+		arg.MaxUses,
+		arg.Uses,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertAPIKey = `-- name: InsertAPIKey :exec
 WITH owner_update AS (
     UPDATE public.accounts SET updated_at=GREATEST(updated_at, $6::timestamptz)
@@ -1300,7 +1374,7 @@ func (q *Queries) InvitationBinding(ctx context.Context, arg InvitationBindingPa
 }
 
 const invitationByID = `-- name: InvitationByID :one
-SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
 FROM public.invitations WHERE id=$1
 `
 
@@ -1324,19 +1398,20 @@ func (q *Queries) InvitationByID(ctx context.Context, id uuid.UUID) (Invitation,
 		&i.Uses,
 		&i.ConfirmationHash,
 		&i.ConfirmationExpiresAt,
+		&i.Scope,
 	)
 	return i, err
 }
 
 const invitationPage = `-- name: InvitationPage :many
-SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
-FROM public.invitations WHERE issuer_id=$1 AND id>$2 AND
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
+FROM public.invitations WHERE issuer_id=$1 AND scope IS NULL AND id>$2 AND
 (CASE WHEN $3::boolean THEN uses>0 ELSE uses<max_uses AND revoked_at IS NULL AND expires_at>$4::timestamptz END)
 ORDER BY id LIMIT $5
 `
 
 type InvitationPageParams struct {
-	IssuerID uuid.UUID
+	IssuerID pgtype.UUID
 	ID       uuid.UUID
 	Used     bool
 	AtTime   time.Time
@@ -1375,6 +1450,7 @@ func (q *Queries) InvitationPage(ctx context.Context, arg InvitationPageParams) 
 			&i.Uses,
 			&i.ConfirmationHash,
 			&i.ConfirmationExpiresAt,
+			&i.Scope,
 		); err != nil {
 			return nil, err
 		}
@@ -1598,6 +1674,17 @@ func (q *Queries) LockAccount(ctx context.Context, arg LockAccountParams) (uuid.
 	return id, err
 }
 
+const lockActiveAccount = `-- name: LockActiveAccount :one
+SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE
+`
+
+func (q *Queries) LockActiveAccount(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockActiveAccount, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const lockAuthorizer = `-- name: LockAuthorizer :one
 SELECT id,expires_at FROM public.sessions WHERE account_id=$1 AND token_hash=$2 AND revoked_at IS NULL FOR UPDATE
 `
@@ -1765,7 +1852,7 @@ func (q *Queries) LockFactor(ctx context.Context, accountID uuid.UUID) (LockFact
 }
 
 const lockInvitation = `-- name: LockInvitation :one
-SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at FROM public.invitations WHERE id=$1 FOR UPDATE
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope FROM public.invitations WHERE id=$1 FOR UPDATE
 `
 
 func (q *Queries) LockInvitation(ctx context.Context, id uuid.UUID) (Invitation, error) {
@@ -1788,6 +1875,7 @@ func (q *Queries) LockInvitation(ctx context.Context, id uuid.UUID) (Invitation,
 		&i.Uses,
 		&i.ConfirmationHash,
 		&i.ConfirmationExpiresAt,
+		&i.Scope,
 	)
 	return i, err
 }
@@ -2182,7 +2270,7 @@ func (q *Queries) PruneReturns(ctx context.Context, expiresAt time.Time) error {
 }
 
 const readInvitation = `-- name: ReadInvitation :one
-SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at FROM public.invitations WHERE token_hash=$1
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope FROM public.invitations WHERE token_hash=$1
 `
 
 func (q *Queries) ReadInvitation(ctx context.Context, tokenHash []byte) (Invitation, error) {
@@ -2205,6 +2293,7 @@ func (q *Queries) ReadInvitation(ctx context.Context, tokenHash []byte) (Invitat
 		&i.Uses,
 		&i.ConfirmationHash,
 		&i.ConfirmationExpiresAt,
+		&i.Scope,
 	)
 	return i, err
 }
@@ -2856,6 +2945,65 @@ func (q *Queries) SaveReturn(ctx context.Context, arg SaveReturnParams) error {
 	return err
 }
 
+const scopedInvitationPage = `-- name: ScopedInvitationPage :many
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
+FROM public.invitations WHERE scope=$1::text AND id>$2 AND
+(CASE WHEN $3::boolean THEN uses>0 ELSE uses<max_uses AND revoked_at IS NULL AND expires_at>$4::timestamptz END)
+ORDER BY id LIMIT $5
+`
+
+type ScopedInvitationPageParams struct {
+	Scope    string
+	ID       uuid.UUID
+	Used     bool
+	AtTime   time.Time
+	PageSize int32
+}
+
+func (q *Queries) ScopedInvitationPage(ctx context.Context, arg ScopedInvitationPageParams) ([]Invitation, error) {
+	rows, err := q.db.Query(ctx, scopedInvitationPage,
+		arg.Scope,
+		arg.ID,
+		arg.Used,
+		arg.AtTime,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Invitation
+	for rows.Next() {
+		var i Invitation
+		if err := rows.Scan(
+			&i.ID,
+			&i.IssuerID,
+			&i.TokenHash,
+			&i.Delivery,
+			&i.EmailKey,
+			&i.Inviter,
+			&i.Purpose,
+			&i.Payload,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ExpiresAt,
+			&i.RevokedAt,
+			&i.MaxUses,
+			&i.Uses,
+			&i.ConfirmationHash,
+			&i.ConfirmationExpiresAt,
+			&i.Scope,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setup = `-- name: Setup :one
 SELECT id,session_id,created_at,expires_at,key_version,secret_ciphertext,failed_attempts,locked_until,credential_digest
 FROM public.credential_authorizations WHERE account_id=$1 AND (key_version IS NOT NULL OR stage='throttle') FOR UPDATE
@@ -3094,6 +3242,63 @@ func (q *Queries) UnlinkIdentity(ctx context.Context, arg UnlinkIdentityParams) 
 	return created_at, err
 }
 
+const unscopedServerInvitationPage = `-- name: UnscopedServerInvitationPage :many
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
+FROM public.invitations WHERE scope IS NULL AND id>$1 AND
+(CASE WHEN $2::boolean THEN uses>0 ELSE uses<max_uses AND revoked_at IS NULL AND expires_at>$3::timestamptz END)
+ORDER BY id LIMIT $4
+`
+
+type UnscopedServerInvitationPageParams struct {
+	ID       uuid.UUID
+	Used     bool
+	AtTime   time.Time
+	PageSize int32
+}
+
+func (q *Queries) UnscopedServerInvitationPage(ctx context.Context, arg UnscopedServerInvitationPageParams) ([]Invitation, error) {
+	rows, err := q.db.Query(ctx, unscopedServerInvitationPage,
+		arg.ID,
+		arg.Used,
+		arg.AtTime,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Invitation
+	for rows.Next() {
+		var i Invitation
+		if err := rows.Scan(
+			&i.ID,
+			&i.IssuerID,
+			&i.TokenHash,
+			&i.Delivery,
+			&i.EmailKey,
+			&i.Inviter,
+			&i.Purpose,
+			&i.Payload,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ExpiresAt,
+			&i.RevokedAt,
+			&i.MaxUses,
+			&i.Uses,
+			&i.ConfirmationHash,
+			&i.ConfirmationExpiresAt,
+			&i.Scope,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const unusedCodes = `-- name: UnusedCodes :many
 SELECT id,code_hash FROM public.totp_recovery_codes WHERE enrollment_id=$1 AND used_at IS NULL ORDER BY id LIMIT 10 FOR UPDATE
 `
@@ -3177,11 +3382,11 @@ func (q *Queries) WithdrawInvitation(ctx context.Context, arg WithdrawInvitation
 
 const withdrawIssued = `-- name: WithdrawIssued :exec
 UPDATE public.invitations SET revoked_at=$2::timestamptz,updated_at=$2,confirmation_hash=NULL,confirmation_expires_at=NULL
-WHERE issuer_id=$1 AND revoked_at IS NULL
+WHERE issuer_id=$1 AND scope IS NULL AND revoked_at IS NULL
 `
 
 type WithdrawIssuedParams struct {
-	IssuerID uuid.UUID
+	IssuerID pgtype.UUID
 	AtTime   time.Time
 }
 

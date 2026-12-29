@@ -24,7 +24,7 @@ DECLARE
         "email_sign_ins": "account_id uuid,consumed_at timestamptz,created_at timestamptz!,email text!,email_key text!,expires_at timestamptz!,id uuid!,proposed_id uuid,token_hash bytea!,updated_at timestamptz!",
         "invitation_acceptances": "account_id uuid,created_at timestamptz!,id uuid!,invitation_id uuid!,updated_at timestamptz!",
         "invitation_flows": "binding_hash bytea!,created_at timestamptz!,expires_at timestamptz!,id uuid!,invitation_id uuid!,kind text!,proof_hash bytea,updated_at timestamptz!",
-        "invitations": "confirmation_expires_at timestamptz,confirmation_hash bytea,created_at timestamptz!,delivery text!,email_key text,expires_at timestamptz!,id uuid!,inviter text!,issuer_id uuid!,max_uses int4!,payload json!,purpose text!,revoked_at timestamptz,token_hash bytea!,updated_at timestamptz!,uses int4!",
+        "invitations": "confirmation_expires_at timestamptz,confirmation_hash bytea,created_at timestamptz!,delivery text!,email_key text,expires_at timestamptz!,id uuid!,inviter text!,issuer_id uuid,max_uses int4!,payload json!,purpose text!,revoked_at timestamptz,scope text,token_hash bytea!,updated_at timestamptz!,uses int4!",
         "microsoft_identity_imports": "account_id uuid!,challenge_id uuid,client_id text!,created_at timestamptz!,email text,id uuid!,issuer text,linked_at timestamptz!,subject text!,updated_at timestamptz!",
         "oidc_attempts": "account_id uuid,browser_hash bytea!,client_id text!,config_hash bytea!,created_at timestamptz!,expires_at timestamptz!,issuer text!,kind text!,method text!,nonce_hash bytea!,provider_id text!,redirect_uri text!,session_id uuid,state_hash bytea!,verifier text",
         "oidc_identities": "account_id uuid!,created_at timestamptz!,issuer text!,subject text!",
@@ -58,7 +58,7 @@ BEGIN
     END LOOP;
 
     IF (SELECT array_agg(version_id ORDER BY version_id) FROM public.accounts_go_version)
-       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228140000, 20261228154000, 20261228183904]::bigint[]
+       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228140000, 20261228154000, 20261228183904, 20261229000500]::bigint[]
        OR EXISTS (SELECT FROM public.accounts_go_version WHERE NOT is_applied) THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;
