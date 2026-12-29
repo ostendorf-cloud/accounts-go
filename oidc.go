@@ -101,10 +101,11 @@ func secureURL(raw string) bool { return allowedURL(raw, false) }
 
 func allowedURL(raw string, allowLoopback bool) bool {
 	u, err := url.Parse(raw)
-	if err != nil || !(u.Scheme == "https" || allowLoopback && u.Scheme == "http" && loopbackAuthority(u, false)) {
+	if err != nil {
 		return false
 	}
-	return u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "?#\\") && (u.Path == "" || strings.TrimSuffix(u.Path, "/") == path.Clean(u.Path) || u.Path == "/") && u.RawPath == "" && u.String() == raw
+	schemeOK := u.Scheme == "https" || allowLoopback && u.Scheme == "http" && loopbackAuthority(u, false)
+	return schemeOK && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "?#\\") && (u.Path == "" || strings.TrimSuffix(u.Path, "/") == path.Clean(u.Path) || u.Path == "/") && u.RawPath == "" && u.String() == raw
 }
 
 func (p OIDCProvider) usable(now time.Time) bool {
