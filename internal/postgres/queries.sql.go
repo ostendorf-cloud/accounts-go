@@ -2697,6 +2697,24 @@ func (q *Queries) PruneEmailSignIns(ctx context.Context, expiresAt time.Time) er
 	return err
 }
 
+const pruneMobileCodes = `-- name: PruneMobileCodes :exec
+DELETE FROM public.mobile_authorizations WHERE expires_at <= $1
+`
+
+func (q *Queries) PruneMobileCodes(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneMobileCodes, expiresAt)
+	return err
+}
+
+const pruneMobilePairs = `-- name: PruneMobilePairs :exec
+DELETE FROM public.mobile_tokens WHERE expires_at <= $1
+`
+
+func (q *Queries) PruneMobilePairs(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneMobilePairs, expiresAt)
+	return err
+}
+
 const pruneOIDC = `-- name: PruneOIDC :exec
 DELETE FROM public.oidc_attempts WHERE expires_at<=$1
 `

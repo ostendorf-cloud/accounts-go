@@ -694,6 +694,9 @@ WHERE s.id=(
 SELECT token_hash,csrf_hash,expires_at,coalesce(last_used_at,created_at)::timestamptz AS last_use
 FROM public.sessions WHERE id=$1 AND account_id=$2 AND revoked_at IS NULL FOR UPDATE;
 
+-- name: PruneMobileCodes :exec
+DELETE FROM public.mobile_authorizations WHERE expires_at <= $1;
+
 -- name: SaveMobileCode :exec
 INSERT INTO public.mobile_authorizations(id,session_id,client_id,redirect_uri,code_hash,challenge,created_at,updated_at,expires_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8);
@@ -701,6 +704,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8);
 -- name: TakeMobileCode :one
 DELETE FROM public.mobile_authorizations WHERE code_hash=$1 AND session_id=$2
 AND client_id=$3 AND redirect_uri=$4 RETURNING challenge,expires_at;
+
+-- name: PruneMobilePairs :exec
+DELETE FROM public.mobile_tokens WHERE expires_at <= $1;
 
 -- name: SaveMobilePair :exec
 INSERT INTO public.mobile_tokens(id,session_id,client_id,access_hash,refresh_hash,created_at,updated_at,expires_at,access_expires_at)

@@ -491,6 +491,8 @@ type AppleTokenStore interface {
 // time and bindings. Apply the saved decision only after validating the
 // request and handling revocation, before touching or issuing credentials.
 // On refresh replay commit revocation before returning ErrUnauthorized.
+// Prune expired codes on code issue and expired families on pair issue,
+// including rotation. Keep spent refresh digests through family expiry.
 // Roll back all other failures. See postgres_mobile.go for the transitions.
 type MobileStore interface {
 	ApplyMobile(context.Context, MobileRequest) (MobileResult, error)

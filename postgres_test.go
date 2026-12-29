@@ -3042,3 +3042,58 @@ func TestMobileAdmissionRotation(t *testing.T) {
 	}
 	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(winner.AccessToken), nil, 401, "unauthorized", nil)
 }
+
+func TestMobilePruning(t *testing.T) {
+	ctx := t.Context()
+	pool := database(t)
+	cfg := config(NewPostgres(servingPool(t, pool, "public")))
+	base, err := New(cfg)
+	must(t, err)
+	s := mobileService(t, base)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	c := cfg.Clock.(*clock)
+	step := func() { c.now = c.now.Add(time.Microsecond) }
+	for range 3 {
+		mobileCode(t, s, g)
+		step()
+	}
+	c.now = c.now.Add(2*time.Minute - 2*time.Microsecond)
+	code := mobileCode(t, s, g)
+	check := func(sql string, want int) {
+		t.Helper()
+		var count int
+		must(t, pool.QueryRow(ctx, sql, c.now).Scan(&count))
+		if count != want {
+			t.Errorf("%s: got %d want %d", sql, count, want)
+		}
+	}
+	check("SELECT count(*) FROM mobile_authorizations WHERE expires_at<=$1", 0)
+	check("SELECT count(*) FROM mobile_authorizations WHERE expires_at>$1", 2)
+	seed := func() {
+		t.Helper()
+		for range 3 {
+			mobileIssue(t, s, g)
+			step()
+		}
+		_, err := pool.Exec(ctx, `UPDATE mobile_tokens SET expires_at=created_at+interval '1 minute',access_expires_at=created_at+interval '30 seconds' WHERE created_at >= $1::timestamptz-interval '3 microseconds'`, c.now)
+		must(t, err)
+		c.now = c.now.Add(time.Minute - 2*time.Microsecond)
+	}
+	seed()
+	var pair api.MobilePair
+	mobileCall(t, s, "POST", mobileTokens, nil, code, 200, "", &pair)
+	check("SELECT count(*) FROM mobile_tokens WHERE expires_at<=$1", 0)
+	check("SELECT count(*) FROM mobile_tokens WHERE expires_at>$1", 2)
+	step()
+	step()
+	step()
+	seed()
+	refresh := api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 200, "", &pair)
+	check("SELECT count(*) FROM mobile_tokens WHERE expires_at<=$1", 0)
+	check("SELECT count(*) FROM mobile_tokens WHERE expires_at>$1", 3)
+	mobileIssue(t, s, g)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 401, "unauthorized", nil)
+}

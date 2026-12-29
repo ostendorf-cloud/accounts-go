@@ -1558,6 +1558,11 @@ und die Zustimmung wiederholen. Zum Einlösen und Erneuern ist kein neuer
 Nachweis nötig. Speichere nur
 Hashwerte. Bewahre auch die der verbrauchten Refresh-Tokens bis zum Ende
 der Sitzung auf.
+Erteile vor dem Einsatz der neuen Version DELETE auf mobile_tokens wie in
+serve.sql. Entferne in derselben Transaktion vor jeder Codeausgabe abgelaufene
+Codes und vor jeder Paarausgabe einschließlich Rotation abgelaufene Familien.
+Maßgeblich ist der Zeitpunkt unter Sperre einschließlich gleicher Fristen.
+Der Ablauf eines Zugriffstokens allein löscht keine Zeile.
 
 Für Profiländerungen mit Bearer-Token brauchst du auch MobileProfileStore.
 Sonst antwortet der Dienst mit 401. Gib für jede Anfrage einen eigenen

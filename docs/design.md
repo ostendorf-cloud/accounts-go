@@ -1496,6 +1496,10 @@ custom stores and positional MobileRequest literals. On HTTP 403
 `fresh_authentication_required`, complete browser sign-in again and repeat
 approval. Exchange and refresh do not require renewed proof.
 Keep only digests, including spent refresh digests through family expiry.
+Before deploying writers, grant DELETE on mobile_tokens as in serve.sql.
+In the issuing transaction, prune expired codes before saving a code and
+expired families before saving a pair, including rotation. Use the locked
+issue time and include equal deadlines. Access expiry alone keeps the row.
 
 For bearer profile writes, also implement MobileProfileStore. Without it,
 the service rejects these writes with 401. Return a separate ProfileWriter

@@ -108,6 +108,9 @@ func (p postgresStore) ApplyMobile(ctx context.Context, m MobileRequest) (Mobile
 		}
 		switch m.Operation {
 		case MobileAuthorize:
+			if err := q.PruneMobileCodes(ctx, now); err != nil {
+				return err
+			}
 			return q.SaveMobileCode(ctx, db.SaveMobileCodeParams{ID: id, SessionID: owner.SessionID, ClientID: m.ClientID, RedirectUri: m.RedirectURI, CodeHash: m.Code[:], Challenge: m.Challenge[:], CreatedAt: now, ExpiresAt: now.Add(2 * time.Minute)})
 		case MobileExchange:
 			out.SessionID, err = uuid.NewV7()
@@ -129,6 +132,9 @@ func (p postgresStore) ApplyMobile(ctx context.Context, m MobileRequest) (Mobile
 		out.AccessExpiresAt = now.Add(10 * time.Minute)
 		if out.ExpiresAt.Before(out.AccessExpiresAt) {
 			out.AccessExpiresAt = out.ExpiresAt
+		}
+		if err := q.PruneMobilePairs(ctx, now); err != nil {
+			return err
 		}
 		return q.SaveMobilePair(ctx, db.SaveMobilePairParams{ID: id, SessionID: out.SessionID, ClientID: m.ClientID, AccessHash: m.Access[:], RefreshHash: m.Refresh[:], CreatedAt: now, ExpiresAt: out.ExpiresAt, AccessExpiresAt: out.AccessExpiresAt})
 	})
