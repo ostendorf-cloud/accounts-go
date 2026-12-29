@@ -15,6 +15,8 @@ DECLARE
     inventory constant jsonb := '{
         "account_deletions": "account_id uuid!,completed_at timestamptz,requested_at timestamptz!",
         "apple_refresh_tokens": "account_id uuid!,client_id text!,created_at timestamptz!,id uuid!,key_version text!,secret_ciphertext bytea!,subject text!,updated_at timestamptz!",
+        "mobile_authorizations": "challenge bytea!,client_id text!,code_hash bytea!,created_at timestamptz!,expires_at timestamptz!,id uuid!,redirect_uri text!,session_id uuid!,updated_at timestamptz!",
+        "mobile_tokens": "access_expires_at timestamptz!,access_hash bytea!,client_id text!,created_at timestamptz!,expires_at timestamptz!,id uuid!,refresh_hash bytea!,rotated_at timestamptz,session_id uuid!,updated_at timestamptz!",
         "account_mail_tokens": "account_id uuid!,created_at timestamptz!,email_key text!,expires_at timestamptz!,purpose text!,token_hash bytea!",
         "account_profiles": "account_id uuid!,created_at timestamptz!,display_name text,id uuid!,picture bytea,picture_version uuid,updated_at timestamptz!",
         "accounts": "created_at timestamptz!,deleted_at timestamptz,email text!,email_key text!,email_verified_at timestamptz,id uuid!,password_hash text,updated_at timestamptz!",
@@ -59,7 +61,7 @@ BEGIN
     END LOOP;
 
     IF (SELECT array_agg(version_id ORDER BY version_id) FROM public.accounts_go_version)
-       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228140000, 20261228154000, 20261228183904, 20261229000500, 20261229002500, 20261229011000, 20261229015000]::bigint[]
+       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228140000, 20261228154000, 20261228183904, 20261229000500, 20261229002500, 20261229011000, 20261229015000, 20261229170005]::bigint[]
        OR EXISTS (SELECT FROM public.accounts_go_version WHERE NOT is_applied) THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;

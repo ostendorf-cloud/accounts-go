@@ -163,6 +163,31 @@ type MicrosoftIdentityImport struct {
 	ChallengeID pgtype.UUID
 }
 
+type MobileAuthorization struct {
+	ID          uuid.UUID
+	SessionID   uuid.UUID
+	ClientID    string
+	RedirectUri string
+	CodeHash    []byte
+	Challenge   []byte
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+type MobileToken struct {
+	ID              uuid.UUID
+	SessionID       uuid.UUID
+	ClientID        string
+	AccessHash      []byte
+	RefreshHash     []byte
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	ExpiresAt       time.Time
+	AccessExpiresAt time.Time
+	RotatedAt       pgtype.Timestamptz
+}
+
 type OidcAttempt struct {
 	StateHash   []byte
 	BrowserHash []byte

@@ -680,3 +680,38 @@ DELETE FROM public.apple_refresh_tokens WHERE account_id=$1;
 
 -- name: HasAppleTokens :one
 SELECT EXISTS(SELECT FROM public.apple_refresh_tokens WHERE account_id=$1);
+
+-- name: MobileOwner :one
+SELECT a.id,a.email,a.email_key,a.password_hash,s.id AS session_id
+FROM public.accounts a JOIN public.sessions s ON s.account_id=a.id
+WHERE s.id=(
+    SELECT id FROM public.sessions WHERE token_hash=sqlc.arg(browser)::bytea
+    UNION ALL SELECT session_id FROM public.mobile_authorizations WHERE code_hash=sqlc.arg(code)::bytea
+    UNION ALL SELECT session_id FROM public.mobile_tokens WHERE refresh_hash=sqlc.arg(refresh)::bytea
+    UNION ALL SELECT session_id FROM public.mobile_tokens WHERE access_hash=sqlc.arg(access)::bytea
+) AND a.deleted_at IS NULL;
+
+-- name: LockMobileSession :one
+SELECT token_hash,csrf_hash,expires_at,coalesce(last_used_at,created_at)::timestamptz AS last_use
+FROM public.sessions WHERE id=$1 AND account_id=$2 AND revoked_at IS NULL FOR UPDATE;
+
+-- name: SaveMobileCode :exec
+INSERT INTO public.mobile_authorizations(id,session_id,client_id,redirect_uri,code_hash,challenge,created_at,updated_at,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8);
+
+-- name: TakeMobileCode :one
+DELETE FROM public.mobile_authorizations WHERE code_hash=$1 AND session_id=$2
+AND client_id=$3 AND redirect_uri=$4 RETURNING challenge,expires_at;
+
+-- name: SaveMobilePair :exec
+INSERT INTO public.mobile_tokens(id,session_id,client_id,access_hash,refresh_hash,created_at,updated_at,expires_at,access_expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8);
+
+-- name: LockMobileToken :one
+SELECT id,client_id,access_expires_at,expires_at,rotated_at FROM public.mobile_tokens
+WHERE session_id=$1 AND (refresh_hash=sqlc.arg(refresh)::bytea OR access_hash=sqlc.arg(access)::bytea)
+FOR UPDATE;
+
+-- name: RotateMobileToken :exec
+UPDATE public.mobile_tokens SET rotated_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time)
+WHERE id=$1;
