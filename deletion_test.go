@@ -901,6 +901,22 @@ func TestDeletionLinkInvalidation(t *testing.T) {
 			must(t, s.ConfirmEmail(ctx, b.take(t, Confirmation, factorEmail).Token))
 			checkDeletionState(t, s, g, true, false)
 		},
+		"address changed back by invitation": func(t *testing.T, s *Service, pool *pgxpool.Pool, g Grant, b *mailbox) {
+			ctx := t.Context()
+			_, err := pool.Exec(ctx, "CREATE TABLE grants(id uuid PRIMARY KEY,invitation_id uuid,account_id uuid,payload json)")
+			must(t, err)
+			s, err = s.WithInvitations(invitationPolicy())
+			must(t, err)
+			address(ctx, t, pool, "changed@example.org", false)
+			address(ctx, t, pool, factorEmail, false)
+			v := invitationInput(s)
+			email := factorEmail
+			v.Delivery, v.Email = "mail", &email
+			_, err = s.CreateInvitation(ctx, g.Token, g.CSRF, v)
+			must(t, err)
+			must(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, InvitedSignup{Token: b.take(t, InvitationMail, factorEmail).Token}))
+			checkDeletionState(t, s, g, true, false)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
