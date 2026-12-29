@@ -952,7 +952,7 @@ func TestInvitedProvider(t *testing.T) {
 	expectError(t, err, errStale)
 	result, err := only.takeResult(ctx, id, start.Browser, "", "")
 	must(t, err)
-	signed, err := only.applyIdentity(ctx, result.Attempt, result.Identity, result.Email, nil, result.Attempt.ExpiresAt)
+	signed, err := only.applyIdentity(ctx, result.Attempt, providerResult{Identity: result.Identity, email: result.Email, verified: result.EmailVerified}, result.Attempt.ExpiresAt)
 	must(t, err)
 	if signed.Account.ID != member.Account.ID {
 		t.Fatal("identity changed")
@@ -1088,5 +1088,61 @@ func TestAttachIdentityRace(t *testing.T) {
 	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM oidc_identities)=8 AND (SELECT count(*) FROM oidc_identity_emails)=8").Scan(&single))
 	if !single {
 		t.Fatal("partial attachment")
+	}
+}
+
+func TestProviderProofClaims(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		issuer, claim string
+		want          bool
+	}{
+		{"generic", `"email_verified":true`, true},
+		{"generic", `"email_verified":"true"`, false},
+		{"generic", `"email_verified":1`, false},
+		{"generic", `"Email_verified":true`, false},
+		{"generic", `"email_verified":false,"email_verified":true`, false},
+		{"generic", `"email_verified":true,"email":"a@example.org"`, false},
+		{"generic", `"other":true`, false},
+		{appleIssuer, `"email_verified":"true"`, true},
+		{googleIssuer, `"email_verified":"true"`, true},
+		{googleIssuer, `"email_verified":"TRUE"`, false},
+		{"microsoft", `"email_verified":true`, false},
+		{"microsoft", `"xms_edov":true`, true},
+		{"microsoft", `"xms_edov":"true"`, true},
+		{"microsoft", `"xms_edov":"1"`, true},
+		{"microsoft", `"xms_edov":1`, true},
+		{"microsoft", `"xms_edov":{}`, false},
+	} {
+		t.Run(tc.issuer+"/"+tc.claim, func(t *testing.T) {
+			p := provider{OIDCProvider: OIDCProvider{Issuer: tc.issuer}}
+			if tc.issuer == "microsoft" {
+				p.tenant = "common"
+			}
+			if p.verifiedEmail([]byte(`{"email":"a@example.org",`+tc.claim+"}"), "a@example.org") != tc.want {
+				t.Fatal("unexpected proof")
+			}
+		})
+	}
+}
+
+func TestProviderProofAdmission(t *testing.T) {
+	ctx := t.Context()
+	s, err := New(config(NewPostgres(database(t))))
+	must(t, err)
+	s, f := testProvider(t, s, googleIssuer)
+	want := true
+	s.cfg.Admit = func(ctx context.Context, _ Account) bool {
+		verified, provider := ProviderEmailVerified(ctx)
+		return provider && verified == want
+	}
+	_, err = f.login(t, s)
+	must(t, err)
+	f.claims["email"] = "changed@example.org"
+	want = false
+	_, err = f.login(t, s)
+	must(t, err)
+	if v, p := ProviderEmailVerified(ctx); v || p {
+		t.Fatal("proof escaped sign-in")
 	}
 }

@@ -1974,6 +1974,7 @@ func TestOIDCReturnHTTP(t *testing.T) {
 		t.Run(issuer, func(t *testing.T) {
 			store := new(singleReturnStore)
 			base, err := New(config(store))
+			base.cfg.Admit = func(ctx context.Context, _ Account) bool { v, p := ProviderEmailVerified(ctx); return v && p }
 			must(t, err)
 			_, err = base.WithOIDCReturn("/app/resume")
 			expectError(t, err, ErrInvalid)

@@ -301,6 +301,7 @@ func (p postgresStore) FinishReturn(ctx context.Context, r OIDCReturn, now time.
 		v.Issuer, v.Subject = &r.Identity.Issuer, &r.Identity.Subject
 		if r.Email != "" {
 			v.Email = &r.Email
+			v.EmailVerified = r.EmailVerified
 		}
 	}
 	n, err := p.schema.Queries(p.pool).FinishReturn(ctx, v)
@@ -326,6 +327,7 @@ func (p postgresStore) FindReturn(ctx context.Context, id uuid.UUID, browser [32
 	}
 	if v.Email != nil {
 		r.Email = *v.Email
+		r.EmailVerified = v.EmailVerified
 	}
 	return r, nil
 }

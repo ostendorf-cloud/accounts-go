@@ -1057,3 +1057,46 @@ func TestAddressedIssuerDeletion(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestTrustedProviderInvitation(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	b := new(mailbox)
+	s = emailService(t, s, b)
+	s, f := testProvider(t, s, googleIssuer)
+	address := "new@example.org"
+	v := invitationInput(s)
+	v.Email = &address
+	login := func() (Grant, error) {
+		t.Helper()
+		start, err := s.StartOIDCInvited(ctx, "demo", handLink(t, s, g, v))
+		must(t, err)
+		f.prepare(t, start.URL)
+		return s.CompleteOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved")
+	}
+	_, err := login()
+	expectError(t, err, ErrInvitationConfirmation)
+	s.oidc.providers["demo"].TrustEmail = true
+	f.claims["email_verified"] = false
+	_, err = login()
+	expectError(t, err, ErrInvitationConfirmation)
+	f.claims["email_verified"] = true
+	f.claims["email"] = "wrong@example.org"
+	_, err = login()
+	expectError(t, err, ErrInvitationMismatch)
+	f.claims["email"] = address
+	member, err := login()
+	must(t, err)
+	must(t, s.RequestEmailSignIn(ctx, address))
+	if len(b.messages) != 0 {
+		t.Fatal("provider unlocked mailbox login")
+	}
+	s = deleting(t, s)
+	must(t, s.DeleteAccountAsOperator(ctx, member.Account.ID))
+	must(t, s.RunPendingDeletions(ctx))
+	var n int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM invitations WHERE email_key=$1", address).Scan(&n))
+	if n != 3 {
+		t.Fatal("expected only the three unaccepted invitations", n)
+	}
+}

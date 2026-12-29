@@ -350,13 +350,15 @@ type ProfileIdentityStore interface {
 // OIDCReturn holds the binding and verified outcome for a single browser trip.
 // SessionHash is zero when login began without a session cookie.
 type OIDCReturn struct {
-	ID          uuid.UUID
-	Attempt     OIDCAttempt
-	Path, Phase string
-	SessionHash [32]byte
-	Operation   CredentialOperation
-	Identity    Identity
-	Email       string
+	// EmailVerified records provider proof for Email, separate from mailbox verification.
+	EmailVerified bool
+	ID            uuid.UUID
+	Attempt       OIDCAttempt
+	Path, Phase   string
+	SessionHash   [32]byte
+	Operation     CredentialOperation
+	Identity      Identity
+	Email         string
 }
 
 // OIDCReturnStore is required only by WithOIDCReturn. SaveReturn saves both

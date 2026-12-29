@@ -1117,7 +1117,7 @@ func (a *adapter) TakeOIDCResult(w http.ResponseWriter, r *http.Request, _ api.T
 		return
 	}
 	attempt := result.Attempt
-	g, err := s.applyIdentity(r.Context(), attempt, result.Identity, result.Email, nil, attempt.ExpiresAt)
+	g, err := s.applyIdentity(r.Context(), attempt, providerResult{Identity: result.Identity, email: result.Email, verified: result.EmailVerified}, attempt.ExpiresAt)
 	var login *ChallengeRequired
 	var credential *CredentialChallenge
 	var deletion *DeletionChallenge

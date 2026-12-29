@@ -120,9 +120,10 @@ const (
 )
 
 type invitationRef struct {
-	kind   string
-	digest [32]byte
-	proof  []byte
+	trusted bool
+	kind    string
+	digest  [32]byte
+	proof   []byte
 }
 
 func (s *Service) inviteLimit(ctx context.Context, key string) error {

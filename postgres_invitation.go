@@ -412,9 +412,10 @@ func (s *Service) applyInvitation(ctx context.Context, w invitationWork, c Crede
 		return ErrUnauthorized
 	}
 	if err = addressProof(r.Invitation, c.EmailKey, a.Verified, r.proof, now); err != nil {
-		return err
-	}
-	if !a.Verified && r.EmailKey != nil {
+		if !ref.trusted || !errors.Is(err, ErrInvitationConfirmation) {
+			return err
+		}
+	} else if !a.Verified && r.EmailKey != nil {
 		// A link from an earlier verification must not outlive a changed address.
 		if err = w.ForgetDeletion(ctx, c.ID); err != nil {
 			return err
@@ -515,7 +516,7 @@ func (s *Service) invitedLogin(ctx context.Context, ref invitationRef, c Credent
 			if err = initial.check(now); err != nil {
 				return err
 			}
-			if err = addressProof(initial.Invitation, c.EmailKey, ref.kind == "email", initial.proof, now); err != nil {
+			if err = addressProof(initial.Invitation, c.EmailKey, ref.kind == "email" || ref.trusted, initial.proof, now); err != nil {
 				return err
 			}
 		}
