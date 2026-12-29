@@ -4,15 +4,18 @@ package accounts
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	db "github.com/ostendorf-cloud/accounts-go/internal/postgres"
@@ -92,14 +95,16 @@ func TestInvitationValidation(t *testing.T) {
 	must(t, err)
 	now := s.cfg.Clock.Now()
 	for name, edit := range map[string]func(*InvitationInput){
-		"past":    func(v *InvitationInput) { v.ExpiresAt = now },
-		"zone":    func(v *InvitationInput) { v.ExpiresAt = v.ExpiresAt.In(time.FixedZone("local", 3600)) },
-		"mail":    func(v *InvitationInput) { v.Delivery = "mail" },
-		"label":   func(v *InvitationInput) { v.Inviter = "Alex\r\n" },
-		"purpose": func(v *InvitationInput) { v.Purpose = strings.Repeat("ü", 101) },
-		"locale":  func(v *InvitationInput) { l := InvitationLocale("xx"); v.Locale = &l },
-		"limit":   func(v *InvitationInput) { v.MaxUses = new(int32) },
-		"payload": func(v *InvitationInput) { v.Payload = json.RawMessage(strings.Repeat(" ", 2048) + "0") },
+		"past":        func(v *InvitationInput) { v.ExpiresAt = now },
+		"zone":        func(v *InvitationInput) { v.ExpiresAt = v.ExpiresAt.In(time.FixedZone("local", 3600)) },
+		"mail":        func(v *InvitationInput) { v.Delivery = "mail" },
+		"label":       func(v *InvitationInput) { v.Inviter = "Alex\r\n" },
+		"purpose":     func(v *InvitationInput) { v.Purpose = strings.Repeat("ü", 101) },
+		"locale":      func(v *InvitationInput) { l := InvitationLocale("xx"); v.Locale = &l },
+		"limit":       func(v *InvitationInput) { v.MaxUses = new(int32) },
+		"blank scope": func(v *InvitationInput) { v.Scope = new(string) },
+		"long scope":  func(v *InvitationInput) { scope := strings.Repeat("ü", 101); v.Scope = &scope },
+		"payload":     func(v *InvitationInput) { v.Payload = json.RawMessage(strings.Repeat(" ", 2048) + "0") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := invitationInput(s)
@@ -158,6 +163,28 @@ func TestInvitationBoundary(t *testing.T) {
 			t.Fatal(tc.path, w.Code)
 		}
 	}
+	id := uuid.NewString()
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodGet, "", 429},
+		{http.MethodGet, "?scope=team", 429},
+		{http.MethodGet, "?scope=", 400},
+		{http.MethodGet, "?scope=team&scope=team", 400},
+		{http.MethodDelete, "/" + id, 429},
+		{http.MethodDelete, "/" + id + "?scope=team", 429},
+		{http.MethodDelete, "/" + id + "?scope=", 400},
+		{http.MethodDelete, "/" + id + "?scope=team&scope=other", 400},
+	} {
+		r := httptest.NewRequest(tc.method, "/v1/invitations"+tc.path, nil)
+		r.Header.Set("Origin", appOrigin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(tc.method, tc.path, w.Code)
+		}
+	}
 }
 
 func invitationSetup(t *testing.T) (*Service, *pgxpool.Pool, Grant) {
@@ -178,6 +205,11 @@ func handLink(t *testing.T, s *Service, g Grant, v InvitationInput) InvitedSignu
 	t.Helper()
 	out, err := s.CreateInvitation(t.Context(), g.Token, g.CSRF, v)
 	must(t, err)
+	return linkToken(t, out)
+}
+
+func linkToken(t *testing.T, out CreatedInvitation) InvitedSignup {
+	t.Helper()
 	if out.Link == nil || !strings.HasPrefix(*out.Link, invitationPolicy().Destination+"#") {
 		t.Fatal("missing hand link")
 	}
@@ -464,6 +496,397 @@ func TestInvitationHTTP(t *testing.T) {
 	if len(b.messages) != 0 {
 		t.Fatal("second mail")
 	}
+
+	const refused = `"team-1"`
+	call("POST", "invitations", strings.Replace(string(body), "{", `{"scope":`+refused+`,`, 1), g, 403)
+	call("GET", "invitations?scope=team-1", "", g, 403)
+	policy := invitationPolicy()
+	policy.Scoped = true
+	policy.Authorize = func(_ context.Context, _ Account, _ string, v *ManagedInvitation) bool {
+		return v == nil || v.Scope == nil || *v.Scope != "closed"
+	}
+	s, err = s.WithInvitations(policy)
+	must(t, err)
+	h, err = s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	v = invitationInput(s)
+	v.Email = &address
+	scope := "team-1"
+	v.Scope = &scope
+	body, err = json.Marshal(v)
+	must(t, err)
+	var scoped CreatedInvitation
+	must(t, json.Unmarshal([]byte(call("POST", "invitations", string(body), g, 201)), &scoped))
+	if scoped.Invitation.Scope == nil || *scoped.Invitation.Scope != scope {
+		t.Fatal("missing scope")
+	}
+	list := func(query string) InvitationPage {
+		t.Helper()
+		var page InvitationPage
+		must(t, json.Unmarshal([]byte(call("GET", "invitations"+query, "", g, 200)), &page))
+		return page
+	}
+	page := list("?scope=team-1")
+	if len(page.Items) != 1 || page.Items[0].Email == nil || *page.Items[0].Email != address || string(page.Items[0].Payload) != `{"team":123}` {
+		t.Fatal("scoped list lacks address or payload")
+	}
+	raw := call("GET", "invitations?status=used", "", g, 200)
+	for _, private := range []string{`"email"`, `"payload"`, `"scope"`, scoped.Invitation.Id.String()} {
+		if strings.Contains(raw, private) {
+			t.Fatal("unscoped list shows", private)
+		}
+	}
+	if !strings.Contains(raw, hand.Invitation.Id.String()) {
+		t.Fatal("missing unscoped invitation")
+	}
+	path := "invitations/" + scoped.Invitation.Id.String()
+	for _, query := range []string{"?scope=", "?scope=team-1&scope=team-1", "?scope=%20"} {
+		call("GET", "invitations"+query, "", g, 400)
+		call("DELETE", path+query, "", g, 400)
+	}
+	call("GET", "invitations?scope=closed", "", g, 403)
+	call("DELETE", path+"?scope=closed", "", g, 403)
+	call("DELETE", path+"?scope=team-2", "", g, 204)
+	call("DELETE", path, "", g, 204)
+	if len(list("?scope=team-1").Items) != 1 {
+		t.Fatal("revoked outside the scope")
+	}
+	call("DELETE", path+"?scope=team-1", "", g, 204)
+	if len(list("?scope=team-1").Items) != 0 {
+		t.Fatal("scoped invitation still open")
+	}
+}
+
+func TestScopedInvitationsDisabled(t *testing.T) {
+	ctx := t.Context()
+	s, _, g := invitationSetup(t)
+	scope := "team"
+	v := invitationInput(s)
+	v.Scope = &scope
+	_, err := s.CreateInvitation(ctx, g.Token, g.CSRF, v)
+	expectError(t, err, ErrForbidden)
+	_, err = s.ListScopedInvitations(ctx, g.Token, scope, "open", 64, "")
+	expectError(t, err, ErrForbidden)
+	server, err := s.CreateServerInvitation(ctx, v)
+	must(t, err)
+	expectError(t, s.RevokeScopedInvitation(ctx, g.Token, g.CSRF, scope, server.Invitation.Id), ErrForbidden)
+	must(t, s.RevokeInvitation(ctx, g.Token, g.CSRF, server.Invitation.Id))
+	must(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, linkToken(t, server)))
+}
+
+func TestScopedInvitationIsolation(t *testing.T) {
+	ctx := t.Context()
+	base, _, alice := invitationSetup(t)
+	bob, err := base.Signup(ctx, "bob@example.org", factorPassword)
+	must(t, err)
+	carol, err := base.Signup(ctx, "carol@example.org", factorPassword)
+	must(t, err)
+	red, blue := "red", "blue"
+	admins := map[string][]string{red: {alice.Account.Email, bob.Account.Email}, blue: {carol.Account.Email}}
+	policy := invitationPolicy()
+	policy.Scoped = true
+	policy.Authorize = func(_ context.Context, a Account, _ string, v *ManagedInvitation) bool {
+		return v == nil || v.Scope == nil || slices.Contains(admins[*v.Scope], a.Email)
+	}
+	s, err := base.WithInvitations(policy)
+	must(t, err)
+	address := "member@example.org"
+	invite := func(g Grant, scope *string) (CreatedInvitation, error) {
+		v := invitationInput(s)
+		v.Scope, v.Email = scope, &address
+		return s.CreateInvitation(ctx, g.Token, g.CSRF, v)
+	}
+	list := func(g Grant, scope, status string, limit int32, cursor string) InvitationPage {
+		t.Helper()
+		page, err := s.ListScopedInvitations(ctx, g.Token, scope, status, limit, cursor)
+		must(t, err)
+		return page
+	}
+	first, err := invite(alice, &red)
+	must(t, err)
+	second, err := invite(bob, &red)
+	must(t, err)
+	own, err := invite(alice, nil)
+	must(t, err)
+	_, err = invite(carol, &red)
+	expectError(t, err, ErrForbidden)
+
+	page := list(bob, red, "open", 1, "")
+	if len(page.Items) != 1 || page.Items[0].Id != first.Invitation.Id || page.NextCursor != first.Invitation.Id.String() {
+		t.Fatal("first page")
+	}
+	if m := page.Items[0]; m.Scope == nil || *m.Scope != red || m.Email == nil || *m.Email != address || string(m.Payload) != `{"team": 123}` {
+		t.Fatal("scoped list lacks details")
+	}
+	page = list(bob, red, "open", 1, page.NextCursor)
+	if len(page.Items) != 1 || page.Items[0].Id != second.Invitation.Id || page.NextCursor != "" {
+		t.Fatal("second page")
+	}
+	page, err = s.ListInvitations(ctx, alice.Token, "open", 64, "")
+	must(t, err)
+	if len(page.Items) != 1 || page.Items[0].Id != own.Invitation.Id || page.Items[0].Email != nil || page.Items[0].Payload != nil {
+		t.Fatal("unscoped list")
+	}
+	if len(list(carol, blue, "open", 64, "").Items) != 0 {
+		t.Fatal("listed another scope")
+	}
+	_, err = s.ListScopedInvitations(ctx, carol.Token, red, "open", 64, "")
+	expectError(t, err, ErrForbidden)
+	_, err = s.ListScopedInvitations(ctx, alice.Token, " ", "open", 64, "")
+	expectError(t, err, ErrInvalid)
+	_, err = s.ListScopedInvitations(ctx, alice.Token, red, "open", 65, "")
+	expectError(t, err, ErrInvalid)
+
+	// An existing and a missing ID get the same refusal, and a wrong scope is silent.
+	for _, id := range []uuid.UUID{first.Invitation.Id, uuid.New()} {
+		expectError(t, s.RevokeScopedInvitation(ctx, carol.Token, carol.CSRF, red, id), ErrForbidden)
+		must(t, s.RevokeScopedInvitation(ctx, carol.Token, carol.CSRF, blue, id))
+	}
+	must(t, s.RevokeScopedInvitation(ctx, alice.Token, alice.CSRF, red, own.Invitation.Id))
+	if len(list(bob, red, "open", 64, "").Items) != 2 {
+		t.Fatal("revoked from another scope")
+	}
+
+	admins[red] = []string{bob.Account.Email}
+	_, err = s.ListScopedInvitations(ctx, alice.Token, red, "open", 64, "")
+	expectError(t, err, ErrForbidden)
+	expectError(t, s.RevokeScopedInvitation(ctx, alice.Token, alice.CSRF, red, first.Invitation.Id), ErrForbidden)
+	must(t, s.RevokeInvitation(ctx, alice.Token, alice.CSRF, first.Invitation.Id))
+	v := invitationInput(s)
+	v.Scope = &red
+	server, err := s.CreateServerInvitation(ctx, v)
+	must(t, err)
+	if len(list(bob, red, "open", 64, "").Items) != 3 {
+		t.Fatal("former admin revoked an invitation")
+	}
+	must(t, s.AcceptInvitation(ctx, carol.Token, carol.CSRF, linkToken(t, server)))
+	used := list(bob, red, "used", 64, "")
+	if len(used.Items) != 1 || used.Items[0].Id != server.Invitation.Id {
+		t.Fatal("used invitations")
+	}
+	server, err = s.CreateServerInvitation(ctx, v)
+	must(t, err)
+	for _, id := range []uuid.UUID{first.Invitation.Id, server.Invitation.Id} {
+		must(t, s.RevokeScopedInvitation(ctx, bob.Token, bob.CSRF, red, id))
+	}
+	page = list(bob, red, "open", 64, "")
+	if len(page.Items) != 1 || page.Items[0].Id != second.Invitation.Id {
+		t.Fatal("second admin could not revoke")
+	}
+	expectError(t, s.AcceptInvitation(ctx, carol.Token, carol.CSRF, linkToken(t, server)), ErrInvitationRevoked)
+	must(t, s.RevokeInvitation(ctx, alice.Token, alice.CSRF, own.Invitation.Id))
+}
+
+func TestServerInvitations(t *testing.T) {
+	ctx := t.Context()
+	base, pool, g := invitationSetup(t)
+	policy := invitationPolicy()
+	policy.Authorize = func(context.Context, Account, string, *ManagedInvitation) bool {
+		t.Error("asked the app policy")
+		return false
+	}
+	base, err := base.WithInvitations(policy)
+	must(t, err)
+	unset, err := New(base.cfg)
+	must(t, err)
+	_, err = unset.CreateServerInvitation(ctx, invitationInput(base))
+	expectError(t, err, ErrForbidden)
+	_, err = unset.ListServerInvitations(ctx, nil, "open", 64, "")
+	expectError(t, err, ErrForbidden)
+	expectError(t, unset.RevokeServerInvitation(ctx, uuid.New()), ErrForbidden)
+	b := new(mailbox)
+	s := emailService(t, base, b)
+	scope, address := "team", "new@example.org"
+	for _, target := range []*string{nil, &scope} {
+		v := invitationInput(s)
+		v.Scope = target
+		link, err := s.CreateServerInvitation(ctx, v)
+		must(t, err)
+		v.Delivery, v.Email = "mail", &address
+		mailed, err := s.CreateServerInvitation(ctx, v)
+		must(t, err)
+		msg := b.take(t, InvitationMail, address)
+		if mailed.Link != nil {
+			t.Fatal("mailed link returned")
+		}
+		page, err := s.ListServerInvitations(ctx, target, "open", 1, "")
+		must(t, err)
+		if len(page.Items) != 1 || page.Items[0].Id != link.Invitation.Id || page.NextCursor == "" || string(page.Items[0].Payload) != `{"team": 123}` {
+			t.Fatal("first page")
+		}
+		page, err = s.ListServerInvitations(ctx, target, "open", 1, page.NextCursor)
+		must(t, err)
+		if len(page.Items) != 1 || page.Items[0].Id != mailed.Invitation.Id || page.NextCursor != "" || page.Items[0].Email == nil || *page.Items[0].Email != address {
+			t.Fatal("second page")
+		}
+		admit := s.cfg.Admit
+		s.cfg.Admit = func(context.Context, Account) bool { return false }
+		_, err = s.SignupInvited(ctx, "refused@example.org", factorPassword, linkToken(t, link))
+		expectError(t, err, ErrForbidden)
+		s.cfg.Admit = admit
+		must(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, linkToken(t, link)))
+		for range 2 {
+			must(t, s.RevokeServerInvitation(ctx, mailed.Invitation.Id))
+		}
+		_, err = s.SignupInvited(ctx, address, factorPassword, InvitedSignup{Token: msg.Token})
+		expectError(t, err, ErrInvitationRevoked)
+	}
+	var granted bool
+	must(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM grants)=2 AND bool_and(issuer_id IS NULL) FROM invitations").Scan(&granted))
+	if !granted {
+		t.Fatal("missing grant or unexpected issuer")
+	}
+	must(t, s.RevokeServerInvitation(ctx, uuid.New()))
+
+	allowed, err := base.WithInvitations(invitationPolicy())
+	must(t, err)
+	issued := handLink(t, allowed, g, invitationInput(s))
+	page, err := s.ListServerInvitations(ctx, nil, "open", 64, "")
+	must(t, err)
+	if len(page.Items) != 1 {
+		t.Fatal("missing invitation of an account")
+	}
+	must(t, s.RevokeServerInvitation(ctx, page.Items[0].Id))
+	expectError(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, issued), ErrInvitationRevoked)
+
+	blank := " "
+	_, err = s.ListServerInvitations(ctx, &blank, "open", 64, "")
+	expectError(t, err, ErrInvalid)
+	_, err = s.ListServerInvitations(ctx, nil, "all", 64, "")
+	expectError(t, err, ErrInvalid)
+	v := invitationInput(s)
+	v.Delivery, v.Email = "mail", &address
+	_, err = base.CreateServerInvitation(ctx, v)
+	expectError(t, err, ErrInvalid)
+	cfg := b.config(ctx)
+	cfg.Submit = func(func(context.Context)) bool { return false }
+	full, err := base.WithMail(cfg)
+	must(t, err)
+	_, err = full.CreateServerInvitation(ctx, v)
+	expectError(t, err, ErrLimited)
+	page, err = s.ListServerInvitations(ctx, nil, "open", 64, "")
+	must(t, err)
+	if len(page.Items) != 0 {
+		t.Fatal("failed delivery remained usable")
+	}
+}
+
+func imported(t *testing.T, s *Service) (ImportedInvitation, InvitedSignup) {
+	t.Helper()
+	token := session.New()
+	id, err := uuid.NewV7()
+	must(t, err)
+	now := s.cfg.Clock.Now()
+	return ImportedInvitation{ID: id, TokenHash: sha256.Sum256([]byte(token)), Delivery: "link", Inviter: "Alex", Purpose: "Workshop", Payload: json.RawMessage(`{"team": 123}`), CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(30 * time.Minute), MaxUses: 1}, InvitedSignup{Token: token}
+}
+
+func TestInvitationImportValidation(t *testing.T) {
+	t.Parallel()
+	s, err := New(config(NewPostgres(nil)))
+	must(t, err)
+	valid, _ := imported(t, s)
+	expectError(t, s.ImportInvitation(t.Context(), valid), ErrForbidden)
+	s, err = s.WithInvitations(invitationPolicy())
+	must(t, err)
+	if !validImport(&valid) || valid.UpdatedAt != valid.CreatedAt {
+		t.Fatal("refused valid import")
+	}
+	if text := fmt.Sprintf("%v %+v %#v %s %x", valid, valid, valid, &valid, valid); strings.Contains(text, fmt.Sprintf("%x", valid.TokenHash)) || strings.Contains(text, "Alex") {
+		t.Fatal("printed import")
+	}
+	raw, err := json.Marshal(valid)
+	must(t, err)
+	if strings.Contains(string(raw), "TokenHash") {
+		t.Fatal("marshaled digest")
+	}
+	early := valid.CreatedAt.Add(-time.Second)
+	blank, bad := " ", "bad"
+	for name, edit := range map[string]func(*ImportedInvitation){
+		"version": func(v *ImportedInvitation) { v.ID = uuid.New() },
+		"variant": func(v *ImportedInvitation) { v.ID[8] = 0 },
+		"digest":  func(v *ImportedInvitation) { v.TokenHash = [32]byte{} },
+		"issuer":  func(v *ImportedInvitation) { v.IssuerID = new(uuid.UUID) },
+		"scope":   func(v *ImportedInvitation) { v.Scope = &blank },
+		"email":   func(v *ImportedInvitation) { v.Email = &bad },
+		"mail":    func(v *ImportedInvitation) { v.Delivery = "mail" },
+		"payload": func(v *ImportedInvitation) { v.Payload = nil },
+		"created": func(v *ImportedInvitation) { v.CreatedAt = time.Time{} },
+		"zone":    func(v *ImportedInvitation) { v.CreatedAt = v.CreatedAt.In(time.FixedZone("local", 3600)) },
+		"updated": func(v *ImportedInvitation) { v.UpdatedAt = early },
+		"expires": func(v *ImportedInvitation) { v.ExpiresAt = v.CreatedAt },
+		"revoked": func(v *ImportedInvitation) { v.RevokedAt = &early },
+		"limit":   func(v *ImportedInvitation) { v.MaxUses = 0 },
+		"uses":    func(v *ImportedInvitation) { v.Uses = 2 },
+		"unused":  func(v *ImportedInvitation) { v.Uses = -1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, _ := imported(t, s)
+			edit(&v)
+			expectError(t, s.ImportInvitation(t.Context(), v), ErrInvalid)
+		})
+	}
+}
+
+func TestInvitationImport(t *testing.T) {
+	ctx := t.Context()
+	base, pool, g := invitationSetup(t)
+	s := deleting(t, base)
+	scope, address := "team", " Member@example.org "
+	open, link := imported(t, s)
+	open.Scope, open.Email, open.IssuerID = &scope, &address, &g.Account.ID
+	open.Delivery, open.MaxUses, open.Uses = "mail", 3, 1
+	open.UpdatedAt = open.CreatedAt.Add(time.Minute)
+	must(t, s.ImportInvitation(ctx, open))
+	page, err := s.ListServerInvitations(ctx, &scope, "open", 64, "")
+	must(t, err)
+	if len(page.Items) != 1 {
+		t.Fatal("missing import")
+	}
+	m := page.Items[0]
+	if m.Id != open.ID || m.Uses != 1 || m.MaxUses != 3 || !m.ExpiresAt.Equal(open.ExpiresAt) || !m.CreatedAt.Equal(open.CreatedAt) || m.RevokedAt != nil || m.Email == nil || *m.Email != "member@example.org" || string(m.Payload) != string(open.Payload) {
+		t.Fatal("changed import")
+	}
+	var stored bool
+	must(t, pool.QueryRow(ctx, "SELECT issuer_id=$1 AND updated_at=$2 FROM invitations", g.Account.ID, open.UpdatedAt).Scan(&stored))
+	if !stored {
+		t.Fatal("changed issuer or time")
+	}
+	preview, err := s.PreviewInvitation(ctx, "", link)
+	must(t, err)
+	if preview.Status != "open" {
+		t.Fatal("import not redeemable")
+	}
+	_, err = s.SignupInvited(ctx, "member@example.org", factorPassword, link)
+	must(t, err)
+
+	plain, link := imported(t, s)
+	must(t, s.ImportInvitation(ctx, plain))
+	must(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, link))
+	for _, same := range []func(*ImportedInvitation){
+		func(v *ImportedInvitation) { v.ID = plain.ID },
+		func(v *ImportedInvitation) { v.TokenHash = plain.TokenHash },
+	} {
+		v, _ := imported(t, s)
+		same(&v)
+		expectError(t, s.ImportInvitation(ctx, v), ErrConflict)
+	}
+	revoked, link := imported(t, s)
+	at := revoked.CreatedAt.Add(time.Minute)
+	revoked.RevokedAt = &at
+	must(t, s.ImportInvitation(ctx, revoked))
+	expectError(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, link), ErrInvitationRevoked)
+	expired, link := imported(t, s)
+	expired.ExpiresAt = expired.CreatedAt.Add(time.Minute)
+	must(t, s.ImportInvitation(ctx, expired))
+	expectError(t, s.AcceptInvitation(ctx, g.Token, g.CSRF, link), ErrInvitationExpired)
+
+	orphan, _ := imported(t, s)
+	missing := uuid.New()
+	orphan.IssuerID = &missing
+	expectError(t, s.ImportInvitation(ctx, orphan), ErrUnauthorized)
+	must(t, s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+	orphan.IssuerID = &g.Account.ID
+	expectError(t, s.ImportInvitation(ctx, orphan), ErrUnauthorized)
 }
 
 type previewStore struct {

@@ -150,6 +150,12 @@ JOIN public.oidc_identities i ON i.account_id=a.id WHERE i.issuer=$1 AND i.subje
 -- name: LinkTarget :one
 SELECT id,email,email_key,password_hash FROM public.accounts WHERE id=$1 AND deleted_at IS NULL;
 
+-- name: LockActiveAccount :one
+SELECT id FROM public.accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: IdentityAccount :one
+SELECT account_id FROM public.oidc_identities WHERE issuer=$1 AND subject=$2;
+
 -- name: LockLinkSession :one
 SELECT expires_at FROM public.sessions WHERE account_id=$1 AND id=$2 AND revoked_at IS NULL FOR UPDATE;
 
@@ -510,20 +516,36 @@ INSERT INTO public.accounts (id,email,email_key,email_verified_at,created_at,upd
 VALUES ($1,$2,$3,$4::timestamptz,$4,$4) ON CONFLICT DO NOTHING;
 
 -- name: AddInvitation :exec
-INSERT INTO public.invitations(id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,max_uses)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11);
+INSERT INTO public.invitations(id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,max_uses,scope)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12);
+
+-- name: ImportInvitation :execrows
+INSERT INTO public.invitations(id,issuer_id,scope,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING;
 
 -- name: InvitationPage :many
-SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
-FROM public.invitations WHERE issuer_id=$1 AND id>$2 AND
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
+FROM public.invitations WHERE issuer_id=$1 AND scope IS NULL AND id>$2 AND
+(CASE WHEN sqlc.arg(used)::boolean THEN uses>0 ELSE uses<max_uses AND revoked_at IS NULL AND expires_at>sqlc.arg(at_time)::timestamptz END)
+ORDER BY id LIMIT sqlc.arg(page_size);
+
+-- name: ScopedInvitationPage :many
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
+FROM public.invitations WHERE scope=sqlc.arg(scope)::text AND id>sqlc.arg(id) AND
+(CASE WHEN sqlc.arg(used)::boolean THEN uses>0 ELSE uses<max_uses AND revoked_at IS NULL AND expires_at>sqlc.arg(at_time)::timestamptz END)
+ORDER BY id LIMIT sqlc.arg(page_size);
+
+-- name: UnscopedServerInvitationPage :many
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
+FROM public.invitations WHERE scope IS NULL AND id>sqlc.arg(id) AND
 (CASE WHEN sqlc.arg(used)::boolean THEN uses>0 ELSE uses<max_uses AND revoked_at IS NULL AND expires_at>sqlc.arg(at_time)::timestamptz END)
 ORDER BY id LIMIT sqlc.arg(page_size);
 
 -- name: ReadInvitation :one
-SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at FROM public.invitations WHERE token_hash=$1;
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope FROM public.invitations WHERE token_hash=$1;
 
 -- name: LockInvitation :one
-SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at FROM public.invitations WHERE id=$1 FOR UPDATE;
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope FROM public.invitations WHERE id=$1 FOR UPDATE;
 
 -- name: InvitationAccepted :one
 SELECT EXISTS(SELECT FROM public.invitation_acceptances WHERE invitation_id=$1 AND account_id=sqlc.arg(owner)::uuid);
@@ -541,7 +563,10 @@ WHERE id=$1 AND revoked_at IS NULL;
 
 -- name: WithdrawIssued :exec
 UPDATE public.invitations SET revoked_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time),confirmation_hash=NULL,confirmation_expires_at=NULL
-WHERE issuer_id=$1 AND revoked_at IS NULL;
+WHERE issuer_id=$1 AND scope IS NULL AND revoked_at IS NULL;
+
+-- name: EraseIssuedUnscoped :exec
+DELETE FROM public.invitations WHERE issuer_id=$1 AND scope IS NULL;
 
 -- name: EraseAddressed :exec
 DELETE FROM public.invitations WHERE email_key=(
@@ -574,10 +599,10 @@ DELETE FROM public.invitation_flows WHERE binding_hash IN (
  SELECT token_hash FROM public.sessions s WHERE s.account_id=$1
  UNION ALL SELECT challenge_hash FROM public.totp_challenges c JOIN public.totp_enrollments e ON c.enrollment_id=e.id WHERE e.account_id=$1
  UNION ALL SELECT token_hash FROM public.email_sign_ins m WHERE m.account_id=$1)
- OR invitation_id IN (SELECT id FROM public.invitations WHERE issuer_id=$1);
+ OR invitation_id IN (SELECT id FROM public.invitations WHERE issuer_id=$1 AND scope IS NULL);
 
 -- name: InvitationByID :one
-SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
 FROM public.invitations WHERE id=$1;
 
 -- name: MoveInvitationBinding :exec

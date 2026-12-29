@@ -675,6 +675,11 @@ type InvitationInput struct {
 	// Payload Opaque JSON up to 2048 bytes.
 	Payload json.RawMessage `json:"payload"`
 	Purpose string          `json:"purpose"`
+
+	// Scope Opaque app scope fixed at creation. The app must enable scoped invitations.
+	//
+	// Example: team-7
+	Scope *string `json:"scope,omitempty"`
 }
 
 // InvitationInputDelivery defines model for InvitationInput.Delivery.
@@ -685,15 +690,24 @@ type InvitationInputLocale string
 
 // InvitationMetadata defines model for InvitationMetadata.
 type InvitationMetadata struct {
-	CreatedAt time.Time          `json:"created_at"`
-	Delivery  string             `json:"delivery"`
+	CreatedAt time.Time `json:"created_at"`
+	Delivery  string    `json:"delivery"`
+
+	// Email Bound address. Present only in the list of a scope.
+	Email     *string            `json:"email,omitempty"`
 	ExpiresAt time.Time          `json:"expires_at"`
 	Id        openapi_types.UUID `json:"id"`
 	Inviter   string             `json:"inviter"`
 	MaxUses   int32              `json:"max_uses"`
-	Purpose   string             `json:"purpose"`
-	RevokedAt *time.Time         `json:"revoked_at,omitempty"`
-	Uses      int32              `json:"uses"`
+
+	// Payload Opaque app JSON. Present only in the list of a scope.
+	Payload   json.RawMessage `json:"payload,omitempty"`
+	Purpose   string          `json:"purpose"`
+	RevokedAt *time.Time      `json:"revoked_at,omitempty"`
+
+	// Scope Opaque app scope. Absent for unscoped invitations.
+	Scope *string `json:"scope,omitempty"`
+	Uses  int32   `json:"uses"`
 }
 
 // InvitationPage defines model for InvitationPage.
@@ -1230,6 +1244,9 @@ type ConfirmEmailSignInParams struct {
 
 // ListInvitationsParams defines parameters for ListInvitations.
 type ListInvitationsParams struct {
+	// Scope List the invitations of this app scope instead of your own unscoped invitations.
+	Scope *string `form:"scope,omitempty" json:"scope,omitempty"`
+
 	// Status Select open or previously used invitations.
 	Status *ListInvitationsParamsStatus `form:"status,omitempty" json:"status,omitempty"`
 
@@ -1269,6 +1286,9 @@ type PreviewInvitationParams struct {
 
 // RevokeInvitationParams defines parameters for RevokeInvitation.
 type RevokeInvitationParams struct {
+	// Scope Revoke within this app scope instead of among your own unscoped invitations.
+	Scope *string `form:"scope,omitempty" json:"scope,omitempty"`
+
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -3079,6 +3099,19 @@ func (siw *ServerInterfaceWrapper) ListInvitations(w http.ResponseWriter, r *htt
 	// Parameter object where we will unmarshal all parameters from the context
 	var params ListInvitationsParams
 
+	// ------------- Optional query parameter "scope" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "scope", r.URL.Query(), &params.Scope, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "scope"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "scope", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "status" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
@@ -3326,6 +3359,19 @@ func (siw *ServerInterfaceWrapper) RevokeInvitation(w http.ResponseWriter, r *ht
 
 	// Parameter object where we will unmarshal all parameters from the context
 	var params RevokeInvitationParams
+
+	// ------------- Optional query parameter "scope" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "scope", r.URL.Query(), &params.Scope, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "scope"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "scope", Err: err})
+		}
+		return
+	}
 
 	headers := r.Header
 

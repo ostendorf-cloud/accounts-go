@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/google/uuid"
 	"github.com/ostendorf-cloud/accounts-go/internal/api"
@@ -52,9 +53,15 @@ func readInvitation(w http.ResponseWriter, r *http.Request) (InvitedSignup, bool
 	return input, true
 }
 
+// validScopeQuery accepts one nonempty scope or none.
+func validScopeQuery(r *http.Request) bool {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	return err == nil && (!query.Has("scope") || len(query["scope"]) == 1 && query.Get("scope") != "")
+}
+
 func (a *adapter) CreateInvitation(w http.ResponseWriter, r *http.Request, _ api.CreateInvitationParams) {
 	var v InvitationInput
-	if !readBody(w, r, &v, "delivery", "email", "locale", "max_uses", "expires_at", "inviter", "purpose", "payload") {
+	if !readBody(w, r, &v, "delivery", "email", "locale", "max_uses", "expires_at", "inviter", "purpose", "payload", "scope") {
 		return
 	}
 	out, err := a.service.CreateInvitation(r.Context(), cookie(r, a.token), a.proof(r), v)
@@ -66,7 +73,7 @@ func (a *adapter) CreateInvitation(w http.ResponseWriter, r *http.Request, _ api
 }
 
 func (a *adapter) ListInvitations(w http.ResponseWriter, r *http.Request, p api.ListInvitationsParams) {
-	if !validPage(r) || len(r.URL.Query()["status"]) > 1 {
+	if !validPage(r) || !validScopeQuery(r) || len(r.URL.Query()["status"]) > 1 {
 		failure(w, ErrInvalid)
 		return
 	}
@@ -75,7 +82,13 @@ func (a *adapter) ListInvitations(w http.ResponseWriter, r *http.Request, p api.
 		status = string(*p.Status)
 	}
 	limit, cursor := pageValues(p.Limit, p.Cursor)
-	out, err := a.service.ListInvitations(r.Context(), cookie(r, a.token), status, limit, cursor)
+	var out InvitationPage
+	var err error
+	if p.Scope != nil {
+		out, err = a.service.ListScopedInvitations(r.Context(), cookie(r, a.token), *p.Scope, status, limit, cursor)
+	} else {
+		out, err = a.service.ListInvitations(r.Context(), cookie(r, a.token), status, limit, cursor)
+	}
 	if err != nil {
 		failure(w, err)
 		return
@@ -83,7 +96,15 @@ func (a *adapter) ListInvitations(w http.ResponseWriter, r *http.Request, p api.
 	respond(w, 200, out)
 }
 
-func (a *adapter) RevokeInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID, _ api.RevokeInvitationParams) {
+func (a *adapter) RevokeInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID, p api.RevokeInvitationParams) {
+	if !validScopeQuery(r) {
+		failure(w, ErrInvalid)
+		return
+	}
+	if p.Scope != nil {
+		mailResult(w, 204, a.service.RevokeScopedInvitation(r.Context(), cookie(r, a.token), a.proof(r), *p.Scope, id))
+		return
+	}
 	mailResult(w, 204, a.service.RevokeInvitation(r.Context(), cookie(r, a.token), a.proof(r), id))
 }
 

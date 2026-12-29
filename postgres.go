@@ -538,7 +538,8 @@ func checkDeletionProof(ctx context.Context, q *db.Queries, c Credential, s db.L
 }
 
 func disableAccount(ctx context.Context, q *db.Queries, id uuid.UUID, now time.Time) error {
-	if err := q.WithdrawIssued(ctx, db.WithdrawIssuedParams{IssuerID: id, AtTime: now}); err != nil {
+	owner := pgtype.UUID{Bytes: id, Valid: true}
+	if err := q.WithdrawIssued(ctx, db.WithdrawIssuedParams{IssuerID: owner, AtTime: now}); err != nil {
 		return err
 	}
 	if err := q.EraseAccountBindings(ctx, id); err != nil {
@@ -556,7 +557,6 @@ func disableAccount(ctx context.Context, q *db.Queries, id uuid.UUID, now time.T
 	if err := revokeAccountKeys(ctx, q, id, now); err != nil {
 		return err
 	}
-	owner := pgtype.UUID{Bytes: id, Valid: true}
 	if err := q.EraseReturns(ctx, owner); err != nil {
 		return err
 	}
@@ -608,6 +608,10 @@ func (p postgresStore) CompleteDeletion(ctx context.Context, id uuid.UUID, now t
 			if err = erase(ctx, id); err != nil {
 				return err
 			}
+		}
+		// Scoped invitations stay. The foreign key clears their issuer.
+		if err = q.EraseIssuedUnscoped(ctx, pgtype.UUID{Bytes: id, Valid: true}); err != nil {
+			return err
 		}
 		n, err := q.EraseAccount(ctx, id)
 		if err != nil {

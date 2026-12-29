@@ -91,14 +91,43 @@ func attach(ctx context.Context, q *db.Queries, id uuid.UUID, i Identity, email 
 	if err == nil && n == 0 {
 		return ErrUnauthorized
 	}
-	if err != nil || email == "" {
+	if err != nil {
 		return err
+	}
+	return saveIdentityEmail(ctx, q, i, email, now)
+}
+
+func saveIdentityEmail(ctx context.Context, q *db.Queries, i Identity, email string, now time.Time) error {
+	if email == "" {
+		return nil
 	}
 	key, err := uuid.NewV7()
 	if err != nil {
 		return err
 	}
 	return q.SaveIdentityEmail(ctx, db.SaveIdentityEmailParams{ID: key, Issuer: i.Issuer, Subject: i.Subject, Email: email, CreatedAt: now})
+}
+
+func (p postgresStore) AttachIdentity(ctx context.Context, id uuid.UUID, i Identity, email string, now time.Time) error {
+	// A losing insert must see the winner's row in the next statement.
+	return pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		q := p.schema.Queries(tx)
+		if _, err := q.LockActiveAccount(ctx, id); err != nil {
+			return lookupError(err)
+		}
+		n, err := q.AttachIdentity(ctx, db.AttachIdentityParams{Issuer: i.Issuer, Subject: i.Subject, AccountID: id, CreatedAt: now})
+		if err != nil {
+			return err
+		}
+		if n == 1 {
+			return saveIdentityEmail(ctx, q, i, email, now)
+		}
+		owner, err := q.IdentityAccount(ctx, db.IdentityAccountParams{Issuer: i.Issuer, Subject: i.Subject})
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && owner != id {
+			return ErrConflict
+		}
+		return err
+	})
 }
 
 func (p postgresStore) LinkIdentity(ctx context.Context, c Credential, a OIDCAttempt, i Identity, email string, clock Clock) error {

@@ -17,6 +17,11 @@ people issue links by hand or email. A mailed invitation proves access to
 the matching mailbox. A hand link proves no address. The app applies its
 data in the transaction that records acceptance and any new account.
 Existing users sign in before accepting. A preview spends nothing.
+An app can enable scopes, such as one per organization. The app's policy
+then decides who lists, creates and revokes the invitations of a scope,
+whoever issued them. They outlive the issuer's account. Trusted server code
+can create, list, revoke and import invitations without a session. An import
+keeps the digest of the token text, so links already sent still work.
 
 Apps can enable single-use sign-in links for previously confirmed addresses.
 If signup is open, a link can create an admitted passwordless account and
@@ -27,7 +32,8 @@ stored password. Signed-in users can add and list passkeys and remove one
 if another sign-in method remains. A passkey identifies an existing account
 without a username. A provider identifies an account by exact issuer and
 subject. A new identity needs an available address and app admission.
-Signed-in users can link and unlink identities. Provider sign-in counts
+Signed-in users can link and unlink identities. Trusted server code can
+attach an identity that the app has verified itself to an existing account. Provider sign-in counts
 as a first factor. People who confirm an authenticator need a fresh code
 or an unused recovery code unless the passkey verified the user both at
 registration and at this sign-in. Confirmation

@@ -102,7 +102,7 @@ type EmailSignIn struct {
 
 type Invitation struct {
 	ID                    uuid.UUID
-	IssuerID              uuid.UUID
+	IssuerID              pgtype.UUID
 	TokenHash             []byte
 	Delivery              string
 	EmailKey              *string
@@ -117,6 +117,7 @@ type Invitation struct {
 	Uses                  int32
 	ConfirmationHash      []byte
 	ConfirmationExpiresAt pgtype.Timestamptz
+	Scope                 *string
 }
 
 type InvitationAcceptance struct {

@@ -43,10 +43,15 @@ paths:
       tags: [Accounts]
       operationId: ListInvitations
       summary: List your invitations
-      description: List invitations from the admitted issuer in ascending UUID order. Pass next_cursor as cursor even when authorization filters out every item. An empty next_cursor ends the list. A partially used open link appears in both lists.
+      description: Without scope, list only the caller's own unscoped invitations and omit email and payload. With scope, list every invitation in that scope with email and payload after app authorization. Scopes must be enabled by the app. Items are in ascending UUID order. Pass next_cursor as cursor even when authorization filters out every item. An empty next_cursor ends the list. A partially used open link appears in both lists.
       security:
         - Session: []
       parameters:
+        - name: scope
+          in: query
+          description: List the invitations of this app scope instead of your own unscoped invitations.
+          schema: {type: string, minLength: 1, maxLength: 100}
+          example: team-7
         - name: status
           in: query
           description: Select open or previously used invitations.
@@ -141,7 +146,7 @@ paths:
       tags: [Accounts]
       operationId: RevokeInvitation
       summary: Revoke an invitation
-      description: Send Origin and CSRF proof for the issuing session. Ignore absent and foreign IDs.
+      description: Send Origin and CSRF proof. Without scope, revoke only the caller's own unscoped invitation and ignore absent, foreign and scoped IDs. With scope, require app authorization for that scope and ignore absent IDs and IDs outside it.
       security:
         - Session: []
           CSRF: []
@@ -156,6 +161,11 @@ paths:
             type: string
             format: uuid
           example: 54e54171-64ac-4739-a5b1-bb88ee9a78a3
+        - name: scope
+          in: query
+          description: Revoke within this app scope instead of among your own unscoped invitations.
+          schema: {type: string, minLength: 1, maxLength: 100}
+          example: team-7
       responses:
         '204':
           description: Revoke an invitation.
@@ -2334,6 +2344,7 @@ components:
         payload:
           description: Opaque JSON up to 2048 bytes.
           x-go-type: json.RawMessage
+        scope: {type: string, minLength: 1, maxLength: 100, description: Opaque app scope fixed at creation. The app must enable scoped invitations., example: team-7}
     InvitationMetadata:
       type: object
       required: [id, delivery, inviter, purpose, uses, max_uses, expires_at, created_at]
@@ -2347,6 +2358,12 @@ components:
         expires_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
         revoked_at: {type: string, format: date-time}
+        scope: {type: string, minLength: 1, maxLength: 100, description: Opaque app scope. Absent for unscoped invitations.}
+        email: {type: string, maxLength: 254, description: Bound address. Present only in the list of a scope.}
+        payload:
+          description: Opaque app JSON. Present only in the list of a scope.
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
     CreatedInvitation:
       type: object
       required: [invitation]
