@@ -10,6 +10,13 @@
 // Service.WithOIDC enables trusted issuers. Register each fixed callback
 // and use StartOIDCLink only after sign-in. Treat provider login as a first
 // factor and check admission independently of provider email.
+// Service.SignInVerifiedIdentity accepts identities verified by the app.
+// Use Service.SetSessionCookies after all factors pass. ProviderEmailVerified
+// reports provider proof to Admit. Only TrustEmail enables its use for invitations.
+// Config.IdleTimeout limits inactivity. Use CurrentPassive for polling.
+// PasskeyConfig.RequireUserVerification applies to every assertion.
+// InvitationConfig.AcceptAddressed joins invited groups at first email signup.
+// Service.DeleteAccountAsOperator requires trusted operator confirmation.
 // Keep grants, provisioning URIs, challenges and codes private. Signup leaves email unverified.
 // Use NewWithMail or Service.WithMail for confirmation and sign-in notices.
 // Call Service.WithEmailSignIn after WithMail and before WithSignInPolicy

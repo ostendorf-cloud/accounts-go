@@ -67,7 +67,7 @@ one returns 200. Stop the example and remove the temporary directory.
 
 Session and CSRF cookies use SameSite=Lax so the browser sends them on
 the first top-level GET from an external link. Max-Age and Expires reflect
-the fixed session lifetime. Signing in again issues a fresh pair. Logout
+the fixed session lifetime. An optional idle limit can end a session sooner. Signing in again issues a fresh pair. Logout
 clears both. Check Origin and session-bound CSRF proofs on app writes.
 
 Only the OIDC callback can change state on GET. It requires a matching

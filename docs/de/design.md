@@ -74,7 +74,7 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
    Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
    die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
-   aufhebt und die Datenbank auf Version 20261229002500 bringt.
+   aufhebt und die Datenbank auf Version 20261229011000 bringt.
 2. Führe im Hauptverzeichnis als Eigentümer
    `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
    muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
@@ -135,6 +135,16 @@ ACCOUNTS_TOTP_KEY_FILE. Setze nur eine Variable. Ohne beide verwendet es
 New und verweigert die Anmeldung für Konten mit aktivem TOTP.
 
 ## Sitzungen im Browser
+
+Setze Config.IdleTimeout für sieben Tage ohne Aktivität auf
+`7 * 24 * time.Hour`. Null schaltet die Erfassung aus. Wähle mindestens
+zehn Minuten und höchstens Lifetime. Eigene Speicher brauchen IdleSessionStore.
+Aktualisiere zuerst alle Instanzen. Ältere Versionen erfassen keine Nutzung.
+Ohne Eintrag zählt der Sitzungsbeginn. Beim Einschalten können ältere
+Sitzungen deshalb sofort enden. Der Dienst erfasst die Nutzung nach der
+Zugangsprüfung und einer etwaigen CSRF-Prüfung mit 1 % Toleranz.
+Verwende CurrentPassive für automatische Abfragen und Ereignisströme.
+Cookie-Ablauf, maximale Laufzeit und Alter der Anmeldung bleiben gleich.
 
 Dank SameSite=Lax sendet der Browser das Sitzungs- und das CSRF-Cookie
 schon beim ersten GET, wenn du einem externen Link im Hauptfenster folgst.
@@ -375,24 +385,25 @@ verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 2 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 3 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 4 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 5 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 6 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 7 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 8 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 9 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 10 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 11 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 12 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 13 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 14 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 15 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 16 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 2 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 3 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 4 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 5 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 6 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 7 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 8 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 9 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 10 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 11 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 12 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 13 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 14 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 15 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 16 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 17 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Schritt 2 verschiebt nur Einladungen, die zu einem Bereich gehören oder
+Schritt 3 verschiebt nur Einladungen, die zu einem Bereich gehören oder
 vom Server stammen, samt Annahmen und laufenden Vorgängen. Alle anderen
 Einladungen bleiben nutzbar. Migrate stellt die Zeilen wieder her. Wurde das
 Konto dazu inzwischen gelöscht, bleibt der Verweis darauf leer.
@@ -402,6 +413,13 @@ zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
 mit aktivem TOTP bedienen.
 
 ## Passkeys
+
+Setze PasskeyConfig.RequireUserVerification bei neuen Installationen auf
+true. Dann muss das Gerät die Person bei der Anmeldung, beim Löschen und
+bei Änderungen der Zugangsdaten verifizieren. Der Standard ist `preferred`.
+Gib Personen ohne Passwort, deren Schlüssel sie nicht verifizieren können,
+vor dem Wechsel zu `required` eine andere Anmeldemöglichkeit. Auch ein
+gültiger Authenticator-Code ersetzt diese Prüfung nicht.
 
 1. Führe Migrate aus. Reserviere accounts_go.passkey_credentials,
    accounts_go.passkey_ceremonies und ag_rb_accounts_go_20261227104136. Verwende
@@ -457,6 +475,47 @@ in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
 Reserviere für OpenID Connect accounts_go.oidc_identities,
 accounts_go.oidc_attempts und ag_rb_accounts_go_20261227111927.
 
+## Mit einer von der App geprüften Identität anmelden
+
+Begrenze die Aufrufrate des Callbacks. Binde ihn mit state und, soweit
+verfügbar, PKCE an diesen Browser. Prüfe Signatur, Issuer, Audience, Ablauf
+und Nonce eines frischen ID-Tokens. Prüfe, dass die Organisation diesen
+Anbieter eingerichtet hat, ihr die Domain gehört und der Anbieter die
+Adresse bestätigt hat.
+
+Rufe SignInVerifiedIdentity mit dem genauen Issuer und Subject auf.
+Dafür brauchst du OIDCStore. WithOIDC ist optional. Bekannte Identitäten
+brauchen keine Adresse. Übergib für neue Konten eine freie Adresse.
+Setze AllowSignup nur, wenn die Organisation die Registrierung auch bei
+eingeschränkter öffentlicher Anmeldung erlaubt. Eine belegte Adresse wählt
+kein Konto aus. Schließe Microsoft-Importe über den eingebauten Ablauf ab.
+
+Übergib eine ChallengeRequired vertraulich an CompleteLogin. Halte die
+Challenge aus URL-Parametern und Logs heraus. Ergänze nach dem Grant die
+Mitgliedschaften so, dass sich der Vorgang sicher wiederholen lässt.
+Rufe SetSessionCookies mit den Einstellungen von Handler auf.
+
+## Adressnachweis des Anbieters
+
+In Admit meldet ProviderEmailVerified, ob der eingebaute Anbieter die
+Kontoadresse bestätigt und ob die Anmeldung über einen Anbieter läuft.
+Nur ein gültiges, passendes Feld `email` zählt. Beachte die Groß- und
+Kleinschreibung der Claims.
+
+| Anbieter | Claim | Gültige JSON-Werte |
+| --- | --- | --- |
+| Microsoft | `xms_edov` | `true`, `"true"`, `1`, `"1"` |
+| Google, Apple | `email_verified` | `true`, `"true"` |
+| Andere | `email_verified` | `true` |
+
+Fordere `xms_edov` in der Microsoft-App-Registrierung an. Bei Microsoft
+bleibt `email_verified` unbeachtet. Aktiviere OIDCProvider.TrustEmail nur
+für Anbieter, die über ihre Adressen bestimmen. Dann genügt der Nachweis
+bei der Registrierung für eine passende, von Hand übergebene Einladung.
+E-Mail-Anmeldung, Passwortwiederherstellung und Löschlinks erfordern weiter
+den Postfachnachweis. Die Bereinigung entfernt angenommene Einladungen an
+die Kontoadresse auch ohne diesen Nachweis.
+
 ## Geprüfte Identität vom Server verknüpfen
 
 Manche Apps prüfen ID-Token selbst, etwa weil jede Organisation ihren eigenen
@@ -509,7 +568,7 @@ Discovery nutzt den eingerichteten Endpunkt. Signaturschlüssel und signierte
 Mandantenkennung müssen zum konkreten Issuer passen. Die direkte Anmeldung
 und die Rückkehr zur App verwenden diesen Issuer und das genaue Subject.
 Starte die Anmeldung nach Änderungen an den Regeln neu. Bestätige das
-Postfach separat. Calbridge muss die eigene Zugangsregel für `xms_edov` prüfen.
+Postfach separat.
 
 Übernimm bei einem Alias issuer und subject aus AccountSignInMethods in
 Identity für UnlinkOIDCIdentity. Sende dieses JSON per POST an
@@ -626,12 +685,22 @@ Bereinigung.
 
 ## Einladungen
 
+Aktiviere InvitationConfig.AcceptAddressed nur, wenn Personen bei der ersten
+Registrierung per E-Mail allen Gruppen beitreten sollen, die sie eingeladen
+haben. Informiere sie vorher. Zuerst gilt die mitgebrachte Einladung, dann
+folgen offene Einladungen an das Postfach in UUID-Reihenfolge über alle
+Bereiche und Versandarten hinweg. Bis zu 100 Annahmen gelingen zusammen.
+Bei einem Fehler setzt der Dienst Konto, Link und Rechte zurück. Weitere
+Einladungen und solche für bestehende Konten müssen die Personen einzeln
+annehmen. Bei `invitation_only` öffnen sie vor der Anforderung des
+E-Mail-Links eine Einladung.
+
 Mit Einladungen legst du fest, wer ein Konto anlegen darf, und gibst neuen
 oder bestehenden Personen Rechte in deiner App. Den Ablauf im Browser
 beschreibt die [englische Fassung](../design.md#send-and-accept-a-link).
 
 1. Reserviere accounts_go.invitations, accounts_go.invitation_acceptances,
-   accounts_go.invitation_flows und die Rollback-Schemas aus den Zeilen 2 und 3
+   accounts_go.invitation_flows und die Rollback-Schemas aus den Zeilen 3 und 4
    der [Tabelle](#migrationen-zurücknehmen). Stoppe Datenverkehr und
    Hintergrundprozesse, führe Migrate aus und vergib die Rechte aus
    [serve.sql](../serve.sql). Aktualisiere alle Instanzen, bevor du die
@@ -946,6 +1015,14 @@ und Ablaufzeit erneut, bevor du die letzte Nutzung vermerkst.
 
 ## Konto löschen
 
+Ein vertrauenswürdiger Serverbefehl kann DeleteAccountAsOperator mit der
+UUID aufrufen. Aktiviere WithDeletion und verwende einen Speicher mit
+OperatorDeletionStore. Lass die ausführende Person bestätigen, sofern sie
+nicht `--yes` angibt, und protokolliere ihren Namen im Audit-Log. Admit
+und der E-Mail-Link entfallen. Dieselbe Check-Funktion kann ablehnen.
+Die Annahme sperrt den Zugang sofort. Wiederholte Aufrufe gelingen.
+RunPendingDeletions übernimmt dieselbe Bereinigung und Abschlussnachricht.
+
 Wer in zwei Sitzungen angemeldet ist und einen API-Schlüssel hat, kann das
 Konto aus einer Sitzung löschen. Ist der E-Mail-Versand eingerichtet und die
 Adresse bestätigt, kommt zuerst ein Link per E-Mail. Bis zur Bestätigung
@@ -1119,7 +1196,7 @@ dieser Version den Link. Ältere Instanzen sperren das Konto ohne Link.
    Löschanfragen wieder zu.
 
 Für den Rückweg stoppst du Datenverkehr und Hintergrundaufgaben und rufst
-Rollback einmal auf. Rollback verschiebt offene Löschlinks in das geschützte
+Rollback bis einschließlich Schritt 2 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
 Schema. Das nächste Migrate macht sie mit ihrem alten Ablauf wieder gültig. Lass
 den Datenverkehr von Rollback bis Migrate gestoppt. Die alte Version kann einen
 verschobenen Link nicht entfernen. Er würde deshalb eine Änderung oder ein
