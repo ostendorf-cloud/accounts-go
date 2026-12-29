@@ -142,7 +142,7 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    and check that you can restore it. Verify the migration owner, history
    and library tables against [move.sql](move.sql). An accounts table
    alone proves nothing. Run the package function Migrate in public to
-   restore any pending rollback and upgrade to version 20261229011000.
+   restore any pending rollback and upgrade to version 20261229015000.
 2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
    the repository root. The transaction requires a free destination.
    It checks owners, columns and history, moves the listed tables with
@@ -355,25 +355,26 @@ microsoft_identity_imports.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
-| 2 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 3 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 4 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 5 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 6 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 7 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 8 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 9 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 10 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 11 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 12 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 13 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 14 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 15 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 16 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 17 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
+| 2 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 3 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 4 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 5 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 6 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 7 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 8 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 9 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 10 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 11 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 12 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 13 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 14 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 15 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 16 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 17 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 18 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Step 3 moves only invitations that have a scope or no issuer, with their
+Step 4 moves only invitations that have a scope or no issuer, with their
 acceptances and flows. Your other invitations stay usable. Migrate restores
 the rows. If their issuer or recipient was erased in the meantime, that
 reference is empty afterwards.
@@ -465,7 +466,8 @@ time. Recheck that binding before spending a second factor.
    Serialize grants, identity ownership and last-method checks under the
    account lock. Recheck the original session for links. For pending login,
    bind the challenge to the identity and recheck ownership at completion.
-   Never store provider tokens or client secrets in PostgreSQL.
+   Keep client secrets and provider tokens out of PostgreSQL. The only
+   exception is the encrypted refresh token for [Apple revocation](#apple-revocation).
 
 Google uses `https://accounts.google.com`. For Keycloak use the realm issuer,
 for example `https://id.example.org/realms/work`, and set OIDCProvider.Kind to
@@ -677,7 +679,7 @@ Existing users still accept each invitation. With `invitation_only`, open
 an invitation before requesting the email link.
 
 Pause traffic and workers. Run Migrate and apply [the grants](serve.sql).
-Reserve the three tables and the rollback schemas in rows 3 and 4 of
+Reserve the three tables and the rollback schemas in rows 4 and 5 of
 the rollback table. Upgrade every replica before restricting signup or sending
 links. Older replicas can still create accounts or miss deletion cleanup.
 Stop traffic and workers before rollback. Restore with Migrate and apply
@@ -1147,9 +1149,8 @@ transaction. Return false to defer. Errors leave the row pending and the
 pass reports them after other rows progress. Cancellation stops the pass.
 Concurrent workers and crashes after hook success can repeat delivery.
 Make cleanup idempotent by UUID. The app controls deadlines, retention,
-audit and external revocation. Remove dependent app references before
-returning true with no error. The library stores no Apple token and does not
-revoke the access a person granted at Apple.
+audit and revocation at other providers. Remove dependent app references before
+returning true with no error. See [Apple revocation](#apple-revocation).
 
 Completion atomically removes the account and its credentials. Until then,
 the email, passkeys and provider links remain reserved. Only the old UUID
@@ -1180,7 +1181,7 @@ version. Older replicas disable the account without a link.
    account_mail_tokens, and reserve ag_rb_accounts_go_20261229002500.
 4. Upgrade every replica and worker, then allow deletion traffic again.
 
-To go back, stop traffic and workers and call Rollback through step 2. That step moves
+To go back, stop traffic and workers and call Rollback through step 3. That step moves
 live deletion links into the restricted schema, and the next Migrate makes
 them valid again with their old expiry. Keep traffic stopped from Rollback
 until Migrate. The old version cannot remove a link that is set aside, so the
@@ -1190,6 +1191,53 @@ Migrate, or first delete the rows in
 ag_rb_accounts_go_20261229002500.account_mail_tokens. Migrate drops links of
 accounts erased in the meantime. It fails without changes if a link collides
 with a live row.
+
+## Apple revocation
+
+After an accepted deletion, RunPendingDeletions can revoke access at Apple.
+The option is off by default. Even then the worker checks for stored tokens.
+
+1. Stop traffic and workers. Reserve accounts_go.apple_refresh_tokens and
+   ag_rb_accounts_go_20261229015000. Run Migrate, apply the
+   [serving grants](serve.sql) and upgrade every replica and worker.
+2. Keep a separate 32-byte key outside PostgreSQL. Set CurrentVersion to
+   its name, for example `v2`. Supply a concurrency-safe Key function that
+   returns the bytes for each version and nil for an unknown version.
+3. After WithOIDC, keep the service returned by WithAppleRevocation on
+   every replica and worker. Use the same Apple provider, client ID and
+   keys everywhere. Supply a client secret valid at the time of revocation.
+   Rebuild the services after each rotation, then resume traffic and cleanup.
+4. Distribute new keys before changing CurrentVersion. Keep old versions
+   while any token, redirect result or backup uses them. Stop traffic and
+   workers throughout rollback and restore.
+
+A successful Apple exchange encrypts the refresh token with AES-256-GCM.
+A redirect keeps it encrypted until the browser collects the result.
+Sign-in, linking and fresh proof save it with the identity transaction,
+even when a second factor is pending. A new token replaces the previous
+one for the same client and subject. A missing token or an unlink leaves
+it in place. Custom stores implement [AppleTokenStore](../store.go).
+
+| Result | Worker action |
+| --- | --- |
+| No token | Proceed with deletion. |
+| HTTP 200 | Erase that token. Repeating the request after a crash is safe. |
+| Connection failure, 10-second timeout, HTTP 429 or 5xx | Report failure and skip Apple for the rest of this pass. |
+| Any other HTTP status | Report failure without following redirects. |
+| Missing configuration, provider or key, wrong client ID, unreadable token or expired secret | Report failure without contacting Apple. |
+| Caller cancels | Stop the pass. |
+
+App cleanup runs even after failure. Retry on each pass. Once cleanup
+succeeds, the worker can erase the account when all tokens are gone.
+From seven days after acceptance it also erases remaining tokens with
+the account. Check errors.Is for ErrAppleRevocationAbandoned and alert
+the operator with the account UUID. Revocation can no longer be retried.
+Check credentials and keys on earlier failures.
+
+Accounts from before setup and identities added by AttachOIDCIdentity
+have no token until a later Apple sign-in supplies one. Deletion proceeds.
+For these accounts and abandoned revocations, tell the person how to
+remove the app in their Apple account settings.
 
 ## Enable profiles
 

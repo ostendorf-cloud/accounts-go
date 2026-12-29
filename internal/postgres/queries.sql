@@ -435,13 +435,13 @@ WHERE state_hash=$2 AND phase='pending' AND expires_at>$1
 RETURNING id,landing_path;
 
 -- name: FinishReturn :execrows
-UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,email_verified=sqlc.arg(email_verified),
+UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,refresh_key_version=$7,refresh_ciphertext=$8,email_verified=sqlc.arg(email_verified),
 expires_at=least(deadline,sqlc.arg(retrieve_until)::timestamptz)
 WHERE id=$1 AND phase='verifying' AND expires_at>$6;
 
 -- name: FindReturn :one
 SELECT state_hash, config_hash, session_hash, provider_id, landing_path, kind, phase,
-       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline
+       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline, refresh_key_version, refresh_ciphertext
 FROM public.oidc_returns
 WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND phase IN ('ready','refused','failed');
 
@@ -656,3 +656,27 @@ FROM public.invitations WHERE id=sqlc.arg(first_id)::uuid OR id IN (
     AND i.id<>sqlc.arg(first_id) AND i.revoked_at IS NULL AND i.expires_at>sqlc.arg(at_time)::timestamptz AND i.uses<i.max_uses
     ORDER BY i.id LIMIT sqlc.arg(remaining)::int
 ) ORDER BY id LIMIT 100 FOR UPDATE;
+
+-- name: SaveAppleToken :execrows
+INSERT INTO public.apple_refresh_tokens(id,account_id,client_id,subject,key_version,secret_ciphertext,created_at,updated_at)
+SELECT $1,a.id,$3,$4,$5,$6,$7,$7 FROM public.accounts a
+JOIN public.oidc_identities i ON i.account_id=a.id
+WHERE a.id=$2 AND a.deleted_at IS NULL AND i.issuer='https://appleid.apple.com' AND i.subject=$4
+ON CONFLICT (client_id,subject) DO UPDATE SET account_id=excluded.account_id,
+key_version=excluded.key_version,secret_ciphertext=excluded.secret_ciphertext,updated_at=excluded.updated_at;
+
+-- name: DeletionAppleTokens :many
+SELECT t.id,t.client_id,t.subject,t.key_version,t.secret_ciphertext
+FROM public.apple_refresh_tokens t JOIN public.accounts a ON a.id=t.account_id
+JOIN public.account_deletions d ON d.account_id=a.id
+WHERE t.account_id=$1 AND a.deleted_at IS NOT NULL AND d.completed_at IS NULL
+ORDER BY t.id LIMIT 100;
+
+-- name: EraseAppleToken :exec
+DELETE FROM public.apple_refresh_tokens WHERE account_id=$1 AND id=$2 AND secret_ciphertext=$3;
+
+-- name: EraseAppleTokens :execrows
+DELETE FROM public.apple_refresh_tokens WHERE account_id=$1;
+
+-- name: HasAppleTokens :one
+SELECT EXISTS(SELECT FROM public.apple_refresh_tokens WHERE account_id=$1);

@@ -60,6 +60,7 @@ type Service struct {
 	notices     *mailService
 	emailLinks  EmailSignInStore
 	oidc        *oidcService
+	apple       *AppleRevocationConfig
 	passkeys    *passkeyService
 	cfg         Config
 	factors     TOTPStore

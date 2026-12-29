@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,6 +44,12 @@ func (c trailingNameClaims) MarshalJSON() ([]byte, error) {
 }
 
 type testIssuer struct {
+	refresh      string
+	revokeStatus int
+	revokeErr    error
+	cancelRevoke context.CancelFunc
+	revokeMu     sync.Mutex
+	revoked      []string
 	trailingName bool
 	exchanges    atomic.Int32
 	key          *rsa.PrivateKey
@@ -110,7 +117,30 @@ func (f *testIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 		if f.badSignature {
 			raw += "bad"
 		}
-		body = map[string]string{"access_token": "unused", "id_token": raw}
+		response := map[string]string{"access_token": "unused", "id_token": raw}
+		if f.refresh != "" {
+			response["refresh_token"] = f.refresh
+		}
+		body = response
+	case appleIssuer + "/auth/revoke":
+		if issuer != appleIssuer || r.Method != http.MethodPost || r.ParseForm() != nil || len(r.PostForm) != 4 || r.PostForm.Get("client_id") != f.config.ClientID || r.PostForm.Get("client_secret") != f.config.ClientSecret || r.PostForm.Get("token_type_hint") != "refresh_token" || r.PostForm.Get("token") == "" {
+			return nil, ErrInvalid
+		}
+		f.revokeMu.Lock()
+		defer f.revokeMu.Unlock()
+		f.revoked = append(f.revoked, r.PostForm.Get("token"))
+		if f.cancelRevoke != nil {
+			f.cancelRevoke()
+			return nil, r.Context().Err()
+		}
+		if f.revokeErr != nil {
+			return nil, f.revokeErr
+		}
+		status := f.revokeStatus
+		if status == 0 {
+			status = 200
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("private response"))}, nil
 	default:
 		return nil, ErrInvalid
 	}
@@ -952,7 +982,7 @@ func TestInvitedProvider(t *testing.T) {
 	expectError(t, err, errStale)
 	result, err := only.takeResult(ctx, id, start.Browser, "", "")
 	must(t, err)
-	signed, err := only.applyIdentity(ctx, result.Attempt, providerResult{Identity: result.Identity, email: result.Email, verified: result.EmailVerified}, result.Attempt.ExpiresAt)
+	signed, err := only.applyIdentity(ctx, result.Attempt, providerResult{Identity: result.Identity, email: result.Email, verified: result.EmailVerified}, result.Attempt.ExpiresAt, result.AppleToken)
 	must(t, err)
 	if signed.Account.ID != member.Account.ID {
 		t.Fatal("identity changed")

@@ -72,8 +72,9 @@ valid account alone grants no business permissions. It owns presentation,
 language, retention and deployment. A password or provider claim alone proves no mailbox ownership.
 Apps can trust a provider for matching invitations at signup.
 The app supplies encryption keys and displays recovery codes.
-The app renders and delivers email. The app schedules cleanup and handles external revocation.
-The library stores no provider tokens, so deletion does not revoke access at Apple.
+The app delivers email, schedules cleanup and handles other external revocations.
+Optionally the library encrypts Apple refresh tokens and retries revocation
+for seven days after accepting deletion.
 
 ## Basics
 

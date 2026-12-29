@@ -74,7 +74,7 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
    Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
    die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
-   aufhebt und die Datenbank auf Version 20261229011000 bringt.
+   aufhebt und die Datenbank auf Version 20261229015000 bringt.
 2. Führe im Hauptverzeichnis als Eigentümer
    `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
    muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
@@ -385,25 +385,26 @@ verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
-| 2 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 3 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 4 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 5 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 6 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 7 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 8 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 9 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 10 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 11 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 12 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 13 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 14 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 15 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 16 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 17 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
+| 2 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 3 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 4 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 5 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 6 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 7 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 8 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 9 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 10 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 11 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 12 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 13 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 14 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 15 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 16 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 17 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 18 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Schritt 3 verschiebt nur Einladungen, die zu einem Bereich gehören oder
+Schritt 4 verschiebt nur Einladungen, die zu einem Bereich gehören oder
 vom Server stammen, samt Annahmen und laufenden Vorgängen. Alle anderen
 Einladungen bleiben nutzbar. Migrate stellt die Zeilen wieder her. Wurde das
 Konto dazu inzwischen gelöscht, bleibt der Verweis darauf leer.
@@ -700,7 +701,7 @@ oder bestehenden Personen Rechte in deiner App. Den Ablauf im Browser
 beschreibt die [englische Fassung](../design.md#send-and-accept-a-link).
 
 1. Reserviere accounts_go.invitations, accounts_go.invitation_acceptances,
-   accounts_go.invitation_flows und die Rollback-Schemas aus den Zeilen 3 und 4
+   accounts_go.invitation_flows und die Rollback-Schemas aus den Zeilen 4 und 5
    der [Tabelle](#migrationen-zurücknehmen). Stoppe Datenverkehr und
    Hintergrundprozesse, führe Migrate aus und vergib die Rechte aus
    [serve.sql](../serve.sql). Aktualisiere alle Instanzen, bevor du die
@@ -1159,9 +1160,8 @@ Aufträge und meldet anschließend die Fehler. Ein Abbruch beendet den Lauf.
 Parallele Aufrufe und Neustarts können Cleanup auch nach Erfolg wiederholen.
 Sorge dafür, dass ein weiterer Aufruf für dieselbe UUID unschädlich ist.
 Die App bestimmt Fristen, Aufbewahrung, Protokollierung und den Widerruf
-bei externen Diensten. Entferne alle Verweise der App, bevor du true ohne
-Fehler zurückgibst. Die Bibliothek speichert kein Token von Apple und
-widerruft dort deshalb auch keinen Zugriff.
+bei anderen Anbietern. Entferne alle Verweise der App, bevor du true ohne
+Fehler zurückgibst. Für Apple kannst du den [Widerruf einrichten](#zugriff-bei-apple-widerrufen).
 
 Erst beim Abschluss entfernt der Dienst Konto und Zugangsdaten in einer
 Transaktion und gibt E-Mail-Adresse, Passkeys und Anbieterbindungen frei.
@@ -1196,7 +1196,7 @@ dieser Version den Link. Ältere Instanzen sperren das Konto ohne Link.
    Löschanfragen wieder zu.
 
 Für den Rückweg stoppst du Datenverkehr und Hintergrundaufgaben und rufst
-Rollback bis einschließlich Schritt 2 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
+Rollback bis einschließlich Schritt 3 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
 Schema. Das nächste Migrate macht sie mit ihrem alten Ablauf wieder gültig. Lass
 den Datenverkehr von Rollback bis Migrate gestoppt. Die alte Version kann einen
 verschobenen Link nicht entfernen. Er würde deshalb eine Änderung oder ein
@@ -1206,6 +1206,60 @@ du Migrate aufrufst, oder lösche vorher die Zeilen in
 ag_rb_accounts_go_20261229002500.account_mail_tokens. Links zu inzwischen
 gelöschten Konten entfallen. Kollidiert ein Link mit einer vorhandenen Zeile,
 bricht Migrate ohne Änderung ab.
+
+## Zugriff bei Apple widerrufen
+
+Sobald der Dienst einen Löschauftrag angenommen hat, kann RunPendingDeletions
+den Zugriff bei Apple widerrufen. Auch wenn du die Funktion ausgeschaltet
+lässt, prüft der Dienst, ob noch Token gespeichert sind.
+
+1. Stoppe den Datenverkehr und die Löschaufträge. Reserviere
+   accounts_go.apple_refresh_tokens und ag_rb_accounts_go_20261229015000.
+   Führe Migrate aus, vergib die [Rechte](../serve.sql) und aktualisiere
+   alle Instanzen und Hintergrunddienste.
+2. Bewahre einen eigenen Schlüssel mit 32 Bytes außerhalb von PostgreSQL
+   auf. Setze CurrentVersion auf seinen Namen, etwa `v2`. Die Funktion Key
+   muss parallele Aufrufe erlauben. Sie liefert die Bytes der jeweiligen
+   Version und bei unbekannter Version nil.
+3. Rufe nach WithOIDC die Methode WithAppleRevocation auf und verwende den
+   zurückgegebenen Dienst. Richte für die Löschaufträge denselben Anbieter,
+   dieselbe Client-ID und dieselben Schlüssel ein wie für die Anmeldung.
+   Das Client-Geheimnis muss beim Widerruf gültig sein. Erstelle die Dienste
+   nach jedem Wechsel neu, bevor du den Betrieb fortsetzt.
+4. Verteile neue Schlüssel, bevor du CurrentVersion änderst. Behalte alte
+   Versionen, solange ein Token, ein Zwischenergebnis oder eine Sicherung
+   sie braucht. Lass den Betrieb von Rollback bis Migrate ruhen.
+
+Speichere keine Client-Geheimnisse oder Token von Anbietern in PostgreSQL.
+Die einzige Ausnahme ist das Refresh-Token von Apple. Der Dienst verschlüsselt
+es mit AES-256-GCM, auch während es auf die Abholung durch den Browser wartet.
+Er speichert es bei Anmeldung, Verknüpfung und erneutem Nachweis in derselben
+Transaktion wie die Identität, auch wenn der zweite Faktor noch aussteht.
+Ein neues Token ersetzt das bisherige für dieselbe Client-ID und dasselbe
+Subject. Fehlt es oder löst du die Verknüpfung, bleibt das bisherige Token
+erhalten. Eigene Speicher implementieren [AppleTokenStore](../../store.go).
+
+| Ergebnis | Verhalten des Dienstes |
+| --- | --- |
+| Kein Token | Der Löschauftrag läuft weiter. |
+| HTTP 200 | Der Dienst löscht das Token. Nach einem Absturz darf er den Aufruf wiederholen. |
+| Verbindungsfehler, Zeitüberschreitung nach 10 Sekunden, HTTP 429 oder 5xx | Er meldet den Fehler und überspringt Apple für den Rest des Durchlaufs. |
+| Anderer HTTP-Status | Er meldet den Fehler und folgt keiner Weiterleitung. |
+| Konfiguration, Anbieter oder Schlüssel fehlt, falsche Client-ID, unlesbares Token oder abgelaufenes Client-Geheimnis | Er meldet den Fehler ohne Anfrage an Apple. |
+| Abbruch durch den Aufrufer | Der Durchlauf endet. |
+
+Auch nach einem Fehler läuft Cleanup. Jeder Durchlauf versucht den Widerruf
+erneut. Sobald Cleanup erfolgreich war und alle Token gelöscht sind, löscht
+der Dienst das Konto. Ab sieben Tagen nach Annahme des Auftrags löscht er
+auch verbliebene Token zusammen mit dem Konto. Prüfe mit errors.Is auf
+ErrAppleRevocationAbandoned und melde dem Betrieb die Konto-UUID. Danach
+ist kein weiterer Versuch möglich. Prüfe bei früheren Fehlern Zugangsdaten
+und Schlüssel.
+
+Für ältere Konten und mit AttachOIDCIdentity verknüpfte Identitäten fehlt
+das Token, bis eine spätere Anmeldung bei Apple eines liefert. Die Löschung
+läuft trotzdem weiter. Erkläre den Betroffenen auch nach einem aufgegebenen
+Widerruf, wie sie den Zugriff der App in ihrem Apple-Account beenden.
 
 ## Profile aktivieren
 

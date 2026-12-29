@@ -298,6 +298,10 @@ func (p postgresStore) ClaimReturn(ctx context.Context, id string, state, browse
 func (p postgresStore) FinishReturn(ctx context.Context, r OIDCReturn, now time.Time) error {
 	v := db.FinishReturnParams{ID: r.ID, Phase: r.Phase, UpdatedAt: now, RetrieveUntil: now.Add(time.Minute)}
 	if r.Phase == "ready" {
+		if r.AppleToken != nil {
+			v.RefreshKeyVersion = &r.AppleToken.KeyVersion
+			v.RefreshCiphertext = r.AppleToken.Ciphertext
+		}
 		v.Issuer, v.Subject = &r.Identity.Issuer, &r.Identity.Subject
 		if r.Email != "" {
 			v.Email = &r.Email
@@ -318,6 +322,9 @@ func (p postgresStore) FindReturn(ctx context.Context, id uuid.UUID, browser [32
 	}
 	a := OIDCAttempt{State: [32]byte(v.StateHash), Browser: browser, Config: [32]byte(v.ConfigHash), Provider: v.ProviderID, Kind: v.Kind, AccountID: v.AccountID.Bytes, SessionID: v.SessionID.Bytes, CreatedAt: v.CreatedAt, ExpiresAt: v.Deadline}
 	r := OIDCReturn{ID: id, Attempt: a, Path: v.LandingPath, Phase: v.Phase}
+	if v.RefreshKeyVersion != nil {
+		r.AppleToken = &AppleToken{KeyVersion: *v.RefreshKeyVersion, Ciphertext: v.RefreshCiphertext}
+	}
 	copy(r.SessionHash[:], v.SessionHash)
 	if v.Operation != nil {
 		r.Operation = CredentialOperation(*v.Operation)
@@ -407,4 +414,31 @@ func (p postgresStore) LoginMicrosoftImport(ctx context.Context, c Credential, i
 		return q.ReserveMicrosoftImport(ctx, db.ReserveMicrosoftImportParams{ID: r.ID, Issuer: &i.Issuer, ChallengeID: pgtype.UUID{Bytes: id, Valid: true}, UpdatedAt: now})
 	})
 	return pending, err
+}
+
+func (p postgresStore) SaveAppleToken(ctx context.Context, id uuid.UUID, t AppleToken, now time.Time) error {
+	n, err := p.schema.Queries(p.pool).SaveAppleToken(ctx, db.SaveAppleTokenParams{ID: t.ID, ID_2: id, ClientID: t.ClientID, Subject: t.Subject, KeyVersion: t.KeyVersion, SecretCiphertext: t.Ciphertext, CreatedAt: now})
+	if err != nil {
+		return errors.New("cannot save Apple token")
+	}
+	if n != 1 {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
+func (p postgresStore) DeletionAppleTokens(ctx context.Context, id uuid.UUID) ([]AppleToken, error) {
+	rows, err := p.schema.Queries(p.pool).DeletionAppleTokens(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	tokens := make([]AppleToken, len(rows))
+	for i, r := range rows {
+		tokens[i] = AppleToken{ID: r.ID, ClientID: r.ClientID, Subject: r.Subject, KeyVersion: r.KeyVersion, Ciphertext: r.SecretCiphertext}
+	}
+	return tokens, nil
+}
+
+func (p postgresStore) EraseAppleToken(ctx context.Context, id uuid.UUID, t AppleToken) error {
+	return p.schema.Queries(p.pool).EraseAppleToken(ctx, db.EraseAppleTokenParams{AccountID: id, ID: t.ID, SecretCiphertext: t.Ciphertext})
 }

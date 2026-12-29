@@ -251,6 +251,7 @@ func (s *Service) RunPendingDeletions(ctx context.Context) error {
 		return ErrForbidden
 	}
 	const size = 64
+	var outage bool
 	var cursor *DeletionRequest
 	var failures []error
 	for {
@@ -266,15 +267,25 @@ func (s *Service) RunPendingDeletions(ctx context.Context) error {
 				return errors.Join(append(failures, err)...)
 			}
 			cursor = &request
+			revokeErr := s.revokeAccount(ctx, request.AccountID, &outage)
+			if revokeErr != nil {
+				failures = append(failures, fmt.Errorf("revoke Apple for account %s: %w", request.AccountID, revokeErr))
+			}
+			if ctx.Err() != nil {
+				return errors.Join(append(failures, ctx.Err())...)
+			}
 			complete, err := s.deletion.Cleanup(ctx, request.AccountID, request.RequestedAt)
 			if ctx.Err() != nil {
 				return errors.Join(append(failures, ctx.Err())...)
 			}
 			if complete && err == nil {
 				now := s.cfg.Clock.Now().UTC()
+				if revokeErr != nil && now.Before(request.RequestedAt.Add(appleRetryWindow)) {
+					continue
+				}
 				var recipient string
 				recipient, err = s.deletion.CompleteDeletion(ctx, request.AccountID, now)
-				if err == nil && recipient != "" && s.notices != nil {
+				if (err == nil || errors.Is(err, ErrAppleRevocationAbandoned)) && recipient != "" && s.notices != nil {
 					s.notices.deleted(recipient, now)
 				}
 			}

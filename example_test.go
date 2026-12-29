@@ -269,3 +269,20 @@ func ExampleService_SignInVerifiedIdentity() {
 	}
 	_ = finish
 }
+
+func ExampleService_WithAppleRevocation() {
+	// Configure the same Apple provider and keys on the web and worker services.
+	run := func(ctx context.Context, worker *Service, key func(string) []byte) error {
+		worker, err := worker.WithAppleRevocation(AppleRevocationConfig{CurrentVersion: "v2", Key: key})
+		if err != nil {
+			return err
+		}
+		err = worker.RunPendingDeletions(ctx)
+		if errors.Is(err, ErrAppleRevocationAbandoned) {
+			// Alert the operator. The affected account IDs are in the report.
+			fmt.Println("Apple access may require manual revocation")
+		}
+		return err
+	}
+	_ = run
+}
