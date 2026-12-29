@@ -1227,7 +1227,10 @@ func TestProfileUpgrade(t *testing.T) {
 	name := "  Ada "
 	photo := testPNG(t)
 	results := make(chan error, 2)
-	go func() { _, err := s.SetDisplayName(ctx, g.Token, g.CSRF, &name); results <- err }()
+	go func() {
+		_, err := s.UpdateProfile(ctx, g.Token, g.CSRF, ProfileUpdate{SetDisplayName: true, DisplayName: &name, SetFirstName: true, FirstName: new("Augusta")})
+		results <- err
+	}()
 	go func() {
 		_, err := s.PutPicture(ctx, g.Token, g.CSRF, "image/png", bytes.NewReader(photo))
 		results <- err
@@ -1246,7 +1249,7 @@ func TestProfileUpgrade(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 	export, err := s.ExportProfile(ctx, p.ID)
 	must(t, err)
-	if *export.DisplayName != "Ada" || !bytes.Equal(export.JPEG, data) {
+	if *export.FirstName != "Augusta" || *export.DisplayName != "Ada" || !bytes.Equal(export.JPEG, data) {
 		t.Fatal("inconsistent export")
 	}
 	_, err = s.profiles.ReadPicture(ctx, p.ID, *p.PictureVersion)
@@ -2383,6 +2386,11 @@ func TestIdleSessions(t *testing.T) {
 	_, err = s.Current(ctx, g.Token)
 	expectError(t, err, ErrForbidden)
 	admit = true
+	page, err := s.ListSessions(ctx, g.Token, 64, "")
+	must(t, err)
+	if len(page.Items) != 2 {
+		t.Fatal("missing live sessions")
+	}
 	var untouched bool
 	must(t, pool.QueryRow(ctx, "SELECT bool_and(last_used_at IS NULL) FROM sessions").Scan(&untouched))
 	if !untouched {
@@ -2395,7 +2403,14 @@ func TestIdleSessions(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 	_, err = s.Current(ctx, g.Token)
 	must(t, err)
+	page, err = s.ListSessions(ctx, g.Token, 64, "")
+	must(t, err)
+	if len(page.Items) != 1 || !page.Items[0].Current {
+		t.Fatal("idle session listed")
+	}
 	clock.now = g.ExpiresAt
+	_, err = s.ListSessions(ctx, g.Token, 64, "")
+	expectError(t, err, ErrUnauthorized)
 	_, err = s.Current(ctx, g.Token)
 	expectError(t, err, ErrUnauthorized)
 }
@@ -2688,5 +2703,155 @@ func TestProfileSeedUpgrade(t *testing.T) {
  AND NOT EXISTS(TABLE oidc_returns) AND to_regnamespace('accounts_go_profile_seed_rollback') IS NULL FROM account_profiles`).Scan(&ok))
 	if !ok {
 		t.Fatal("restored a consumed result or erased name")
+	}
+}
+
+func TestLogoutAllExpiryUnderLock(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	pool := database(t)
+	cfg := config(NewPostgres(pool))
+	cfg.IdleTimeout = 10 * time.Minute
+	start := cfg.Clock.Now()
+	var expired atomic.Bool
+	cfg.Clock = snapshotClock(func() time.Time {
+		if expired.Load() {
+			return start.Add(cfg.IdleTimeout)
+		}
+		return start
+	})
+	s, err := New(cfg)
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SELECT id FROM sessions FOR UPDATE")
+	must(t, err)
+	result := make(chan error, 1)
+	go func() { result <- s.LogoutAll(ctx, g.Token, g.CSRF) }()
+	for waiting := false; !waiting; {
+		must(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting))
+	}
+	expired.Store(true)
+	must(t, tx.Commit(ctx))
+	expectError(t, <-result, ErrUnauthorized)
+	expired.Store(false)
+	_, err = s.CurrentPassive(ctx, g.Token)
+	must(t, err)
+}
+
+func TestProfileSeedReturn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	store := NewPostgres(pool).(OIDCReturnStore)
+	clock := config(NewPostgres(pool)).Clock
+	now := clock.Now()
+	create := func(verified bool) OIDCReturn {
+		t.Helper()
+		id, err := uuid.NewV7()
+		must(t, err)
+		a := OIDCAttempt{Provider: "demo", Issuer: "https://id.example.org", ClientID: "app", RedirectURI: appOrigin + "/return", Kind: "login", Method: "S256", Verifier: new("fixture"), CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), State: sha256.Sum256(id[:])}
+		must(t, store.SaveReturn(ctx, OIDCReturn{Attempt: a, ID: id, Path: "/resume"}, Credential{}, clock, "", Authorization{}))
+		r, err := store.ClaimReturn(ctx, a.Provider, a.State, a.Browser, now)
+		must(t, err)
+		r.Identity = Identity{a.Issuer, "person"}
+		r.Phase, r.Email, r.EmailVerified = "ready", factorEmail, verified
+		r.ProfileSeed = &ProfileSeed{GivenName: new(" Ada "), FamilyName: new("  "), Name: new("Ada L"), PictureURL: new("https://images.example.org/p")}
+		must(t, store.FinishReturn(ctx, r, now))
+		found, err := store.FindReturn(ctx, id, a.Browser, now)
+		must(t, err)
+		return found
+	}
+	if create(false).ProfileSeed != nil {
+		t.Fatal("unverified seed")
+	}
+	r := create(true)
+	seed := r.ProfileSeed
+	if seed == nil || *seed.GivenName != "Ada" || seed.FamilyName != nil || *seed.Name != "Ada L" || seed.PictureURL == nil {
+		t.Fatal("seed round trip")
+	}
+	_, err := store.FindReturn(ctx, r.ID, r.Attempt.Browser, now.Add(time.Minute))
+	expectError(t, err, ErrUnauthorized)
+	must(t, store.TakeReturn(ctx, r, now))
+	expectError(t, store.TakeReturn(ctx, r, now), ErrUnauthorized)
+	_, err = store.FindReturn(ctx, r.ID, r.Attempt.Browser, now)
+	expectError(t, err, ErrUnauthorized)
+	create(true)
+	now = now.Add(time.Minute)
+	create(false)
+	var count int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM oidc_returns WHERE seed_name IS NOT NULL").Scan(&count))
+	if count != 0 {
+		t.Fatal("expired seed retained")
+	}
+}
+
+func TestSeedIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := database(t)
+	store := NewPostgres(pool)
+	s, err := New(config(store))
+	must(t, err)
+	s, err = s.WithProfiles(selfOnly)
+	must(t, err)
+	identity := Identity{"https://id.example.org", "person"}
+	prepared := PrepareProfileSeed(ProfileSeed{GivenName: new(" Ada "), FamilyName: new("Byron")}, "image/png", bytes.NewReader(testPNG(t)))
+	if prepared.PictureVersion == nil || prepared.PictureVersion.Version() != 7 || !bytes.HasPrefix(prepared.JPEG, []byte{0xff, 0xd8}) {
+		t.Fatal("unnormalized picture")
+	}
+	var calls atomic.Int32
+	create := func(email string, fail bool) error {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		c := Credential{Account: Account{id, email}, EmailKey: email}
+		_, err = s.issue(ctx, false, c, func(ctx context.Context, c Credential, g Session) error {
+			return store.(SeedIdentityStore).CreateIdentityWithSeed(ctx, c, identity, email, g, prepared, func(ctx context.Context, tx pgx.Tx, a Account) error {
+				calls.Add(1)
+				var first string
+				if err := tx.QueryRow(ctx, "SELECT first_name FROM account_profiles WHERE account_id=$1", a.ID).Scan(&first); err != nil {
+					return err
+				}
+				if first != "Ada" || fail {
+					return ErrForbidden
+				}
+				return nil
+			})
+		})
+		return err
+	}
+	expectError(t, create(factorEmail, true), ErrForbidden)
+	_, err = store.Find(ctx, factorEmail)
+	expectError(t, err, ErrUnauthorized)
+	results := make(chan error, 2)
+	for _, email := range []string{factorEmail, "other@example.org"} {
+		go func() { results <- create(email, false) }()
+	}
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	must(t, a)
+	expectError(t, b, ErrUnauthorized)
+	if calls.Load() != 2 {
+		t.Fatal("hook ran on a lost race")
+	}
+	g, err := s.SignInVerifiedIdentity(ctx, VerifiedIdentity{Identity: identity})
+	must(t, err)
+	p, err := s.Profile(ctx, g.Token)
+	must(t, err)
+	if p.Label() != "Ada Byron" || *p.PictureVersion != *prepared.PictureVersion {
+		t.Fatal("later login changed profile")
+	}
+	jpeg, err := s.Picture(ctx, g.Token, p.ID, *p.PictureVersion)
+	must(t, err)
+	if !bytes.Equal(jpeg, prepared.JPEG) {
+		t.Fatal("changed picture")
 	}
 }

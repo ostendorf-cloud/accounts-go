@@ -953,20 +953,27 @@ func (q *Queries) EraseTotpRecoveryCodes(ctx context.Context, accountID uuid.UUI
 }
 
 const exportProfile = `-- name: ExportProfile :one
-SELECT p.display_name,p.picture
+SELECT p.display_name,p.first_name,p.last_name,p.picture
 FROM public.accounts a LEFT JOIN public.account_profiles p ON a.id=p.account_id
 WHERE a.id=$1 AND a.deleted_at IS NULL
 `
 
 type ExportProfileRow struct {
 	DisplayName *string
+	FirstName   *string
+	LastName    *string
 	Picture     []byte
 }
 
 func (q *Queries) ExportProfile(ctx context.Context, id uuid.UUID) (ExportProfileRow, error) {
 	row := q.db.QueryRow(ctx, exportProfile, id)
 	var i ExportProfileRow
-	err := row.Scan(&i.DisplayName, &i.Picture)
+	err := row.Scan(
+		&i.DisplayName,
+		&i.FirstName,
+		&i.LastName,
+		&i.Picture,
+	)
 	return i, err
 }
 
@@ -1038,7 +1045,8 @@ func (q *Queries) Find(ctx context.Context, emailKey string) (FindRow, error) {
 
 const findReturn = `-- name: FindReturn :one
 SELECT state_hash, config_hash, session_hash, provider_id, landing_path, kind, phase,
-       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline, refresh_key_version, refresh_ciphertext
+       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline, refresh_key_version, refresh_ciphertext,
+       seed_given_name,seed_family_name,seed_name,seed_picture_url
 FROM public.oidc_returns
 WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND phase IN ('ready','refused','failed')
 `
@@ -1068,6 +1076,10 @@ type FindReturnRow struct {
 	Deadline          time.Time
 	RefreshKeyVersion *string
 	RefreshCiphertext []byte
+	SeedGivenName     *string
+	SeedFamilyName    *string
+	SeedName          *string
+	SeedPictureUrl    *string
 }
 
 func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (FindReturnRow, error) {
@@ -1092,13 +1104,19 @@ func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (FindRet
 		&i.Deadline,
 		&i.RefreshKeyVersion,
 		&i.RefreshCiphertext,
+		&i.SeedGivenName,
+		&i.SeedFamilyName,
+		&i.SeedName,
+		&i.SeedPictureUrl,
 	)
 	return i, err
 }
 
 const finishReturn = `-- name: FinishReturn :execrows
 UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,refresh_key_version=$7,refresh_ciphertext=$8,email_verified=$9,
-expires_at=least(deadline,$10::timestamptz)
+seed_given_name=$10,seed_family_name=$11,
+seed_name=$12,seed_picture_url=$13,
+expires_at=least(deadline,$14::timestamptz)
 WHERE id=$1 AND phase='verifying' AND expires_at>$6
 `
 
@@ -1112,6 +1130,10 @@ type FinishReturnParams struct {
 	RefreshKeyVersion *string
 	RefreshCiphertext []byte
 	EmailVerified     bool
+	SeedGivenName     *string
+	SeedFamilyName    *string
+	SeedName          *string
+	SeedPictureUrl    *string
 	RetrieveUntil     time.Time
 }
 
@@ -1126,6 +1148,10 @@ func (q *Queries) FinishReturn(ctx context.Context, arg FinishReturnParams) (int
 		arg.RefreshKeyVersion,
 		arg.RefreshCiphertext,
 		arg.EmailVerified,
+		arg.SeedGivenName,
+		arg.SeedFamilyName,
+		arg.SeedName,
+		arg.SeedPictureUrl,
 		arg.RetrieveUntil,
 	)
 	if err != nil {
@@ -1522,6 +1548,36 @@ func (q *Queries) InsertAPIKey(ctx context.Context, arg InsertAPIKeyParams) erro
 		arg.TokenHash,
 		arg.CreatedAt,
 		arg.ExpiresAt,
+	)
+	return err
+}
+
+const insertProfile = `-- name: InsertProfile :exec
+INSERT INTO public.account_profiles (id,account_id,display_name,first_name,last_name,picture,picture_version,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)
+`
+
+type InsertProfileParams struct {
+	ID             uuid.UUID
+	AccountID      uuid.UUID
+	DisplayName    *string
+	FirstName      *string
+	LastName       *string
+	Picture        []byte
+	PictureVersion pgtype.UUID
+	CreatedAt      time.Time
+}
+
+func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) error {
+	_, err := q.db.Exec(ctx, insertProfile,
+		arg.ID,
+		arg.AccountID,
+		arg.DisplayName,
+		arg.FirstName,
+		arg.LastName,
+		arg.Picture,
+		arg.PictureVersion,
+		arg.CreatedAt,
 	)
 	return err
 }
@@ -2703,7 +2759,7 @@ func (q *Queries) ReadPicture(ctx context.Context, arg ReadPictureParams) ([]byt
 }
 
 const readProfile = `-- name: ReadProfile :one
-SELECT a.id,a.email,p.display_name,p.picture_version
+SELECT a.id,a.email,p.display_name,p.first_name,p.last_name,p.picture_version
 FROM public.accounts a LEFT JOIN public.account_profiles p ON a.id=p.account_id
 WHERE a.id=$1 AND a.deleted_at IS NULL
 `
@@ -2712,6 +2768,8 @@ type ReadProfileRow struct {
 	ID             uuid.UUID
 	Email          string
 	DisplayName    *string
+	FirstName      *string
+	LastName       *string
 	PictureVersion pgtype.UUID
 }
 
@@ -2722,6 +2780,8 @@ func (q *Queries) ReadProfile(ctx context.Context, id uuid.UUID) (ReadProfileRow
 		&i.ID,
 		&i.Email,
 		&i.DisplayName,
+		&i.FirstName,
+		&i.LastName,
 		&i.PictureVersion,
 	)
 	return i, err
@@ -3098,29 +3158,6 @@ func (q *Queries) SaveDeletionChallenge(ctx context.Context, arg SaveDeletionCha
 	return err
 }
 
-const saveDisplayName = `-- name: SaveDisplayName :exec
-INSERT INTO public.account_profiles (id,account_id,display_name,created_at,updated_at)
-VALUES ($1,$2,$3,$4,$4)
-ON CONFLICT (account_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=EXCLUDED.updated_at
-`
-
-type SaveDisplayNameParams struct {
-	ID          uuid.UUID
-	AccountID   uuid.UUID
-	DisplayName *string
-	CreatedAt   time.Time
-}
-
-func (q *Queries) SaveDisplayName(ctx context.Context, arg SaveDisplayNameParams) error {
-	_, err := q.db.Exec(ctx, saveDisplayName,
-		arg.ID,
-		arg.AccountID,
-		arg.DisplayName,
-		arg.CreatedAt,
-	)
-	return err
-}
-
 const saveEmailSignIn = `-- name: SaveEmailSignIn :execrows
 INSERT INTO public.email_sign_ins AS old
 (id,email_key,email,account_id,proposed_id,token_hash,created_at,updated_at,expires_at)
@@ -3402,6 +3439,43 @@ func (q *Queries) SavePicture(ctx context.Context, arg SavePictureParams) error 
 	return err
 }
 
+const saveProfile = `-- name: SaveProfile :exec
+INSERT INTO public.account_profiles AS p (id,account_id,display_name,first_name,last_name,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6)
+ON CONFLICT (account_id) DO UPDATE SET
+display_name=CASE WHEN $7::boolean THEN EXCLUDED.display_name ELSE p.display_name END,
+first_name=CASE WHEN $8::boolean THEN EXCLUDED.first_name ELSE p.first_name END,
+last_name=CASE WHEN $9::boolean THEN EXCLUDED.last_name ELSE p.last_name END,
+updated_at=EXCLUDED.updated_at
+`
+
+type SaveProfileParams struct {
+	ID          uuid.UUID
+	AccountID   uuid.UUID
+	DisplayName *string
+	FirstName   *string
+	LastName    *string
+	CreatedAt   time.Time
+	SetDisplay  bool
+	SetFirst    bool
+	SetLast     bool
+}
+
+func (q *Queries) SaveProfile(ctx context.Context, arg SaveProfileParams) error {
+	_, err := q.db.Exec(ctx, saveProfile,
+		arg.ID,
+		arg.AccountID,
+		arg.DisplayName,
+		arg.FirstName,
+		arg.LastName,
+		arg.CreatedAt,
+		arg.SetDisplay,
+		arg.SetFirst,
+		arg.SetLast,
+	)
+	return err
+}
+
 const saveReturn = `-- name: SaveReturn :exec
 INSERT INTO public.oidc_returns(id,state_hash,browser_hash,config_hash,session_hash,provider_id,landing_path,kind,phase,operation,account_id,session_id,created_at,updated_at,deadline,expires_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11,$12,$12,$13,$13)
@@ -3490,6 +3564,93 @@ func (q *Queries) ScopedInvitationPage(ctx context.Context, arg ScopedInvitation
 			&i.ConfirmationHash,
 			&i.ConfirmationExpiresAt,
 			&i.Scope,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sessionCursor = `-- name: SessionCursor :one
+SELECT created_at,id FROM public.sessions
+WHERE account_id=$1 AND sha256(uuid_send(account_id)||uuid_send(id))=$2::bytea
+`
+
+type SessionCursorParams struct {
+	AccountID    uuid.UUID
+	Continuation []byte
+}
+
+type SessionCursorRow struct {
+	CreatedAt time.Time
+	ID        uuid.UUID
+}
+
+func (q *Queries) SessionCursor(ctx context.Context, arg SessionCursorParams) (SessionCursorRow, error) {
+	row := q.db.QueryRow(ctx, sessionCursor, arg.AccountID, arg.Continuation)
+	var i SessionCursorRow
+	err := row.Scan(&i.CreatedAt, &i.ID)
+	return i, err
+}
+
+const sessionPage = `-- name: SessionPage :many
+SELECT created_at,coalesce(last_used_at,created_at)::timestamptz AS last_use,expires_at,
+       (token_hash=$3::bytea)::boolean AS is_current,
+       sha256(uuid_send(account_id)||uuid_send(id))::bytea AS continuation
+FROM public.sessions
+WHERE account_id=$1 AND revoked_at IS NULL AND expires_at>$2
+AND coalesce(last_used_at,created_at)>$4::timestamptz
+AND ($5::boolean OR (created_at,id)<($6::timestamptz,$7::uuid))
+ORDER BY created_at DESC,id DESC LIMIT $8
+`
+
+type SessionPageParams struct {
+	AccountID  uuid.UUID
+	ExpiresAt  time.Time
+	Caller     []byte
+	IdleAfter  time.Time
+	FirstPage  bool
+	BeforeTime time.Time
+	BeforeID   uuid.UUID
+	PageSize   int32
+}
+
+type SessionPageRow struct {
+	CreatedAt    time.Time
+	LastUse      time.Time
+	ExpiresAt    time.Time
+	IsCurrent    bool
+	Continuation []byte
+}
+
+func (q *Queries) SessionPage(ctx context.Context, arg SessionPageParams) ([]SessionPageRow, error) {
+	rows, err := q.db.Query(ctx, sessionPage,
+		arg.AccountID,
+		arg.ExpiresAt,
+		arg.Caller,
+		arg.IdleAfter,
+		arg.FirstPage,
+		arg.BeforeTime,
+		arg.BeforeID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SessionPageRow
+	for rows.Next() {
+		var i SessionPageRow
+		if err := rows.Scan(
+			&i.CreatedAt,
+			&i.LastUse,
+			&i.ExpiresAt,
+			&i.IsCurrent,
+			&i.Continuation,
 		); err != nil {
 			return nil, err
 		}

@@ -153,6 +153,10 @@ func (p postgresStore) CreateIdentity(ctx context.Context, c Credential, i Ident
 }
 
 func (p postgresStore) CreateIdentityWithProfile(ctx context.Context, c Credential, i Identity, email string, s Session, name *string) error {
+	return p.CreateIdentityWithSeed(ctx, c, i, email, s, PreparedProfile{ProfileExport: ProfileExport{DisplayName: name}}, nil)
+}
+
+func (p postgresStore) CreateIdentityWithSeed(ctx context.Context, c Credential, i Identity, email string, s Session, profile PreparedProfile, created func(context.Context, pgx.Tx, Account) error) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		q := p.schema.Queries(tx)
 		n, err := q.CreateAccount(ctx, db.CreateAccountParams{ID: c.ID, Email: c.Email, EmailKey: c.EmailKey, CreatedAt: s.CreatedAt})
@@ -162,13 +166,26 @@ func (p postgresStore) CreateIdentityWithProfile(ctx context.Context, c Credenti
 		if n == 0 {
 			return ErrUnauthorized
 		}
-		if name != nil {
-			if err := saveDisplayName(ctx, q, c.ID, s.CreatedAt, name); err != nil {
+		if err = attach(ctx, q, c.ID, i, email, s.CreatedAt); err != nil {
+			return err
+		}
+		if profile.FirstName != nil || profile.LastName != nil || profile.DisplayName != nil || profile.PictureVersion != nil {
+			id, err := uuid.NewV7()
+			if err != nil {
+				return err
+			}
+			v := db.InsertProfileParams{ID: id, AccountID: c.ID, FirstName: profile.FirstName, LastName: profile.LastName, DisplayName: profile.DisplayName, Picture: profile.JPEG, CreatedAt: s.CreatedAt}
+			if profile.PictureVersion != nil {
+				v.PictureVersion = pgtype.UUID{Bytes: *profile.PictureVersion, Valid: true}
+			}
+			if err = q.InsertProfile(ctx, v); err != nil {
 				return err
 			}
 		}
-		if err = attach(ctx, q, c.ID, i, email, s.CreatedAt); err != nil {
-			return err
+		if created != nil {
+			if err = created(ctx, tx, c.Account); err != nil {
+				return err
+			}
 		}
 		return insert(ctx, q, c.ID, s)
 	})
@@ -306,6 +323,10 @@ func (p postgresStore) FinishReturn(ctx context.Context, r OIDCReturn, now time.
 		if r.Email != "" {
 			v.Email = &r.Email
 			v.EmailVerified = r.EmailVerified
+			if r.Attempt.Kind == "login" && r.EmailVerified && r.ProfileSeed != nil {
+				seed := cleanSeed(*r.ProfileSeed)
+				v.SeedGivenName, v.SeedFamilyName, v.SeedName, v.SeedPictureUrl = seed.GivenName, seed.FamilyName, seed.Name, seed.PictureURL
+			}
 		}
 	}
 	n, err := p.schema.Queries(p.pool).FinishReturn(ctx, v)
@@ -322,6 +343,10 @@ func (p postgresStore) FindReturn(ctx context.Context, id uuid.UUID, browser [32
 	}
 	a := OIDCAttempt{State: [32]byte(v.StateHash), Browser: browser, Config: [32]byte(v.ConfigHash), Provider: v.ProviderID, Kind: v.Kind, AccountID: v.AccountID.Bytes, SessionID: v.SessionID.Bytes, CreatedAt: v.CreatedAt, ExpiresAt: v.Deadline}
 	r := OIDCReturn{ID: id, Attempt: a, Path: v.LandingPath, Phase: v.Phase}
+	if v.SeedGivenName != nil || v.SeedFamilyName != nil || v.SeedName != nil || v.SeedPictureUrl != nil {
+		seed := cleanSeed(ProfileSeed{GivenName: v.SeedGivenName, FamilyName: v.SeedFamilyName, Name: v.SeedName, PictureURL: v.SeedPictureUrl})
+		r.ProfileSeed = &seed
+	}
 	if v.RefreshKeyVersion != nil {
 		r.AppleToken = &AppleToken{KeyVersion: *v.RefreshKeyVersion, Ciphertext: v.RefreshCiphertext}
 	}

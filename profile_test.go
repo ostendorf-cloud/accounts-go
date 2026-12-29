@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -41,6 +42,14 @@ func TestDisplayName(t *testing.T) {
 	if p.Label() != p.Email {
 		t.Fatal("lost domain")
 	}
+	p.LastName = new("Lovelace")
+	if p.Label() != "Lovelace" {
+		t.Fatal("family name alone")
+	}
+	p.FirstName = new("Ada")
+	if p.Label() != "Ada Lovelace" {
+		t.Fatal("joined name")
+	}
 	p.DisplayName = &limit
 	if p.Label() != limit {
 		t.Fatal("lost name")
@@ -70,5 +79,19 @@ func TestProfileConfiguration(t *testing.T) {
 	expectError(t, err, ErrInvalid)
 	if base.profiles != nil {
 		t.Fatal("modified original")
+	}
+}
+
+func TestOptionalSeedFields(t *testing.T) {
+	t.Parallel()
+	seed := ProfileSeed{GivenName: new(" 吉 "), FamilyName: new(strings.Repeat("吉", 101)), Name: new(" \t"), PictureURL: new("https://example.org/a?signature=private")}
+	p := PrepareProfileSeed(seed, "image/png", strings.NewReader("invalid"))
+	if *p.FirstName != "吉" || p.LastName != nil || p.DisplayName != nil || p.PictureVersion != nil || p.JPEG != nil || cleanSeed(seed).PictureURL != nil {
+		t.Fatal("invalid seed field affected another")
+	}
+	data, err := json.Marshal(OIDCReturn{ProfileSeed: &seed})
+	must(t, err)
+	if strings.Contains(string(data), "ProfileSeed") || strings.Contains(string(data), "private") {
+		t.Fatal("exposed seed")
 	}
 }

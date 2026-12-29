@@ -375,7 +375,8 @@ type ProfileIdentityStore interface {
 // OIDCReturn holds the binding and verified outcome for a single browser trip.
 // SessionHash is zero when login began without a session cookie.
 type OIDCReturn struct {
-	AppleToken *AppleToken `json:"-"`
+	ProfileSeed *ProfileSeed `json:"-"`
+	AppleToken  *AppleToken  `json:"-"`
 	// EmailVerified records provider proof for Email, separate from mailbox verification.
 	EmailVerified bool
 	ID            uuid.UUID
@@ -523,4 +524,35 @@ type MobileResult struct {
 	SessionID                  uuid.UUID
 	SessionHash                [32]byte
 	AccessExpiresAt, ExpiresAt time.Time
+}
+
+// SessionManagementStore reads live sessions in one passive snapshot and
+// rechecks the caller under lock before revoking the owner's sessions.
+type SessionManagementStore interface {
+	SessionSnapshot(context.Context, uuid.UUID, [32]byte, Clock, time.Duration, int32, []byte) (SessionPage, error)
+	RevokeSessions(context.Context, Credential, [32]byte, Clock, time.Duration) error
+}
+
+// ProfileUpdateStore saves only present fields and reads back under the
+// same account and session locks as SaveDisplayName.
+type ProfileUpdateStore interface {
+	SaveProfile(context.Context, Credential, [32]byte, Clock, ProfileUpdate) (Profile, error)
+}
+
+// ProfileSeed contains optional presentation claims from a verified login.
+// A picture URL still requires independent source approval by the adapter.
+type ProfileSeed struct {
+	GivenName  *string `json:"-"`
+	FamilyName *string `json:"-"`
+	Name       *string `json:"-"`
+	PictureURL *string `json:"-"`
+}
+
+func (ProfileSeed) String() string { return "[profile seed]" }
+
+// SeedIdentityStore creates an admitted account after spending the return.
+// The optional callback may only do database work in the supplied transaction.
+// Never invoke it on an existing login, link, proof or race fallback.
+type SeedIdentityStore interface {
+	CreateIdentityWithSeed(context.Context, Credential, Identity, string, Session, PreparedProfile, func(context.Context, pgx.Tx, Account) error) error
 }

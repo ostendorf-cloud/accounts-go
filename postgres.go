@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -866,5 +867,58 @@ func (p postgresStore) DeleteAsOperator(ctx context.Context, id uuid.UUID, clock
 			return err
 		}
 		return disableAccount(ctx, q, id, clock.Now().UTC())
+	})
+}
+
+func (p postgresStore) SessionSnapshot(ctx context.Context, id uuid.UUID, h [32]byte, clock Clock, idle time.Duration, limit int32, after []byte) (SessionPage, error) {
+	page := SessionPage{Items: []SessionInfo{}}
+	err := pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		q := p.schema.Queries(tx)
+		now := clock.Now()
+		arg := db.SessionPageParams{AccountID: id, ExpiresAt: now, Caller: h[:], FirstPage: len(after) == 0, PageSize: limit + 1}
+		if idle > 0 {
+			arg.IdleAfter = now.Add(-idle)
+		}
+		caller, err := q.ActiveSession(ctx, db.ActiveSessionParams{TokenHash: h[:], ExpiresAt: now, IdleAfter: arg.IdleAfter})
+		if err != nil {
+			return lookupError(err)
+		}
+		if caller.ID != id {
+			return ErrUnauthorized
+		}
+		if !arg.FirstPage {
+			boundary, err := q.SessionCursor(ctx, db.SessionCursorParams{AccountID: id, Continuation: after})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrInvalid
+			}
+			if err != nil {
+				return err
+			}
+			arg.BeforeTime, arg.BeforeID = boundary.CreatedAt, boundary.ID
+		}
+		rows, err := q.SessionPage(ctx, arg)
+		if err != nil {
+			return err
+		}
+		if len(rows) > int(limit) {
+			rows = rows[:limit]
+			page.NextCursor = hex.EncodeToString(rows[limit-1].Continuation)
+		}
+		for _, r := range rows {
+			page.Items = append(page.Items, SessionInfo{CreatedAt: r.CreatedAt.UTC(), LastUsedAt: r.LastUse.UTC(), ExpiresAt: r.ExpiresAt.UTC(), Current: r.IsCurrent})
+		}
+		return nil
+	})
+	return page, err
+}
+
+func (p postgresStore) RevokeSessions(ctx context.Context, c Credential, h [32]byte, clock Clock, idle time.Duration) error {
+	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
+		if idle > 0 {
+			if _, err := q.ActiveSession(ctx, db.ActiveSessionParams{TokenHash: h[:], ExpiresAt: now, IdleAfter: now.Add(-idle)}); err != nil {
+				return lookupError(err)
+			}
+		}
+		return q.RevokeAll(ctx, db.RevokeAllParams{AccountID: c.ID, AtTime: now})
 	})
 }

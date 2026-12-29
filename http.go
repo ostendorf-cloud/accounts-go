@@ -165,6 +165,9 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if mobile {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 	}
+	if r.URL.Path == "/v1/sessions" && r.Method == "GET" || r.URL.Path == "/v1/sessions/logout-all" {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	routes := a.routes[r.URL.Path]
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/accounts/"); ok {
 		if id, v, ok := strings.Cut(rest, "/pictures/"); ok && id != "" && v != "" && !strings.ContainsAny(id+v, "/") {
@@ -1211,4 +1214,26 @@ func (a *adapter) ConfirmEmailSignIn(w http.ResponseWriter, r *http.Request, _ a
 		g, err := a.service.ConfirmEmailSignIn(r.Context(), v.Token)
 		a.loginResult(w, g, err, 200)
 	}
+}
+
+func (a *adapter) ListSessions(w http.ResponseWriter, r *http.Request, params api.ListSessionsParams) {
+	if !validPage(r) {
+		failure(w, ErrInvalid)
+		return
+	}
+	limit, cursor := pageValues(params.Limit, params.Cursor)
+	page, err := a.service.ListSessions(r.Context(), cookie(r, a.token), limit, cursor)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	respond(w, 200, page)
+}
+
+func (a *adapter) LogoutAll(w http.ResponseWriter, r *http.Request, _ api.LogoutAllParams) {
+	if r.ContentLength != 0 {
+		failure(w, ErrInvalid)
+		return
+	}
+	a.finish(w, a.service.LogoutAll(r.Context(), cookie(r, a.token), a.proof(r)))
 }

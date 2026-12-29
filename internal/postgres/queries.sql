@@ -402,23 +402,18 @@ WHERE i.account_id=sqlc.arg(account_id) AND (sqlc.arg(first_page)::boolean OR (i
 ORDER BY i.created_at,i.issuer,i.subject LIMIT sqlc.arg(page_size);
 
 -- name: ReadProfile :one
-SELECT a.id,a.email,p.display_name,p.picture_version
+SELECT a.id,a.email,p.display_name,p.first_name,p.last_name,p.picture_version
 FROM public.accounts a LEFT JOIN public.account_profiles p ON a.id=p.account_id
 WHERE a.id=$1 AND a.deleted_at IS NULL;
 
 -- name: ExportProfile :one
-SELECT p.display_name,p.picture
+SELECT p.display_name,p.first_name,p.last_name,p.picture
 FROM public.accounts a LEFT JOIN public.account_profiles p ON a.id=p.account_id
 WHERE a.id=$1 AND a.deleted_at IS NULL;
 
 -- name: ReadPicture :one
 SELECT p.picture FROM public.account_profiles p JOIN public.accounts a ON a.id=p.account_id
 WHERE a.id=$1 AND p.picture_version=$2 AND a.deleted_at IS NULL;
-
--- name: SaveDisplayName :exec
-INSERT INTO public.account_profiles (id,account_id,display_name,created_at,updated_at)
-VALUES ($1,$2,$3,$4,$4)
-ON CONFLICT (account_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=EXCLUDED.updated_at;
 
 -- name: SavePicture :exec
 INSERT INTO public.account_profiles (id,account_id,picture,picture_version,created_at,updated_at)
@@ -436,12 +431,15 @@ RETURNING id,landing_path;
 
 -- name: FinishReturn :execrows
 UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,refresh_key_version=$7,refresh_ciphertext=$8,email_verified=sqlc.arg(email_verified),
+seed_given_name=sqlc.arg(seed_given_name),seed_family_name=sqlc.arg(seed_family_name),
+seed_name=sqlc.arg(seed_name),seed_picture_url=sqlc.arg(seed_picture_url),
 expires_at=least(deadline,sqlc.arg(retrieve_until)::timestamptz)
 WHERE id=$1 AND phase='verifying' AND expires_at>$6;
 
 -- name: FindReturn :one
 SELECT state_hash, config_hash, session_hash, provider_id, landing_path, kind, phase,
-       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline, refresh_key_version, refresh_ciphertext
+       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline, refresh_key_version, refresh_ciphertext,
+       seed_given_name,seed_family_name,seed_name,seed_picture_url
 FROM public.oidc_returns
 WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND phase IN ('ready','refused','failed');
 
@@ -715,3 +713,29 @@ FOR UPDATE;
 -- name: RotateMobileToken :exec
 UPDATE public.mobile_tokens SET rotated_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time)
 WHERE id=$1;
+-- name: SaveProfile :exec
+INSERT INTO public.account_profiles AS p (id,account_id,display_name,first_name,last_name,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6)
+ON CONFLICT (account_id) DO UPDATE SET
+display_name=CASE WHEN sqlc.arg(set_display)::boolean THEN EXCLUDED.display_name ELSE p.display_name END,
+first_name=CASE WHEN sqlc.arg(set_first)::boolean THEN EXCLUDED.first_name ELSE p.first_name END,
+last_name=CASE WHEN sqlc.arg(set_last)::boolean THEN EXCLUDED.last_name ELSE p.last_name END,
+updated_at=EXCLUDED.updated_at;
+
+-- name: SessionCursor :one
+SELECT created_at,id FROM public.sessions
+WHERE account_id=$1 AND sha256(uuid_send(account_id)||uuid_send(id))=sqlc.arg(continuation)::bytea;
+
+-- name: SessionPage :many
+SELECT created_at,coalesce(last_used_at,created_at)::timestamptz AS last_use,expires_at,
+       (token_hash=sqlc.arg(caller)::bytea)::boolean AS is_current,
+       sha256(uuid_send(account_id)||uuid_send(id))::bytea AS continuation
+FROM public.sessions
+WHERE account_id=$1 AND revoked_at IS NULL AND expires_at>$2
+AND coalesce(last_used_at,created_at)>sqlc.arg(idle_after)::timestamptz
+AND (sqlc.arg(first_page)::boolean OR (created_at,id)<(sqlc.arg(before_time)::timestamptz,sqlc.arg(before_id)::uuid))
+ORDER BY created_at DESC,id DESC LIMIT sqlc.arg(page_size);
+
+-- name: InsertProfile :exec
+INSERT INTO public.account_profiles (id,account_id,display_name,first_name,last_name,picture,picture_version,created_at,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8);

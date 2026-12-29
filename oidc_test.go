@@ -857,6 +857,17 @@ func TestMicrosoftPolicyChange(t *testing.T) {
 	open, f := testProvider(t, deleting(t, base), tenantIssuer("common"))
 	g, err := f.login(t, open)
 	must(t, err)
+	const accountURL = "https://example.org/account"
+	for _, issuer := range []string{tenantIssuer("common"), tenantIssuer(tenantID)} {
+		configured, err := open.WithProviderAccountURLs(map[string]string{issuer: accountURL})
+		must(t, err)
+		methods, err := configured.AccountSignInMethods(ctx, g.Token, 1, "")
+		must(t, err)
+		dest := methods.Identities.Items[0].AccountUrl
+		if (dest != nil) != (issuer == tenantIssuer(tenantID)) || dest != nil && *dest != accountURL {
+			t.Fatal("tenant account destination")
+		}
+	}
 	key := fixture(g.Account.ID)
 	must(t, enrollKey(t, open, g, key))
 	c := f.config
@@ -1278,4 +1289,35 @@ func TestIdentityLoopbackHTTP(t *testing.T) {
 	provider.Issuer, provider.RedirectURI = appOrigin, "http://localhost:9000/v1/oidc/dev/callback"
 	_, err = s.WithOIDC(t.Context(), "__Host-oidc", provider)
 	expectError(t, err, ErrInvalid)
+}
+
+func TestProviderAccountURLs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, err := New(config(NewPostgres(database(t))))
+	must(t, err)
+	const issuer = "https://id.example.org"
+	const dest = issuer + "/account"
+	for _, bad := range []string{"", "/relative", "http://id.example.org", "https:///missing", "https://user@id.example.org", dest + "?", dest + "#fragment", dest + "?key=value", dest + strings.Repeat("x", 2049)} {
+		_, err = s.WithProviderAccountURLs(map[string]string{issuer: bad})
+		expectError(t, err, ErrInvalid)
+	}
+	g, err := s.SignInVerifiedIdentity(ctx, VerifiedIdentity{Identity: Identity{issuer, "person"}, Email: factorEmail})
+	must(t, err)
+	urls := map[string]string{issuer: dest}
+	configured, err := s.WithProviderAccountURLs(urls)
+	must(t, err)
+	delete(urls, issuer)
+	if _, ok := s.ProviderAccountURL(issuer); ok {
+		t.Fatal("changed original service")
+	}
+	if _, ok := configured.ProviderAccountURL(issuer + "/"); ok {
+		t.Fatal("nonexact match")
+	}
+	page, err := configured.AccountSignInMethods(ctx, g.Token, 1, "")
+	must(t, err)
+	item := page.Identities.Items[0]
+	if item.Provider != nil || item.AccountUrl == nil || *item.AccountUrl != dest {
+		t.Fatal("external account destination")
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/mail"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -59,6 +60,7 @@ type Config struct {
 // Service manages accounts and sessions. Use New to construct one.
 type Service struct {
 	mobile      map[string][]string
+	accountURLs map[string]string
 	invitations *invitationService
 	profiles    *profileService
 	policy      SignInPolicy
@@ -376,6 +378,17 @@ func (s *Service) SignInMethods() OfferedMethods {
 	return out
 }
 
+func pageDigest(limit int32, cursor string) ([]byte, error) {
+	if limit < 1 || limit > maxPasskeyPage || cursor != "" && len(cursor) != 64 {
+		return nil, ErrInvalid
+	}
+	after, err := hex.DecodeString(cursor)
+	if err != nil || cursor != strings.ToLower(cursor) {
+		return nil, ErrInvalid
+	}
+	return after, nil
+}
+
 // AccountSignInMethods returns a snapshot. Use a limit of 1 to 64 and
 // an empty cursor for the first page. Removability can change before unlink.
 func (s *Service) AccountSignInMethods(ctx context.Context, token string, limit int32, cursor string) (AccountMethods, error) {
@@ -384,12 +397,9 @@ func (s *Service) AccountSignInMethods(ctx context.Context, token string, limit 
 
 func (s *Service) accountSignInMethods(ctx context.Context, auth accountAuth, limit int32, cursor string) (AccountMethods, error) {
 	var out AccountMethods
-	if limit < 1 || limit > maxPasskeyPage || cursor != "" && len(cursor) != 64 {
-		return out, ErrInvalid
-	}
-	after, err := hex.DecodeString(cursor)
-	if err != nil || cursor != strings.ToLower(cursor) {
-		return out, ErrInvalid
+	after, err := pageDigest(limit, cursor)
+	if err != nil {
+		return out, err
 	}
 	c, h, err := auth(ctx)
 	if err != nil {
@@ -406,6 +416,9 @@ func (s *Service) accountSignInMethods(ctx context.Context, auth accountAuth, li
 	out.Identities.Items = make([]api.LinkedIdentity, 0, len(m.Links))
 	for _, link := range m.Links {
 		item := api.LinkedIdentity{Subject: link.Subject, Email: link.Email, LinkedAt: link.LinkedAt.UTC()}
+		if destination, ok := s.ProviderAccountURL(link.Issuer); ok {
+			item.AccountUrl = &destination
+		}
 		if p := s.oidc.providerFor(link.Issuer); p != nil {
 			if p.alias() {
 				item.Issuer = &link.Issuer
@@ -417,4 +430,63 @@ func (s *Service) accountSignInMethods(ctx context.Context, auth accountAuth, li
 		out.Identities.Items = append(out.Identities.Items, item)
 	}
 	return out, nil
+}
+
+// SessionPage contains only public timestamps and the current-session marker.
+type (
+	SessionPage = api.SessionPage
+	SessionInfo = api.SessionInfo
+)
+
+// ListSessions returns live sessions without refreshing the idle deadline.
+func (s *Service) ListSessions(ctx context.Context, token string, limit int32, cursor string) (SessionPage, error) {
+	store, ok := s.cfg.Store.(SessionManagementStore)
+	after, err := pageDigest(limit, cursor)
+	if !ok || err != nil {
+		return SessionPage{}, ErrInvalid
+	}
+	c, h, err := s.sessionAccount(ctx, token, nil, false)
+	if err != nil {
+		return SessionPage{}, err
+	}
+	return store.SessionSnapshot(ctx, c.ID, h, s.cfg.Clock, s.cfg.IdleTimeout, limit, after)
+}
+
+// LogoutAll ends every local session without revoking API keys.
+func (s *Service) LogoutAll(ctx context.Context, token, csrf string) error {
+	store, ok := s.cfg.Store.(SessionManagementStore)
+	if !ok {
+		return ErrInvalid
+	}
+	c, h, err := s.sessionAccount(ctx, token, &csrf, false)
+	if err != nil {
+		return err
+	}
+	return store.RevokeSessions(ctx, c, h, s.cfg.Clock, s.cfg.IdleTimeout)
+}
+
+var staticDestination = regexp.MustCompile(`^https://([[:alnum:]._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?(/[^?#[:space:][:cntrl:]\\]*)?$`)
+
+func validDestination(raw string) bool {
+	return len(raw) <= 2048 && staticDestination.MatchString(raw) && secureURL(raw)
+}
+
+// WithProviderAccountURLs copies trusted account destinations by exact issuer.
+// No provider discovery or alias expansion takes place.
+func (s *Service) WithProviderAccountURLs(destinations map[string]string) (*Service, error) {
+	next := *s
+	next.accountURLs = make(map[string]string, len(destinations))
+	for issuer, destination := range destinations {
+		if !allowedURL(issuer, s.cfg.AllowLoopbackHTTP) || !validDestination(destination) {
+			return nil, ErrInvalid
+		}
+		next.accountURLs[issuer] = destination
+	}
+	return &next, nil
+}
+
+// ProviderAccountURL looks up a verified linked issuer for a trusted adapter.
+func (s *Service) ProviderAccountURL(issuer string) (string, bool) {
+	dest, ok := s.accountURLs[issuer]
+	return dest, ok
 }

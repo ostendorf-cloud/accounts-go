@@ -889,6 +889,11 @@ type LinkInput struct {
 
 // LinkedIdentity defines model for LinkedIdentity.
 type LinkedIdentity struct {
+	// AccountUrl Configured HTTPS destination for the exact issuer.
+	//
+	// Example: https://example.org/account
+	AccountUrl *string `json:"account_url,omitempty"`
+
 	// Email Example: person@example.com
 	Email *string `json:"email"`
 
@@ -1059,6 +1064,8 @@ type Profile struct {
 	AccountId      openapi_types.UUID  `json:"account_id"`
 	DisplayName    *string             `json:"display_name"`
 	Email          string              `json:"email"`
+	FirstName      *string             `json:"first_name"`
+	LastName       *string             `json:"last_name"`
 	PictureVersion *openapi_types.UUID `json:"picture_version"`
 }
 
@@ -1190,6 +1197,20 @@ type ReturnChallenge struct {
 
 // ReturnChallengeKind Example: credential
 type ReturnChallengeKind string
+
+// SessionInfo defines model for SessionInfo.
+type SessionInfo struct {
+	CreatedAt  time.Time `json:"created_at"`
+	Current    bool      `json:"current"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	LastUsedAt time.Time `json:"last_used_at"`
+}
+
+// SessionPage defines model for SessionPage.
+type SessionPage struct {
+	Items      []SessionInfo `json:"items"`
+	NextCursor string        `json:"next_cursor"`
+}
 
 // SignInProvider defines model for SignInProvider.
 type SignInProvider struct {
@@ -1387,6 +1408,8 @@ type ChangePasswordParams struct {
 // SetDisplayNameJSONBody defines body for SetDisplayName for application/json ContentType.
 type SetDisplayNameJSONBody struct {
 	DisplayName *string `json:"display_name"`
+	FirstName   *string `json:"first_name"`
+	LastName    *string `json:"last_name"`
 }
 
 // SetDisplayNameParams defines parameters for SetDisplayName.
@@ -1570,6 +1593,15 @@ type ResetPasswordParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// ListSessionsParams defines parameters for ListSessions.
+type ListSessionsParams struct {
+	// Limit Maximum number of sessions to return.
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Use the nonempty next_cursor from the previous page.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
 // LoginParams defines parameters for Login.
 type LoginParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
@@ -1584,6 +1616,12 @@ type CompleteLoginParams struct {
 
 // LogoutParams defines parameters for Logout.
 type LogoutParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// LogoutAllParams defines parameters for LogoutAll.
+type LogoutAllParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -2033,6 +2071,9 @@ type ServerInterface interface {
 	// ResetPassword Reset an existing password
 	// (POST /v1/password-resets/confirm)
 	ResetPassword(w http.ResponseWriter, r *http.Request, params ResetPasswordParams)
+	// ListSessions List live local sessions
+	// (GET /v1/sessions)
+	ListSessions(w http.ResponseWriter, r *http.Request, params ListSessionsParams)
 	// Login Sign in
 	// (POST /v1/sessions)
 	Login(w http.ResponseWriter, r *http.Request, params LoginParams)
@@ -2045,6 +2086,9 @@ type ServerInterface interface {
 	// Current Read the current account
 	// (GET /v1/sessions/current)
 	Current(w http.ResponseWriter, r *http.Request)
+	// LogoutAll End all local sessions
+	// (POST /v1/sessions/logout-all)
+	LogoutAll(w http.ResponseWriter, r *http.Request, params LogoutAllParams)
 	// StartOIDC Start provider sign-in
 	// (POST /v1/sessions/oidc/start)
 	StartOIDC(w http.ResponseWriter, r *http.Request, params StartOIDCParams)
@@ -4312,6 +4356,52 @@ func (siw *ServerInterfaceWrapper) ResetPassword(w http.ResponseWriter, r *http.
 	handler.ServeHTTP(w, r)
 }
 
+// ListSessions operation middleware
+func (siw *ServerInterfaceWrapper) ListSessions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListSessionsParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListSessions(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // Login operation middleware
 func (siw *ServerInterfaceWrapper) Login(w http.ResponseWriter, r *http.Request) {
 
@@ -4452,6 +4542,51 @@ func (siw *ServerInterfaceWrapper) Current(w http.ResponseWriter, r *http.Reques
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.Current(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// LogoutAll operation middleware
+func (siw *ServerInterfaceWrapper) LogoutAll(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params LogoutAllParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.LogoutAll(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4770,9 +4905,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/password-resets", wrapper.RequestPasswordReset)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/password-resets/confirm", wrapper.ResetPassword)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts", wrapper.Signup)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/sessions", wrapper.ListSessions)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions", wrapper.Login)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/sessions/current", wrapper.Logout)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/sessions/current", wrapper.Current)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/logout-all", wrapper.LogoutAll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/password", wrapper.ChangePassword)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/complete", wrapper.CompleteLogin)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/totp-enrollments", wrapper.BeginTOTP)

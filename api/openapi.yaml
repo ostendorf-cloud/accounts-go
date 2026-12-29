@@ -481,7 +481,7 @@ paths:
       tags: [Accounts]
       operationId: GetProfile
       summary: Read your profile
-      description: Use the full email when unnamed and render initials locally when there is no picture.
+      description: Prefer display_name, then join first_name and last_name, then use full email and render initials locally when there is no picture.
       security:
         - MobileBearer: []
         - Session: []
@@ -496,6 +496,8 @@ paths:
                 account_id: 01945000-1234-7000-8000-012345678901
                 email: ada@example.org
                 display_name: Ada
+                first_name: Ada
+                last_name: Lovelace
                 picture_version: null
         '401':
           $ref: '#/components/responses/Error'
@@ -509,7 +511,7 @@ paths:
       tags: [Accounts]
       operationId: SetDisplayName
       summary: Set or clear your name
-      description: Supply display_name. Null clears it. Reject controls and trim outer whitespace before counting 1 to 100 code points.
+      description: Supply at least one of display_name, first_name and last_name. Omission preserves a value and null clears it. Duplicate and unknown keys are invalid. Reject controls and trim outer whitespace before counting 1 to 100 code points.
       security:
         - MobileBearer: []
         - Session: []
@@ -524,12 +526,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [display_name]
+              minProperties: 1
               properties:
+                first_name: {type: string, nullable: true}
+                last_name: {type: string, nullable: true}
                 display_name:
                   type: string
                   nullable: true
-            example: {display_name: Ada}
+            example: {first_name: Ada, last_name: Lovelace, display_name: null}
       responses:
         '200':
           description: Current profile. Do not cache.
@@ -540,7 +544,9 @@ paths:
               example:
                 account_id: 01945000-1234-7000-8000-012345678901
                 email: ada@example.org
-                display_name: Ada
+                display_name: null
+                first_name: Ada
+                last_name: Lovelace
                 picture_version: null
         '400':
           $ref: '#/components/responses/Error'
@@ -1664,6 +1670,56 @@ paths:
         '500':
           $ref: '#/components/responses/Error'
   /v1/sessions:
+    get:
+      tags: [Accounts]
+      operationId: listSessions
+      summary: List live local sessions
+      description: Cookie only. Newest first without extending idle time. Times are UTC. Last use defaults to creation. Empty next_cursor ends the list. Invalid pages return 400 invalid, missing or expired sessions 401 unauthorized and denied access 403 forbidden. Allow GET, POST.
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of sessions to return.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 64
+            default: 64
+          example: 10
+        - name: cursor
+          in: query
+          description: Use the nonempty next_cursor from the previous page.
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{64}$'
+          example: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      security:
+        - Session: []
+      responses:
+        '200':
+          description: Private session page.
+          headers:
+            Cache-Control:
+              schema: {type: string, example: 'private, no-store'}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionPage'
+              example:
+                items:
+                  - created_at: '2026-12-01T10:00:00Z'
+                    last_used_at: '2026-12-01T10:00:00Z'
+                    expires_at: '2026-12-02T10:00:00Z'
+                    current: true
+                next_cursor: ''
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
     post:
       tags: [Accounts]
       operationId: Login
@@ -1752,6 +1808,36 @@ paths:
               description: Clear both Lax cookies with Max-Age=0 and past Expires.
               schema:
                 type: string
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/sessions/logout-all:
+    post:
+      tags: [Accounts]
+      operationId: logoutAll
+      summary: End all local sessions
+      description: For example, POST /v1/sessions/logout-all with no body, trusted Origin and matching CSRF cookie and header. Revoke every local session for this account and clear both cookies. Invalid body returns 400 invalid, missing session 401 unauthorized and failed proof 403 forbidden. Allow POST.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '204':
+          description: All local sessions revoked.
+          headers:
+            Cache-Control:
+              schema: {type: string, example: 'private, no-store'}
+            Set-Cookie:
+              description: Clear both Lax cookies with Max-Age=0 and past Expires.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -2757,6 +2843,8 @@ components:
         account_id: {type: string, format: uuid}
         email: {type: string}
         display_name: {type: string, nullable: true, minLength: 1, maxLength: 100}
+        first_name: {type: string, nullable: true, minLength: 1, maxLength: 100}
+        last_name: {type: string, nullable: true, minLength: 1, maxLength: 100}
         picture_version: {type: string, format: uuid, nullable: true}
     SignInProvider:
       type: object
@@ -2799,10 +2887,28 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SignInProvider'
+    SessionPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionInfo'
+        next_cursor: {type: string}
+    SessionInfo:
+      type: object
+      required: [created_at, last_used_at, expires_at, current]
+      properties:
+        created_at: {type: string, format: date-time}
+        last_used_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        current: {type: boolean}
     LinkedIdentity:
       type: object
       required: [provider, subject, email, linked_at, removable]
       properties:
+        account_url: {type: string, format: uri, description: Configured HTTPS destination for the exact issuer., example: https://example.org/account}
         provider:
           nullable: true
           allOf:
