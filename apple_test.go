@@ -202,7 +202,10 @@ func appleFlow(t *testing.T, s *Service, f *testIssuer, redirect bool, kind stri
 		csrf = &g.CSRF
 	}
 	var op CredentialOperation
-	if kind == "credential" {
+	switch kind {
+	case "link":
+		op = LinkOIDC
+	case "credential":
 		op = ChangePassword
 	}
 	start, _, err := s.startProvider(ctx, "demo", g.Token, csrf, kind, op, CredentialProof{}, attempt, input)
