@@ -100,6 +100,7 @@ func (s *Service) ValidateMobileAuthorization(v MobileAuthorization) error {
 }
 
 func (s *Service) mobileRequest(ctx context.Context, m MobileRequest) (MobileResult, error) {
+	m.FreshAuthMaxAge = s.cfg.FreshAuthMaxAge
 	m.Admit = s.cfg.Admit
 	m.Clock = s.cfg.Clock
 	m.IdleTimeout = s.cfg.IdleTimeout

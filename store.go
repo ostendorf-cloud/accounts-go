@@ -509,13 +509,16 @@ const (
 
 // MobileRequest contains only digests and public metadata. Challenge is
 // the decoded S256 value on authorization and the verifier hash on exchange.
+// Only MobileAuthorize requires unexpired sign-in proof for the browser
+// session aged zero through FreshAuthMaxAge after checking CSRF under lock.
+// Otherwise return ErrFreshAuthenticationRequired.
 // Registered runs under lock. Lifetime caps new families.
 type MobileRequest struct {
 	Operation                                     MobileOperation
 	Input, CSRF, Challenge, Code, Access, Refresh [32]byte
 	ClientID, RedirectURI                         string
 	Clock                                         Clock
-	IdleTimeout, Lifetime                         time.Duration
+	IdleTimeout, Lifetime, FreshAuthMaxAge        time.Duration
 	Registered                                    func(string) bool
 	Admit                                         func(context.Context, Account) bool
 }

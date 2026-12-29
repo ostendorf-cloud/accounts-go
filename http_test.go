@@ -2998,3 +2998,42 @@ func TestProfileNamesHTTP(t *testing.T) {
 		t.Fatal("wrong export")
 	}
 }
+
+func TestMobileFreshSignIn(t *testing.T) {
+	ctx := t.Context()
+	pool := database(t)
+	cfg := config(NewPostgres(pool))
+	cfg.FreshAuthMaxAge = time.Minute
+	base, err := New(cfg)
+	must(t, err)
+	s := mobileService(t, base)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	c := cfg.Clock.(*clock)
+	c.now = c.now.Add(time.Minute)
+	grant := mobileCode(t, s, g)
+	c.now = c.now.Add(time.Microsecond)
+	mobileCall(t, s, "POST", mobileTokens, nil, grant, 200, "", nil)
+	input, _ := mobileInput()
+	wrong := g
+	wrong.CSRF = session.New()
+	mobileCall(t, s, "POST", mobileConfirm, browserHeaders(wrong), input, 403, "forbidden", nil)
+	for _, stmt := range []string{"SELECT 1", "UPDATE credential_authorizations SET expires_at=$1", "UPDATE credential_authorizations SET created_at=$1::timestamptz + interval '1 second', expires_at=$1::timestamptz + interval '1 minute'", "DELETE FROM credential_authorizations"} {
+		var args []any
+		if strings.Contains(stmt, "$1") {
+			args = []any{c.now}
+		}
+		_, err = pool.Exec(ctx, stmt, args...)
+		must(t, err)
+		var callback api.MobileCallback
+		mobileCall(t, s, "POST", mobileConfirm, browserHeaders(g), input, 403, "fresh_authentication_required", &callback)
+		var anyCode bool
+		must(t, pool.QueryRow(ctx, "SELECT EXISTS(TABLE mobile_authorizations)").Scan(&anyCode))
+		if callback.CallbackUrl != "" || anyCode {
+			t.Fatal("issued code without proof")
+		}
+	}
+	g, err = s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	mobileCode(t, s, g)
+}

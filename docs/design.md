@@ -1490,6 +1490,11 @@ attempt key per caller. Mobile admission can use the same pool. Release the
 lookup connection before calling Admit once. Skip revoke and known refresh
 replay. Recheck state and registration under lock and handle replay before
 applying the saved decision. Custom stores implement MobileStore.
+For approval only, check the browser session's unexpired full sign-in proof
+under lock against Config.FreshAuthMaxAge (ten minutes by default). Update
+custom stores and positional MobileRequest literals. On HTTP 403
+`fresh_authentication_required`, complete browser sign-in again and repeat
+approval. Exchange and refresh do not require renewed proof.
 Keep only digests, including spent refresh digests through family expiry.
 
 For bearer profile writes, also implement MobileProfileStore. Without it,

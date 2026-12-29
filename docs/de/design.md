@@ -1549,7 +1549,13 @@ Löschung bleiben im Browser. Begrenze Versuche unter `mobile` pro Aufrufer.
 Gib die Verbindung vor dem einmaligen Aufruf von Admit frei. Admit darf
 denselben Pool nutzen. Überspringe Admit bei Widerruf und bekannter
 Wiederverwendung. Prüfe Zustand und Registrierung unter Sperre und behandle
-Wiederverwendung vor der gespeicherten Entscheidung. Eigene Speicher implementieren MobileStore. Speichere nur
+Wiederverwendung vor der gespeicherten Entscheidung. Eigene Speicher implementieren MobileStore.
+Prüfe nur bei der Zustimmung unter Sperre den gültigen Nachweis der vollen
+Browseranmeldung anhand von Config.FreshAuthMaxAge (Standard zehn Minuten).
+Passe eigene Speicher und positionale MobileRequest-Literale an. Nach HTTP
+403 `fresh_authentication_required` erneut vollständig im Browser anmelden
+und die Zustimmung wiederholen. Zum Einlösen und Erneuern ist kein neuer
+Nachweis nötig. Speichere nur
 Hashwerte. Bewahre auch die der verbrauchten Refresh-Tokens bis zum Ende
 der Sitzung auf.
 

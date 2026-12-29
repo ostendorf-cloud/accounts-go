@@ -86,6 +86,11 @@ func (p postgresStore) ApplyMobile(ctx context.Context, m MobileRequest) (Mobile
 			replay = m.Operation == MobileRotate
 			return q.Revoke(ctx, db.RevokeParams{TokenHash: live.TokenHash, AtTime: now})
 		}
+		if m.Operation == MobileAuthorize {
+			if err := requireRecentSignIn(ctx, q, c.ID, owner.SessionID, now, m.FreshAuthMaxAge); err != nil {
+				return err
+			}
+		}
 		if !admitted {
 			return ErrForbidden
 		}
