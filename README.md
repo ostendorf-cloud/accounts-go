@@ -179,3 +179,4 @@ first and use `/v1/accounts/current/oidc/start` with the CSRF header.
 
 See [provider setup](docs/design.md#openid-connect) for Google, Microsoft,
 Apple and generic issuers such as Keycloak. Keep calendar consent separate.
+Enable [Apple revocation](docs/design.md#apple-revocation) to revoke access during account deletion.
