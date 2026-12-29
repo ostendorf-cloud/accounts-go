@@ -23,11 +23,14 @@ import (
 
 // PasskeyConfig identifies one relying party and its trusted HTTPS origins.
 type PasskeyConfig struct {
+	// RequireUserVerification rejects assertions without user verification.
+	RequireUserVerification       bool
 	RPID, DisplayName, CookieName string
 	Origins                       []string
 }
 
 type passkeyService struct {
+	required bool
 	*webauthn.WebAuthn
 	PasskeyStore
 	cookie string
@@ -61,7 +64,7 @@ func (s *Service) WithPasskeys(c PasskeyConfig) (*Service, error) {
 		return nil, ErrInvalid
 	}
 	copyService := *s
-	copyService.passkeys = &passkeyService{w, store, c.CookieName}
+	copyService.passkeys = &passkeyService{c.RequireUserVerification, w, store, c.CookieName}
 	return &copyService, nil
 }
 
@@ -324,8 +327,12 @@ func (s *Service) beginAssertion(ctx context.Context, state Ceremony, access Cer
 	if !s.cfg.Allow(ctx, "passkey") {
 		return PasskeyOptions{}, ErrLimited
 	}
+	verification := protocol.VerificationPreferred
+	if s.passkeys.required {
+		verification = protocol.VerificationRequired
+	}
 	options, data, err := s.passkeys.BeginDiscoverableLogin(webauthn.WithLoginOrigin(origin),
-		webauthn.WithUserVerification(protocol.VerificationPreferred))
+		webauthn.WithUserVerification(verification))
 	if err != nil {
 		return PasskeyOptions{}, err
 	}
@@ -375,7 +382,7 @@ func (s *Service) assertion(ctx context.Context, origin string, state Ceremony, 
 		return Credential{}, PasskeyAttempt{}, err
 	}
 	auth := parsed.Response.AuthenticatorData
-	if !bytes.Equal(parsed.Response.UserHandle, c.ID[:]) || !auth.Flags.UserPresent() {
+	if !bytes.Equal(parsed.Response.UserHandle, c.ID[:]) || !auth.Flags.UserPresent() || s.passkeys.required && !auth.Flags.UserVerified() {
 		return Credential{}, PasskeyAttempt{}, ErrUnauthorized
 	}
 	if !s.cfg.Admit(ctx, c.Account) {

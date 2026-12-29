@@ -39,6 +39,8 @@ const (
 // client_secret_basic or client_secret_post. For Apple supply the public
 // key for the ES256 client secret. Never log the secret.
 type OIDCProvider struct {
+	// TrustEmail lets this provider prove the address of a matching invitation at signup.
+	TrustEmail                                    bool
 	MicrosoftTenants                              []string // Optional canonical tenant UUIDs for Microsoft v2.0.
 	DisplayName                                   string
 	Kind                                          string // Optional. Set keycloak for a Keycloak realm.
@@ -462,12 +464,10 @@ func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code str
 	if a.Provider != id || !s.matchesBinding(a, binding) || a.Issuer != p.Issuer || a.ClientID != p.ClientID || a.RedirectURI != p.RedirectURI || !p.usable(s.cfg.Clock.Now()) {
 		return Grant{}, !redirect, ErrUnauthorized
 	}
-	var i Identity
-	var email string
-	var name *string
+	var claims providerResult
 	err = ErrUnauthorized
 	if code != "" && len(code) <= 4096 {
-		i, email, name, err = p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock)
+		claims, err = p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock)
 	}
 	if redirect {
 		result.Attempt.Verifier = nil
@@ -476,9 +476,9 @@ func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code str
 			result.Phase = "refused"
 		}
 		if err == nil {
-			result.Phase, result.Identity = "ready", i
-			if (a.Kind == "login" || a.Kind == "link") && validAddress(email) {
-				result.Email = email
+			result.Phase, result.Identity = "ready", claims.Identity
+			if (a.Kind == "login" || a.Kind == "link") && validAddress(claims.email) {
+				result.Email, result.EmailVerified = claims.email, claims.verified
 			}
 		}
 		return Grant{}, false, s.oidc.returns.FinishReturn(ctx, result, s.cfg.Clock.Now().UTC())
@@ -486,11 +486,12 @@ func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code str
 	if err != nil {
 		return Grant{}, true, ErrUnauthorized
 	}
-	g, err := s.applyIdentity(ctx, a, i, email, name, time.Time{})
+	g, err := s.applyIdentity(ctx, a, claims, time.Time{})
 	return g, true, err
 }
 
-func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, i Identity, email string, name *string, deadline time.Time) (Grant, error) {
+func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, result providerResult, deadline time.Time) (Grant, error) {
+	i, email := result.Identity, result.email
 	if a.Kind == "link" || a.Kind == "deletion" || a.Kind == "credential" {
 		c, err := s.oidc.LinkTarget(ctx, a.AccountID)
 		if err != nil {
@@ -534,30 +535,30 @@ func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, i Identity, 
 	var ref *invitationRef
 	p := s.oidc.providers[a.Provider]
 	if a.Config == invitedBinding(p.binding) || a.Config == invitedBinding(p.returnBinding(s.oidc.landing)) {
-		ref = &invitationRef{kind: "oidc", digest: a.State}
+		ref = &invitationRef{kind: "oidc", digest: a.State, trusted: p.TrustEmail && result.verified}
 	}
-	return s.identityLogin(ctx, i, email, name, deadline, ref)
+	return s.identityLogin(ctx, result, deadline, ref, nil)
 }
 
-func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock) (Identity, string, *string, error) {
+func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock) (providerResult, error) {
 	var opts []oauth2.AuthCodeOption
 	if p.Issuer != appleIssuer {
 		if a.Method != "S256" || a.Verifier == nil || *a.Verifier == "" {
-			return Identity{}, "", nil, ErrUnauthorized
+			return providerResult{}, ErrUnauthorized
 		}
 		opts = append(opts, oauth2.VerifierOption(*a.Verifier))
 	} else if a.Method != "apple" || a.Verifier != nil {
-		return Identity{}, "", nil, ErrUnauthorized
+		return providerResult{}, ErrUnauthorized
 	}
 	// A code is single-use. Never retry an exchange.
 	t, err := p.oauth.Exchange(ctx, code, opts...)
 	if err != nil {
-		return Identity{}, "", nil, ErrUnauthorized
+		return providerResult{}, ErrUnauthorized
 	}
 	raw, _ := t.Extra("id_token").(string)
 	token, err := p.verifier.Verify(ctx, raw)
 	if err != nil || !p.accepts(token.Issuer) || !clock.Now().Before(token.Expiry) || strings.TrimSpace(token.Subject) == "" || strings.ContainsRune(token.Subject, 0) || sha256.Sum256([]byte(token.Nonce)) != a.Nonce {
-		return Identity{}, "", nil, ErrUnauthorized
+		return providerResult{}, ErrUnauthorized
 	}
 	var claims struct {
 		Party  json.RawMessage `json:"azp"`
@@ -565,7 +566,7 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 		Email  json.RawMessage `json:"email"`
 	}
 	if token.Claims(&claims) != nil || p.tenant != "" && tenantIssuer(claims.Tenant) != token.Issuer {
-		return Identity{}, "", nil, ErrUnauthorized
+		return providerResult{}, ErrUnauthorized
 	}
 	if p.tenant != "" {
 		// The OIDC decoder can also match differently capitalized field names.
@@ -575,7 +576,7 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 			Issuer  string `json:"iss"`
 		}
 		if token.Claims(&rawClaims) != nil || jsonv2.Unmarshal(rawClaims, &exact) != nil || exact.Subject != token.Subject || exact.Issuer != token.Issuer {
-			return Identity{}, "", nil, ErrUnauthorized
+			return providerResult{}, ErrUnauthorized
 		}
 	}
 	if a.Kind == "deletion" || a.Kind == "credential" {
@@ -584,12 +585,12 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 		}
 		now := clock.Now()
 		if a.CreatedAt.IsZero() || !now.Before(a.ExpiresAt) || token.Claims(&auth) != nil || auth.Time <= 0 || time.Unix(auth.Time, 0).Before(a.CreatedAt) || auth.Time > now.Unix() {
-			return Identity{}, "", nil, ErrUnauthorized
+			return providerResult{}, ErrUnauthorized
 		}
 	}
 	var party string
 	if (claims.Party != nil || len(token.Audience) > 1) && (json.Unmarshal(claims.Party, &party) != nil || party != p.ClientID) {
-		return Identity{}, "", nil, ErrUnauthorized
+		return providerResult{}, ErrUnauthorized
 	}
 	var email string
 	if json.Unmarshal(claims.Email, &email) != nil {
@@ -599,7 +600,10 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 	if a.Kind == "login" {
 		name = providerDisplayName(token)
 	}
-	return Identity{token.Issuer, token.Subject}, strings.TrimSpace(email), name, nil
+	email = strings.TrimSpace(email)
+	var rawClaims json.RawMessage
+	verified := token.Claims(&rawClaims) == nil && p.verifiedEmail(rawClaims, email)
+	return providerResult{Identity{token.Issuer, token.Subject}, email, name, verified}, nil
 }
 
 func providerDisplayName(token *oidc.IDToken) *string {
@@ -647,8 +651,7 @@ func (s *Service) AttachOIDCIdentity(ctx context.Context, accountID uuid.UUID, i
 		return ErrForbidden
 	}
 	email = strings.TrimSpace(email)
-	if accountID == uuid.Nil || !secureURL(i.Issuer) || !utf8.ValidString(i.Issuer+i.Subject) || strings.TrimSpace(i.Subject) == "" ||
-		strings.ContainsRune(i.Issuer+i.Subject, 0) || email != "" && !validAddress(email) {
+	if accountID == uuid.Nil || !validIdentity(i, email) {
 		return ErrInvalid
 	}
 	// A pending import converts at the next sign-in, which fails once the
@@ -663,23 +666,72 @@ func (s *Service) AttachOIDCIdentity(ctx context.Context, accountID uuid.UUID, i
 	return store.AttachIdentity(ctx, accountID, i, email, s.cfg.Clock.Now().UTC().Truncate(time.Microsecond))
 }
 
-func (s *Service) identityLogin(ctx context.Context, i Identity, email string, name *string, deadline time.Time, ref *invitationRef) (Grant, error) {
+func validIdentity(i Identity, email string) bool {
+	return secureURL(i.Issuer) && utf8.ValidString(i.Issuer+i.Subject) && strings.TrimSpace(i.Subject) != "" &&
+		!strings.ContainsRune(i.Issuer+i.Subject, 0) && (email == "" || validAddress(email))
+}
+
+// VerifiedIdentity is an exact issuer and subject verified by trusted server code.
+type VerifiedIdentity struct {
+	Identity
+	// Email is required for a new account. It never selects an existing account.
+	Email string
+	// AllowSignup authorizes this account even when public signup is restricted.
+	AllowSignup bool
+}
+
+// SignInVerifiedIdentity starts a session or returns *ChallengeRequired.
+// The caller verifies the fresh token, browser binding, provider authority,
+// address and domain ownership and limits attempts. No local mailbox proof
+// is granted. Use AttachOIDCIdentity for an existing member.
+func (s *Service) SignInVerifiedIdentity(ctx context.Context, v VerifiedIdentity) (Grant, error) {
+	v.Email = strings.TrimSpace(v.Email)
+	if _, ok := s.cfg.Store.(OIDCStore); !ok {
+		return Grant{}, ErrForbidden
+	}
+	if !validIdentity(v.Identity, v.Email) {
+		return Grant{}, ErrInvalid
+	}
+	return s.identityLogin(ctx, providerResult{Identity: v.Identity, email: v.Email}, time.Time{}, nil, &v)
+}
+
+func (s *Service) identityLogin(ctx context.Context, result providerResult, deadline time.Time, ref *invitationRef, external *VerifiedIdentity) (Grant, error) {
+	store, ok := s.cfg.Store.(OIDCStore)
+	if !ok {
+		return Grant{}, ErrForbidden
+	}
+	i, email, name := result.Identity, result.email, result.name
 	_, reserved, account, err := s.microsoftReservation(ctx, i)
 	if err != nil {
 		return Grant{}, err
 	}
+	if external != nil {
+		if reserved != uuid.Nil {
+			return Grant{}, ErrUnauthorized
+		}
+		// Without a configured client, an import cannot be safely disambiguated.
+		if imports, ok := store.(MicrosoftImportStore); ok && s.oidc.providerFor(i.Issuer) == nil && strings.HasPrefix(i.Issuer, microsoftBase) {
+			id, _, err := imports.MicrosoftReservation(ctx, "", i.Subject)
+			if err != nil {
+				return Grant{}, err
+			}
+			if id != uuid.Nil {
+				return Grant{}, ErrUnauthorized
+			}
+		}
+	}
 	var c Credential
 	if reserved != uuid.Nil {
-		c, err = s.oidc.LinkTarget(ctx, account)
+		c, err = store.LinkTarget(ctx, account)
 		if err != nil {
 			return Grant{}, err
 		}
 	} else {
-		c, err = s.oidc.Owner(ctx, i)
+		c, err = store.Owner(ctx, i)
 	}
 	create := errors.Is(err, ErrUnauthorized)
 	if create {
-		if !s.canSignup(ref != nil) || !validAddress(email) {
+		if (!s.canSignup(ref != nil) && (external == nil || !external.AllowSignup)) || !validAddress(email) {
 			return Grant{}, ErrUnauthorized
 		}
 		id, err := uuid.NewV7()
@@ -689,6 +741,9 @@ func (s *Service) identityLogin(ctx context.Context, i Identity, email string, n
 		c = Credential{Account: Account{id, email}, EmailKey: strings.ToLower(email)}
 	} else if err != nil {
 		return Grant{}, err
+	}
+	if external == nil {
+		ctx = context.WithValue(ctx, providerProofKey{}, result.verified && c.Email == email)
 	}
 	if !s.cfg.Admit(ctx, c.Account) {
 		return Grant{}, ErrForbidden
@@ -850,4 +905,39 @@ func (s *Service) takeResult(ctx context.Context, id uuid.UUID, browser, token, 
 		}
 	}
 	return r, staleResult(o.returns.TakeReturn(ctx, r, s.cfg.Clock.Now()))
+}
+
+type providerResult struct {
+	Identity
+	email    string
+	name     *string
+	verified bool
+}
+
+type providerProofKey struct{}
+
+// ProviderEmailVerified reports whether a built-in provider vouched for
+// the address passed to Admit. Both values are false outside provider login.
+func ProviderEmailVerified(ctx context.Context) (verified, provider bool) {
+	verified, provider = ctx.Value(providerProofKey{}).(bool)
+	return verified, provider
+}
+
+func (p *provider) verifiedEmail(raw []byte, email string) bool {
+	var exact struct {
+		Email    string         `json:"email"`
+		Verified any            `json:"email_verified"`
+		Domain   jsontext.Value `json:"xms_edov"`
+	}
+	if !validAddress(email) || jsonv2.Unmarshal(raw, &exact) != nil || exact.Email != email {
+		return false
+	}
+	if p.tenant != "" {
+		switch string(exact.Domain) {
+		case "true", `"true"`, "1", `"1"`:
+			return true
+		}
+		return false
+	}
+	return exact.Verified == true || (p.Issuer == appleIssuer || p.Issuer == googleIssuer) && exact.Verified == "true"
 }

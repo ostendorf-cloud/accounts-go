@@ -82,10 +82,12 @@ type ManagedInvitation struct {
 // pass an input with nothing but Scope, and afterwards each stored invitation.
 // Apply must use only tx and must never commit it or cause external effects.
 type InvitationConfig struct {
-	Destination string
-	Authorize   func(context.Context, Account, string, *ManagedInvitation) bool
-	Apply       func(context.Context, pgx.Tx, Acceptance) error
-	Scoped      bool
+	// AcceptAddressed accepts up to 100 open invitations at first email signup.
+	AcceptAddressed bool
+	Destination     string
+	Authorize       func(context.Context, Account, string, *ManagedInvitation) bool
+	Apply           func(context.Context, pgx.Tx, Acceptance) error
+	Scoped          bool
 }
 
 type invitationService struct {
@@ -118,9 +120,10 @@ const (
 )
 
 type invitationRef struct {
-	kind   string
-	digest [32]byte
-	proof  []byte
+	trusted bool
+	kind    string
+	digest  [32]byte
+	proof   []byte
 }
 
 func (s *Service) inviteLimit(ctx context.Context, key string) error {

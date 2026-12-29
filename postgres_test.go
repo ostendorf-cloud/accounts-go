@@ -245,7 +245,7 @@ func checkStorage(t *testing.T, name string) {
  (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM invitation_acceptances r),
  (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM invitation_flows r),
  (SELECT jsonb_agg(to_jsonb(r)) FROM microsoft_identity_imports r),
- (SELECT jsonb_agg(to_jsonb(r)) FROM oidc_returns r),
+ (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM oidc_returns r),
  (SELECT jsonb_agg(to_jsonb(k) ORDER BY credential_id) FROM passkey_credentials k),
  (SELECT jsonb_agg(to_jsonb(p) ORDER BY browser_hash) FROM passkey_ceremonies p),
  (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM totp_enrollments e),
@@ -298,9 +298,13 @@ func checkStorage(t *testing.T, name string) {
 		_, err = pool.Exec(ctx, "INSERT INTO invitation_flows VALUES($1,$2,'session',$3,NULL,$4,$4,$5)", flowID, id, bytes.Repeat([]byte{byte(n)}, 32), now, s.ExpiresAt)
 		must(t, err)
 	}
+	_, err = pool.Exec(ctx, `UPDATE sessions SET last_used_at=created_at;
+INSERT INTO oidc_returns(id,state_hash,browser_hash,config_hash,provider_id,landing_path,kind,phase,issuer,subject,email,email_verified,created_at,updated_at,deadline,expires_at)
+SELECT gen_random_uuid(),sha256('ready'),browser_hash,config_hash,provider_id,landing_path,'login','ready','issuer','subject','a@example.org',true,created_at,updated_at,deadline,created_at+interval '1 minute' FROM oidc_returns`)
+	must(t, err)
 	before := snapshot()
 	if name != "public" {
-		for depth := 1; depth <= 16; depth++ {
+		for depth := 1; depth <= 17; depth++ {
 			for range depth {
 				must(t, cfg.Rollback(ctx, pool))
 			}
@@ -322,6 +326,7 @@ func checkStorage(t *testing.T, name string) {
 		return
 	}
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenDeletion bool
 	must(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM account_mail_tokens)=2 AND NOT EXISTS(SELECT FROM account_mail_tokens WHERE purpose='deletion')
  AND EXISTS(SELECT FROM accounts_go_deletion_links_rollback.account_mail_tokens WHERE purpose='deletion')`).Scan(&hiddenDeletion))
@@ -329,6 +334,7 @@ func checkStorage(t *testing.T, name string) {
 	if !hiddenDeletion || before != snapshot() {
 		t.Fatal("deletion link rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	var hiddenScope bool
@@ -345,12 +351,14 @@ func checkStorage(t *testing.T, name string) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenInvite bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.invitations') IS NULL AND EXISTS(TABLE accounts_go_invitations_rollback.invitations)").Scan(&hiddenInvite))
 	must(t, Migrate(ctx, pool))
 	if !hiddenInvite || before != snapshot() {
 		t.Fatal("invitation rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -366,12 +374,14 @@ func checkStorage(t *testing.T, name string) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenLink bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.email_sign_ins') IS NULL AND EXISTS(TABLE accounts_go_email_sign_ins_rollback.email_sign_ins)").Scan(&hiddenLink))
 	must(t, Migrate(ctx, pool))
 	if !hiddenLink || before != snapshot() {
 		t.Fatal("email sign-in rollback changed storage")
 	}
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -391,13 +401,14 @@ func checkStorage(t *testing.T, name string) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var hiddenProfile bool
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.account_profiles') IS NULL AND EXISTS(TABLE accounts_go_account_profiles_rollback.account_profiles)").Scan(&hiddenProfile))
 	must(t, Migrate(ctx, pool))
 	if !hiddenProfile || snapshot() != before {
 		t.Fatal("profile rollback changed storage")
 	}
-	for range 8 {
+	for range 9 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenEmail bool
@@ -406,7 +417,7 @@ func checkStorage(t *testing.T, name string) {
 	if !hiddenEmail || before != snapshot() {
 		t.Fatal("identity email rollback changed storage")
 	}
-	for range 9 {
+	for range 10 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hiddenAuth bool
@@ -415,7 +426,7 @@ func checkStorage(t *testing.T, name string) {
 	if !hiddenAuth || snapshot() != before {
 		t.Fatal("authorization rollback changed storage")
 	}
-	for range 10 {
+	for range 11 {
 		must(t, Rollback(ctx, pool))
 	}
 	var deletionHidden bool
@@ -424,7 +435,7 @@ func checkStorage(t *testing.T, name string) {
 	if !deletionHidden || before != snapshot() {
 		t.Fatal("deletion rollback changed storage")
 	}
-	for range 11 {
+	for range 12 {
 		must(t, Rollback(ctx, pool))
 	}
 	var keysHidden bool
@@ -434,7 +445,7 @@ func checkStorage(t *testing.T, name string) {
 	if !keysHidden || before != snapshot() {
 		t.Fatal("key rollback")
 	}
-	for range 12 {
+	for range 13 {
 		must(t, Rollback(ctx, pool))
 	}
 	var moved bool
@@ -445,7 +456,7 @@ func checkStorage(t *testing.T, name string) {
 		t.Fatal("mail rollback")
 	}
 
-	for range 13 {
+	for range 14 {
 		must(t, Rollback(ctx, pool))
 	}
 	var hidden bool
@@ -458,7 +469,7 @@ func checkStorage(t *testing.T, name string) {
 	if before != snapshot() {
 		t.Fatal("OIDC restore")
 	}
-	for range 14 {
+	for range 15 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.passkey_credentials') IS NULL AND to_regclass('public.passkey_ceremonies') IS NULL AND to_regclass('public.totp_enrollments') IS NOT NULL").Scan(&hidden))
@@ -469,7 +480,7 @@ func checkStorage(t *testing.T, name string) {
 	if before != snapshot() {
 		t.Fatal("passkey restore")
 	}
-	for range 15 {
+	for range 16 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.totp_enrollments') IS NULL AND to_regclass('public.accounts') IS NOT NULL AND to_regclass('public.sessions') IS NOT NULL").Scan(&hidden))
@@ -480,7 +491,7 @@ func checkStorage(t *testing.T, name string) {
 	if before != snapshot() {
 		t.Fatal("partial restore")
 	}
-	for range 16 {
+	for range 17 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, pool.QueryRow(ctx, "SELECT to_regclass('public.api_keys') IS NULL AND to_regclass('public.accounts') IS NULL AND to_regclass('public.sessions') IS NULL").Scan(&hidden))
@@ -514,6 +525,7 @@ func checkStorageConstraints(t *testing.T, pool *pgxpool.Pool) {
 		"UPDATE account_profiles SET picture=repeat('a',262145)::bytea",
 		"UPDATE account_profiles SET account_id=gen_random_uuid()",
 		"INSERT INTO account_profiles SELECT gen_random_uuid(),account_id,NULL,NULL,NULL,now(),now() FROM account_profiles",
+		"UPDATE sessions SET last_used_at=created_at-interval '1 second'", "UPDATE oidc_returns SET email_verified=true,email=NULL",
 		"UPDATE oidc_returns SET state_hash='x'", "UPDATE oidc_returns SET browser_hash='x'", "UPDATE oidc_returns SET config_hash='x'", "UPDATE oidc_returns SET phase='ready'", "UPDATE oidc_returns SET operation=NULL", "UPDATE oidc_returns SET session_id=gen_random_uuid()", "UPDATE oidc_returns SET deadline=created_at+interval '301 seconds'", "UPDATE oidc_returns SET phase='failed'", "UPDATE oidc_returns SET issuer='example'",
 		"UPDATE email_sign_ins SET email_key=' '", "UPDATE email_sign_ins SET email=''", "UPDATE email_sign_ins SET token_hash='x'", "UPDATE email_sign_ins SET expires_at=created_at", "UPDATE email_sign_ins SET account_id=NULL", "UPDATE email_sign_ins SET proposed_id=gen_random_uuid()", "UPDATE email_sign_ins SET account_id=gen_random_uuid()",
 		"UPDATE credential_authorizations SET operation='other'",
@@ -1088,7 +1100,7 @@ func TestAuthorizationUpgrade(t *testing.T) {
 	expectError(t, err, ErrFreshAuthenticationRequired)
 	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{Password: factorPassword})
 	must(t, err)
-	for range 9 {
+	for range 10 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1364,7 +1376,7 @@ func TestCoexistence(t *testing.T) {
 			must(t, err)
 		}
 	}
-	for range 3 {
+	for range 4 {
 		must(t, cfg.Rollback(ctx, pool))
 		must(t, other.Rollback(ctx, pool))
 	}
@@ -1751,6 +1763,7 @@ func TestEmailSignInUpgradeAfterMicrosoftImports(t *testing.T) {
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var versions []int64
 	must(t, pool.QueryRow(ctx, `SELECT ARRAY(
 		SELECT version_id FROM public.accounts_go_version ORDER BY id DESC LIMIT 3
@@ -1859,7 +1872,7 @@ func TestInvitationUpgrade(t *testing.T) {
 	if !stored {
 		t.Fatal("stored invitation secret")
 	}
-	for range 3 {
+	for range 4 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1916,6 +1929,7 @@ func TestScopedInvitationUpgrade(t *testing.T) {
 	leaver, err := s.Signup(ctx, "leaver@example.org", factorPassword)
 	must(t, err)
 	left := handLink(t, s, leaver, v)
+	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
 	var kept bool
@@ -2161,6 +2175,7 @@ func TestDeletionLinkUpgrade(t *testing.T) {
 	before := rows("account_mail_tokens")
 
 	must(t, Rollback(ctx, pool))
+	must(t, Rollback(ctx, pool))
 	var moved, private bool
 	must(t, pool.QueryRow(ctx, `SELECT (SELECT array_agg(purpose) FROM accounts_go_deletion_links_rollback.account_mail_tokens)=ARRAY['deletion']
  AND (SELECT array_agg(purpose) FROM account_mail_tokens)=ARRAY['password_reset'],
@@ -2225,4 +2240,92 @@ func checkServingLink(t *testing.T, store Store) {
 	must(t, s.ConfirmAccountDeletion(ctx, link.Token))
 	must(t, s.RunPendingDeletions(ctx))
 	b.take(t, DeletionCompleted, email)
+}
+
+func TestSessionUseUpgrade(t *testing.T) {
+	ctx := t.Context()
+	pool := databaseAt(t, 20261229002500)
+	s, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO oidc_returns(id,state_hash,browser_hash,config_hash,provider_id,landing_path,kind,phase,created_at,updated_at,deadline,expires_at)
+ VALUES(gen_random_uuid(),sha256('a'),sha256('b'),sha256('c'),'demo','/resume','login','pending',now(),now(),now()+interval '1 minute',now()+interval '1 minute');
+ CREATE SCHEMA accounts_go_session_use_rollback`)
+	must(t, err)
+	if Migrate(ctx, pool) == nil {
+		t.Fatal("accepted foreign rollback schema")
+	}
+	_, err = pool.Exec(ctx, "DROP SCHEMA accounts_go_session_use_rollback")
+	must(t, err)
+	must(t, Migrate(ctx, pool))
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	var unchanged bool
+	must(t, pool.QueryRow(ctx, "SELECT last_used_at IS NULL AND NOT email_verified FROM sessions CROSS JOIN oidc_returns").Scan(&unchanged))
+	if !unchanged {
+		t.Fatal("upgrade invented activity or address proof")
+	}
+}
+
+func TestIdleSessions(t *testing.T) {
+	ctx := t.Context()
+	pool := database(t)
+	cfg := config(NewPostgres(pool))
+	cfg.IdleTimeout = 10 * time.Minute
+	cfg.Lifetime = 15 * time.Minute
+	clock := cfg.Clock.(*clock)
+	start := clock.now
+	admit := true
+	cfg.Admit = func(context.Context, Account) bool { return admit }
+	s, err := New(cfg)
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	unused, err := s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	clock.now = start.Add(cfg.IdleTimeout/100 - time.Microsecond)
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	clock.now = start.Add(cfg.IdleTimeout - time.Microsecond)
+	_, err = s.CurrentPassive(ctx, g.Token)
+	must(t, err)
+	expectError(t, s.Logout(ctx, g.Token, "bad"), ErrForbidden)
+	admit = false
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrForbidden)
+	admit = true
+	var untouched bool
+	must(t, pool.QueryRow(ctx, "SELECT bool_and(last_used_at IS NULL) FROM sessions").Scan(&untouched))
+	if !untouched {
+		t.Fatal("unexpected touch")
+	}
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	clock.now = start.Add(cfg.IdleTimeout)
+	_, err = s.Current(ctx, unused.Token)
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	clock.now = g.ExpiresAt
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
+}
+
+func TestLogoutDuringTouch(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	cfg.IdleTimeout = 10 * time.Minute
+	other, err := New(cfg)
+	must(t, err)
+	g, err := other.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(time.Minute)
+	cfg.Admit = func(context.Context, Account) bool { must(t, other.Logout(ctx, g.Token, g.CSRF)); return true }
+	s, err := New(cfg)
+	must(t, err)
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
+	_, err = other.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
 }

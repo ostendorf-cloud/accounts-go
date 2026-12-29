@@ -9,11 +9,20 @@ for app data. Never grant membership solely from a self-asserted email.
 
 ## Browser sessions
 
+Set Config.IdleTimeout to `7 * 24 * time.Hour` for seven days of inactivity.
+Zero disables tracking. Choose at least ten minutes and at most Lifetime.
+Custom stores need IdleSessionStore. Upgrade every replica first. Older
+versions record no use. Sessions without a record count from creation
+and may end immediately when you enable the limit. Activity is recorded
+with 1% tolerance after admission and any CSRF check. Use CurrentPassive
+for polling and event streams. Activity leaves cookie expiry, absolute
+lifetime and fresh authentication unchanged.
+
 The browser sends both SameSite=Lax cookies on the first top-level GET
 from an external link. Both use Path=/ without a Domain.
 On HTTPS both use Secure.
 Only the session is HttpOnly. Expires records the fixed UTC deadline.
-Max-Age counts whole seconds left. Reads never extend the session.
+Max-Age counts whole seconds left. Reads never extend the absolute deadline.
 Signing in again issues fresh values. The server enforces revocation
 and expiry. Logout, password change and accepted deletion clear both
 values with a past Expires date and Max-Age=0. The same applies when
@@ -133,7 +142,7 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    and check that you can restore it. Verify the migration owner, history
    and library tables against [move.sql](move.sql). An accounts table
    alone proves nothing. Run the package function Migrate in public to
-   restore any pending rollback and upgrade to version 20261229002500.
+   restore any pending rollback and upgrade to version 20261229011000.
 2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
    the repository root. The transaction requires a free destination.
    It checks owners, columns and history, moves the listed tables with
@@ -346,24 +355,25 @@ microsoft_identity_imports.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 2 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 3 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 4 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 5 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 6 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 7 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 8 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 9 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 10 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 11 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 12 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 13 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 14 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 15 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 16 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 2 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 3 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 4 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 5 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 6 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 7 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 8 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 9 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 10 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 11 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 12 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 13 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 14 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 15 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 16 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 17 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Step 2 moves only invitations that have a scope or no issuer, with their
+Step 3 moves only invitations that have a scope or no issuer, with their
 acceptances and flows. Your other invitations stay usable. Migrate restores
 the rows. If their issuer or recipient was erased in the meantime, that
 reference is empty afterwards.
@@ -372,6 +382,12 @@ Run Migrate and restore keys before resuming. Older password-only binaries must 
 serve enrolled accounts.
 
 ## Passkeys
+
+For new installations set PasskeyConfig.RequireUserVerification to true.
+Sign-in, deletion and credential changes then require user verification
+at the device. The default is `preferred`. Before switching to `required`,
+give passwordless users whose keys cannot verify them another way to sign
+in. Even a valid authenticator code cannot replace required verification.
 
 1. Run Migrate. Reserve accounts_go.passkey_credentials, accounts_go.passkey_ceremonies
    and ag_rb_accounts_go_20261227104136. Use one RP ID per store. Keep that ID
@@ -465,6 +481,43 @@ Apple uses form_post with its own Origin and a SameSite=None browser
 proof. This flow has no PKCE for Apple. All other providers must enforce
 S256 and return by GET with a SameSite=Lax proof.
 
+### Sign in an identity your app verified
+
+Rate limit your callback. Bind it to this browser using state and PKCE
+where available. Verify the fresh ID token's signature, issuer, audience,
+expiry and nonce. Check that the organization configured this provider,
+owns the domain and that the provider verified the address.
+
+Call SignInVerifiedIdentity with the exact issuer and subject. This needs
+OIDCStore and works without WithOIDC. Known identities need no email.
+For new accounts supply an available address. Set AllowSignup only if
+the organization authorizes signup even when public signup is restricted.
+An existing address never selects an account. Resolve Microsoft imports
+through the built-in provider flow.
+
+Pass a ChallengeRequired privately to CompleteLogin. Keep challenges out
+of URL queries and logs. After the grant, complete memberships in a way
+that is safe to repeat and call SetSessionCookies with the Handler settings.
+
+### Provider address proof
+
+In Admit, ProviderEmailVerified reports whether a built-in provider
+vouches for the account address and whether this is a provider login.
+Only a valid matching `email` counts. Claim names are case-sensitive.
+
+| Provider | Claim | Accepted JSON values |
+| --- | --- | --- |
+| Microsoft | `xms_edov` | `true`, `"true"`, `1`, `"1"` |
+| Google, Apple | `email_verified` | `true`, `"true"` |
+| Other | `email_verified` | `true` |
+
+Request `xms_edov` in the Microsoft app registration. Microsoft login
+ignores `email_verified`. Enable OIDCProvider.TrustEmail only for providers
+authoritative for their addresses. A matching hand invitation then needs
+no separate confirmation at provider signup. Email sign-in, password
+reset and deletion links still require mailbox proof. Cleanup removes
+accepted invitations addressed to the account even without mailbox proof.
+
 ### Attach a verified identity from the server
 
 An app may check ID tokens itself, for example with one provider for each
@@ -513,8 +566,7 @@ lowercase UUIDs. WithOIDC rejects empty lists, incompatible tenants and
 overlapping providers. Discovery uses the configured authority. The signing
 key and signed tenant must match the concrete issuer. Both direct login and
 redirect redemption use that issuer and the exact subject. Restart after
-changing tenant policy. Confirm mailbox ownership separately. Calbridge
-must review its own `xms_edov` admission rule.
+changing tenant policy. Confirm mailbox ownership separately.
 
 For aliases, copy issuer and subject from AccountSignInMethods into Identity
 for UnlinkOIDCIdentity. POST this JSON to `/v1/accounts/current/oidc/unlink`
@@ -616,8 +668,16 @@ account data during cleanup.
 
 ## Invitations
 
+Enable InvitationConfig.AcceptAddressed only if people should join every
+group that invited them at first signup by email. Tell them before signup.
+The supplied invitation comes first, then open invitations to the mailbox
+in UUID order across scopes and delivery methods. Up to 100 succeed together
+or the account, link and grants all roll back. Accept the rest explicitly.
+Existing users still accept each invitation. With `invitation_only`, open
+an invitation before requesting the email link.
+
 Pause traffic and workers. Run Migrate and apply [the grants](serve.sql).
-Reserve the three tables and the rollback schemas in rows 2 and 3 of
+Reserve the three tables and the rollback schemas in rows 3 and 4 of
 the rollback table. Upgrade every replica before restricting signup or sending
 links. Older replicas can still create accounts or miss deletion cleanup.
 Stop traffic and workers before rollback. Restore with Migrate and apply
@@ -693,7 +753,8 @@ Supply the app page at `https://localhost:8443/join` separately.
    admitted session. Preview and opening the page never spend a use.
 3. A forwarded mailed link still proves the bound address. An unaddressed
    hand link verifies nothing. An addressed hand link needs a verified
-   matching account, matching email sign-in or independent proof. For
+   matching account, matching email sign-in, trusted provider proof
+   at signup or independent proof. For
    the latter, POST the token to `/v1/invitations/confirmations`.
    Show the same message for every 202. Keep the invitation in the original
    tab and copy the proof from the second page's `confirmation` fragment.
@@ -958,6 +1019,13 @@ digest, account, scope, revocation and expiry before updating last use.
 
 ## Account deletion
 
+Trusted server commands can call DeleteAccountAsOperator with the UUID.
+Enable WithDeletion and use a store with OperatorDeletionStore. Confirm
+with the operator unless they specify `--yes` and record their name in
+the audit log. This skips Admit and the email link. The same Check can
+refuse. Acceptance disables access immediately. Repeat calls succeed.
+RunPendingDeletions performs the same cleanup and sends the closing notice.
+
 A user with two sessions and an API key asks to delete the account from one
 session. If mail is on and the address is confirmed, the user gets a link.
 Both sessions and the key keep working until the user confirms. After that
@@ -1112,7 +1180,7 @@ version. Older replicas disable the account without a link.
    account_mail_tokens, and reserve ag_rb_accounts_go_20261229002500.
 4. Upgrade every replica and worker, then allow deletion traffic again.
 
-To go back, stop traffic and workers and call Rollback once. Rollback moves
+To go back, stop traffic and workers and call Rollback through step 2. That step moves
 live deletion links into the restricted schema, and the next Migrate makes
 them valid again with their old expiry. Keep traffic stopped from Rollback
 until Migrate. The old version cannot remove a link that is set aside, so the

@@ -26,7 +26,7 @@ type clock struct{ now time.Time }
 func (c *clock) Now() time.Time { return c.now }
 
 func config(store Store) Config {
-	return Config{0, store, &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, time.Hour, func(context.Context, Account) bool { return true }, func(context.Context, string) bool { return true }}
+	return Config{0, store, &clock{time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, time.Hour, 0, func(context.Context, Account) bool { return true }, func(context.Context, string) bool { return true }}
 }
 
 func TestLegacy(t *testing.T) {
@@ -373,7 +373,7 @@ func TestPasskeyConfig(t *testing.T) {
 	expectError(t, err, ErrInvalid)
 	_, err = enabled.Handler("https://unknown.example.org", "__Host-sid", "__Host-proof")
 	expectError(t, err, ErrInvalid)
-	_, err = plain.WithPasskeys(PasskeyConfig{"localhost", "Example", "__Host-passkey", []string{"https://localhost:8443"}})
+	_, err = plain.WithPasskeys(PasskeyConfig{false, "localhost", "Example", "__Host-passkey", []string{"https://localhost:8443"}})
 	must(t, err)
 }
 
@@ -1319,4 +1319,41 @@ func TestInvitedEmailSignIn(t *testing.T) {
 	if grants != 2 {
 		t.Fatal("unexpected grants")
 	}
+}
+
+func TestIdleTimeoutConfig(t *testing.T) {
+	t.Parallel()
+	c := config(NewPostgres(nil))
+	for _, d := range []time.Duration{-1, 10*time.Minute - 1, c.Lifetime + 1} {
+		c.IdleTimeout = d
+		_, err := New(c)
+		expectError(t, err, ErrInvalid)
+	}
+	c.IdleTimeout = c.Lifetime
+	_, err := New(c)
+	must(t, err)
+	c.Store = struct{ Store }{c.Store}
+	_, err = New(c)
+	expectError(t, err, ErrInvalid)
+	c.IdleTimeout = 0
+	_, err = New(c)
+	must(t, err)
+}
+
+func TestOptionalServerStores(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	legacy := struct{ Store }{NewPostgres(nil)}
+	s, err := New(config(legacy))
+	must(t, err)
+	_, err = s.SignInVerifiedIdentity(ctx, VerifiedIdentity{})
+	expectError(t, err, ErrForbidden)
+	expectError(t, s.DeleteAccountAsOperator(ctx, uuid.New()), ErrForbidden)
+	wrapped := struct {
+		Store
+		DeletionStore
+	}{legacy.Store, legacy.Store.(DeletionStore)}
+	s, err = New(config(wrapped))
+	must(t, err)
+	expectError(t, deleting(t, s).DeleteAccountAsOperator(ctx, uuid.New()), ErrForbidden)
 }

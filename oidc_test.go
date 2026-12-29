@@ -952,7 +952,7 @@ func TestInvitedProvider(t *testing.T) {
 	expectError(t, err, errStale)
 	result, err := only.takeResult(ctx, id, start.Browser, "", "")
 	must(t, err)
-	signed, err := only.applyIdentity(ctx, result.Attempt, result.Identity, result.Email, nil, result.Attempt.ExpiresAt)
+	signed, err := only.applyIdentity(ctx, result.Attempt, providerResult{Identity: result.Identity, email: result.Email, verified: result.EmailVerified}, result.Attempt.ExpiresAt)
 	must(t, err)
 	if signed.Account.ID != member.Account.ID {
 		t.Fatal("identity changed")
@@ -1049,6 +1049,10 @@ func TestAttachReservedIdentity(t *testing.T) {
  VALUES ($1,$2,'app','person',$3,$3,$3)`, uuid.Must(uuid.NewV7()), g.Account.ID, s.cfg.Clock.Now())
 	must(t, err)
 	i := Identity{Issuer: tenantIssuer(tenantID), Subject: "person"}
+	for _, service := range []*Service{base, s} {
+		_, err = service.SignInVerifiedIdentity(ctx, VerifiedIdentity{Identity: i, Email: "available@example.org"})
+		expectError(t, err, ErrUnauthorized)
+	}
 	for _, id := range []uuid.UUID{other.Account.ID, g.Account.ID} {
 		expectError(t, s.AttachOIDCIdentity(ctx, id, i, ""), ErrConflict)
 	}
@@ -1089,4 +1093,126 @@ func TestAttachIdentityRace(t *testing.T) {
 	if !single {
 		t.Fatal("partial attachment")
 	}
+}
+
+func TestProviderProofClaims(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		issuer, claim string
+		want          bool
+	}{
+		{"generic", `"email_verified":true`, true},
+		{"generic", `"email_verified":"true"`, false},
+		{"generic", `"email_verified":1`, false},
+		{"generic", `"Email_verified":true`, false},
+		{"generic", `"email_verified":false,"email_verified":true`, false},
+		{"generic", `"email_verified":true,"email":"a@example.org"`, false},
+		{"generic", `"other":true`, false},
+		{appleIssuer, `"email_verified":"true"`, true},
+		{googleIssuer, `"email_verified":"true"`, true},
+		{googleIssuer, `"email_verified":"TRUE"`, false},
+		{"microsoft", `"email_verified":true`, false},
+		{"microsoft", `"xms_edov":true`, true},
+		{"microsoft", `"xms_edov":"true"`, true},
+		{"microsoft", `"xms_edov":"1"`, true},
+		{"microsoft", `"xms_edov":1`, true},
+		{"microsoft", `"xms_edov":0.99999999999999999`, false},
+		{"microsoft", `"xms_edov":1.00000000000000001`, false},
+		{"microsoft", `"xms_edov":{}`, false},
+	} {
+		t.Run(tc.issuer+"/"+tc.claim, func(t *testing.T) {
+			p := provider{OIDCProvider: OIDCProvider{Issuer: tc.issuer}}
+			if tc.issuer == "microsoft" {
+				p.tenant = "common"
+			}
+			if p.verifiedEmail([]byte(`{"email":"a@example.org",`+tc.claim+"}"), "a@example.org") != tc.want {
+				t.Fatal("unexpected proof")
+			}
+		})
+	}
+}
+
+func TestProviderProofAdmission(t *testing.T) {
+	ctx := t.Context()
+	s, err := New(config(NewPostgres(database(t))))
+	must(t, err)
+	s, f := testProvider(t, s, googleIssuer)
+	want := true
+	s.cfg.Admit = func(ctx context.Context, _ Account) bool {
+		verified, provider := ProviderEmailVerified(ctx)
+		return provider && verified == want
+	}
+	_, err = f.login(t, s)
+	must(t, err)
+	f.claims["email"] = "changed@example.org"
+	want = false
+	_, err = f.login(t, s)
+	must(t, err)
+	if v, p := ProviderEmailVerified(ctx); v || p {
+		t.Fatal("proof escaped sign-in")
+	}
+}
+
+func TestVerifiedIdentityPolicy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := config(new(singleReturnStore))
+	allow := false
+	cfg.Admit = func(ctx context.Context, _ Account) bool {
+		_, provider := ProviderEmailVerified(ctx)
+		return allow && !provider
+	}
+	base, err := New(cfg)
+	must(t, err)
+	s, err := base.WithSignInPolicy(SignInPolicy{SignupMode: SignupClosed})
+	must(t, err)
+	v := VerifiedIdentity{Identity: Identity{googleIssuer, "person"}, Email: "New@example.org"}
+	_, err = s.SignInVerifiedIdentity(ctx, v)
+	expectError(t, err, ErrUnauthorized)
+	v.AllowSignup = true
+	_, err = s.SignInVerifiedIdentity(ctx, v)
+	expectError(t, err, ErrForbidden)
+	allow = true
+	g, err := s.SignInVerifiedIdentity(ctx, v)
+	must(t, err)
+	if g.Token == "" || g.Account.Email != v.Email {
+		t.Fatal("missing session")
+	}
+	v.Email = "invalid"
+	_, err = s.SignInVerifiedIdentity(ctx, v)
+	expectError(t, err, ErrInvalid)
+	_, err = s.SignInVerifiedIdentity(ctx, VerifiedIdentity{})
+	expectError(t, err, ErrInvalid)
+}
+
+func TestVerifiedIdentityFactor(t *testing.T) {
+	ctx := t.Context()
+	base, _, g, _ := passkeySetup(t)
+	s, _ := testProvider(t, base, googleIssuer)
+	v := VerifiedIdentity{Identity: Identity{googleIssuer, "external"}, Email: g.Account.Email}
+	_, err := base.SignInVerifiedIdentity(ctx, v)
+	expectError(t, err, ErrUnauthorized)
+	must(t, base.AttachOIDCIdentity(ctx, g.Account.ID, v.Identity, v.Email))
+	v.Email = ""
+	known, err := s.SignInVerifiedIdentity(ctx, v)
+	must(t, err)
+	if known.Account != g.Account {
+		t.Fatal("wrong owner")
+	}
+	codes := confirmForDeletion(t, s, g)
+	challenge := func() string {
+		t.Helper()
+		grant, err := base.SignInVerifiedIdentity(ctx, v)
+		var required *ChallengeRequired
+		if !errors.As(err, &required) || grant.Token != "" {
+			t.Fatal("expected second factor", err)
+		}
+		return required.Challenge
+	}
+	done, err := base.CompleteLogin(ctx, challenge(), Proof{RecoveryCode: codes.Codes[0]})
+	must(t, err)
+	pending := challenge()
+	must(t, s.UnlinkOIDC(ctx, "demo", v.Subject, done.Token, done.CSRF, CredentialProof{}))
+	_, err = base.CompleteLogin(ctx, pending, Proof{RecoveryCode: codes.Codes[1]})
+	expectError(t, err, ErrUnauthorized)
 }

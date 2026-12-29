@@ -147,6 +147,7 @@ func run(ctx context.Context, delivery accounts.Mail) error {
 	}
 	s, err = s.WithPasskeys(accounts.PasskeyConfig{
 		RPID: "localhost", DisplayName: appName, Origins: []string{origin}, CookieName: "__Host-passkey",
+		RequireUserVerification: true,
 	})
 	if err != nil {
 		return err

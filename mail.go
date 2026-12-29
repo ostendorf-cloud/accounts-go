@@ -350,6 +350,9 @@ func (s *Service) ConfirmEmailSignIn(ctx context.Context, token string) (Grant, 
 			}
 			return nil
 		}
+		if target.Signup && s.invitations != nil && s.invitations.AcceptAddressed {
+			return emailLinkError(s.addressedSignup(ctx, ref, c, g, save))
+		}
 		if ref != nil {
 			return emailLinkError(s.invitedLogin(ctx, *ref, c, g, target.Signup, save))
 		}

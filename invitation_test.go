@@ -923,3 +923,218 @@ func TestInvitationPreviewSession(t *testing.T) {
 		}
 	}
 }
+
+func TestAddressedSignup(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	b := new(mailbox)
+	s = emailService(t, s, b)
+	cfg := invitationPolicy()
+	cfg.Scoped = true
+	cfg.AcceptAddressed = true
+	var order []uuid.UUID
+	fail := true
+	apply := cfg.Apply
+	cfg.Apply = func(ctx context.Context, tx pgx.Tx, a Acceptance) error {
+		order = append(order, a.InvitationID)
+		if fail && len(order) == 3 {
+			return errors.New("membership refused")
+		}
+		return apply(ctx, tx, a)
+	}
+	s, err := s.WithInvitations(cfg)
+	must(t, err)
+	address := "join@example.org"
+	create := func(scope, email, delivery string, life time.Duration) CreatedInvitation {
+		t.Helper()
+		v := invitationInput(s)
+		v.Email = &email
+		v.ExpiresAt = s.cfg.Clock.Now().Add(life)
+		if scope != "" {
+			v.Scope = &scope
+		}
+		if delivery == "mail" {
+			v.Delivery = "mail"
+		}
+		out, err := s.CreateInvitation(ctx, g.Token, g.CSRF, v)
+		must(t, err)
+		if delivery == "mail" {
+			b.take(t, InvitationMail, email)
+		}
+		return out
+	}
+	a := create("alpha", address, "mail", time.Hour)
+	d := create("beta", address, "link", time.Hour)
+	create("", "other@example.org", "link", time.Hour)
+	create("", address, "link", time.Minute)
+	revoked := create("", address, "link", time.Hour)
+	must(t, s.RevokeInvitation(ctx, g.Token, g.CSRF, revoked.Invitation.Id))
+	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(time.Minute)
+	first := create("", address, "link", time.Hour)
+	must(t, s.RequestEmailSignInInvited(ctx, address, linkToken(t, first)))
+	token := b.take(t, EmailSignIn, address).Token
+	if _, err = s.ConfirmEmailSignIn(ctx, token); err == nil {
+		t.Fatal("partial acceptance")
+	}
+	_, err = s.cfg.Store.Find(ctx, address)
+	expectError(t, err, ErrUnauthorized)
+	var n int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM grants").Scan(&n))
+	if n != 0 {
+		t.Fatal("partial grants")
+	}
+	fail = false
+	order = nil
+	_, err = s.ConfirmEmailSignIn(ctx, token)
+	must(t, err)
+	if !slices.Equal(order, []uuid.UUID{first.Invitation.Id, a.Invitation.Id, d.Invitation.Id}) {
+		t.Fatal(order)
+	}
+	create("", address, "link", time.Hour)
+	must(t, s.RequestEmailSignIn(ctx, address))
+	_, err = s.ConfirmEmailSignIn(ctx, b.take(t, EmailSignIn, address).Token)
+	must(t, err)
+	if len(order) != 3 {
+		t.Fatal("automatic acceptance at later login")
+	}
+}
+
+func TestAddressedRedemptionRace(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	b := new(mailbox)
+	s = emailService(t, s, b)
+	s.invitations.AcceptAddressed = true
+	address := "join@example.org"
+	v := invitationInput(s)
+	v.Email = &address
+	for range 2 {
+		handLink(t, s, g, v)
+	}
+	must(t, s.RequestEmailSignIn(ctx, address))
+	token := b.take(t, EmailSignIn, address).Token
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := s.ConfirmEmailSignIn(ctx, token); results <- err }()
+	}
+	a, d := <-results, <-results
+	if a != nil {
+		a, d = d, a
+	}
+	must(t, a)
+	expectError(t, d, ErrInvalid)
+	var n int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM grants").Scan(&n))
+	if n != 2 {
+		t.Fatal(n)
+	}
+}
+
+func TestAddressedIssuerDeletion(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	b := new(mailbox)
+	s = deleting(t, emailService(t, s, b))
+	s.invitations.AcceptAddressed = true
+	address := "join@example.org"
+	v := invitationInput(s)
+	v.Email = &address
+	for range 3 {
+		handLink(t, s, g, v)
+	}
+	must(t, s.RequestEmailSignIn(ctx, address))
+	token := b.take(t, EmailSignIn, address).Token
+	result := make(chan error, 1)
+	go func() {
+		result <- accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword}))
+	}()
+	_, err := s.ConfirmEmailSignIn(ctx, token)
+	must(t, err)
+	must(t, <-result)
+	var n int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM grants").Scan(&n))
+	if n != 0 && n != 3 {
+		t.Fatal(n)
+	}
+}
+
+func TestTrustedProviderInvitation(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	b := new(mailbox)
+	s = emailService(t, s, b)
+	s, f := testProvider(t, s, googleIssuer)
+	address := "new@example.org"
+	v := invitationInput(s)
+	v.Email = &address
+	login := func() (Grant, error) {
+		t.Helper()
+		start, err := s.StartOIDCInvited(ctx, "demo", handLink(t, s, g, v))
+		must(t, err)
+		f.prepare(t, start.URL)
+		return s.CompleteOIDC(ctx, "demo", start.Browser, f.params.Get("state"), "approved")
+	}
+	_, err := login()
+	expectError(t, err, ErrInvitationConfirmation)
+	s.oidc.providers["demo"].TrustEmail = true
+	f.claims["email_verified"] = false
+	_, err = login()
+	expectError(t, err, ErrInvitationConfirmation)
+	f.claims["email_verified"] = true
+	f.claims["email"] = "wrong@example.org"
+	_, err = login()
+	expectError(t, err, ErrInvitationMismatch)
+	f.claims["email"] = address
+	member, err := login()
+	must(t, err)
+	must(t, s.RequestEmailSignIn(ctx, address))
+	if len(b.messages) != 0 {
+		t.Fatal("provider unlocked mailbox login")
+	}
+	s = deleting(t, s)
+	must(t, s.DeleteAccountAsOperator(ctx, member.Account.ID))
+	must(t, s.RunPendingDeletions(ctx))
+	var n int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM invitations WHERE email_key=$1", address).Scan(&n))
+	if n != 3 {
+		t.Fatal("expected only the three unaccepted invitations", n)
+	}
+}
+
+func TestAddressedSignupLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		want    int
+	}{{"default", false, 1}, {"enabled", true, 100}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, pool, g := invitationSetup(t)
+			b := new(mailbox)
+			s = emailService(t, s, b)
+			s.invitations.AcceptAddressed = tc.enabled
+			address := "limit@example.org"
+			used, _ := imported(t, s)
+			used.Email = &address
+			used.Uses = used.MaxUses
+			must(t, s.ImportInvitation(ctx, used))
+			v := invitationInput(s)
+			v.Email = &address
+			for range 100 {
+				_, err := s.CreateServerInvitation(ctx, v)
+				must(t, err)
+			}
+			last, err := s.CreateInvitation(ctx, g.Token, g.CSRF, v)
+			must(t, err)
+			must(t, s.RequestEmailSignInInvited(ctx, address, linkToken(t, last)))
+			_, err = s.ConfirmEmailSignIn(ctx, b.take(t, EmailSignIn, address).Token)
+			must(t, err)
+			var count int
+			var included bool
+			must(t, pool.QueryRow(ctx, "SELECT count(*),bool_or(invitation_id=$1) FROM grants", last.Invitation.Id).Scan(&count, &included))
+			if count != tc.want || !included {
+				t.Fatal("wrong batch", count, included)
+			}
+		})
+	}
+}

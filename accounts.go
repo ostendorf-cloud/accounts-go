@@ -44,8 +44,10 @@ type Config struct {
 	Store           Store
 	Clock           Clock
 	Lifetime        time.Duration
-	Admit           func(context.Context, Account) bool
-	Allow           func(context.Context, string) bool
+	// IdleTimeout ends inactive sessions. Zero disables activity tracking.
+	IdleTimeout time.Duration
+	Admit       func(context.Context, Account) bool
+	Allow       func(context.Context, string) bool
 }
 
 // Service manages accounts and sessions. Use New to construct one.
@@ -91,6 +93,13 @@ func New(c Config) (*Service, error) {
 	}
 	if c.FreshAuthMaxAge < 0 || c.Store == nil || c.Clock == nil || c.Admit == nil || c.Allow == nil || c.Lifetime < time.Second {
 		return nil, ErrInvalid
+	}
+	// A direct provider callback can finish up to five minutes after
+	// authorization without checking the session for inactivity again.
+	if c.IdleTimeout != 0 {
+		if _, ok := c.Store.(IdleSessionStore); !ok || c.IdleTimeout < 10*time.Minute || c.IdleTimeout > c.Lifetime {
+			return nil, ErrInvalid
+		}
 	}
 	return &Service{cfg: c}, nil
 }
@@ -207,11 +216,26 @@ func (s *Service) issue(ctx context.Context, notify bool, c Credential, save fun
 }
 
 func (s *Service) authorize(ctx context.Context, token string, proof *string) (Credential, [32]byte, error) {
+	return s.sessionAccount(ctx, token, proof, true)
+}
+
+func (s *Service) sessionAccount(ctx context.Context, token string, proof *string, record bool) (Credential, [32]byte, error) {
 	h, ok := session.Digest(token)
 	if !ok {
 		return Credential{}, h, ErrUnauthorized
 	}
-	c, expected, err := s.cfg.Store.Active(ctx, h, s.cfg.Clock.Now())
+	now := s.cfg.Clock.Now()
+	var c Credential
+	var expected [32]byte
+	var last time.Time
+	var err error
+	var idle IdleSessionStore
+	if s.cfg.IdleTimeout == 0 {
+		c, expected, err = s.cfg.Store.Active(ctx, h, now)
+	} else {
+		idle = s.cfg.Store.(IdleSessionStore)
+		c, expected, last, err = idle.ActiveSession(ctx, h, now, now.Add(-s.cfg.IdleTimeout))
+	}
 	if err != nil {
 		return Credential{}, h, err
 	}
@@ -224,7 +248,20 @@ func (s *Service) authorize(ctx context.Context, token string, proof *string) (C
 			return Credential{}, h, ErrForbidden
 		}
 	}
+	if record && idle != nil && now.Sub(last) >= s.cfg.IdleTimeout/100 {
+		now = s.cfg.Clock.Now()
+		if err = idle.TouchSession(ctx, h, now, now.Add(-s.cfg.IdleTimeout)); err != nil {
+			return Credential{}, h, err
+		}
+	}
 	return c, h, nil
+}
+
+// CurrentPassive checks the session without extending its idle deadline.
+// Use it for automatic polling and event streams.
+func (s *Service) CurrentPassive(ctx context.Context, token string) (Account, error) {
+	c, _, err := s.sessionAccount(ctx, token, nil, false)
+	return c.Account, err
 }
 
 // Current returns the admitted account behind a live session.

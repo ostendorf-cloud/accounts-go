@@ -22,7 +22,7 @@ import (
 const rpOrigin = "https://example.org"
 
 func rpConfig() PasskeyConfig {
-	return PasskeyConfig{"example.org", "Example", "__Host-passkey", []string{rpOrigin, "https://other.example.org"}}
+	return PasskeyConfig{false, "example.org", "Example", "__Host-passkey", []string{rpOrigin, "https://other.example.org"}}
 }
 
 type authenticatorFixture struct {
@@ -449,4 +449,29 @@ func TestCredentialFactorPolicy(t *testing.T) {
 		_, err = s.BeginRegistration(ctx, g.Token, g.CSRF, rpOrigin, p)
 		expectError(t, err, ErrUnauthorized)
 	}
+}
+
+func TestRequiredVerification(t *testing.T) {
+	ctx := t.Context()
+	s, _, g, f := passkeySetup(t)
+	must(t, enrollKey(t, s, g, f))
+	old, err := s.BeginPasskeyLogin(ctx, rpOrigin)
+	must(t, err)
+	cfg := rpConfig()
+	cfg.RequireUserVerification = true
+	s, err = s.WithPasskeys(cfg)
+	must(t, err)
+	s = deleting(t, s)
+	_, err = s.FinishPasskeyLogin(ctx, rpOrigin, old.Browser, f.response(t, old.Options, 9, 1))
+	expectError(t, err, ErrUnauthorized)
+	check := func(o PasskeyOptions, err error) {
+		t.Helper()
+		must(t, err)
+		if !bytes.Contains(o.Options, []byte(`"userVerification":"required"`)) {
+			t.Fatal("missing verification requirement")
+		}
+	}
+	check(s.BeginPasskeyLogin(ctx, rpOrigin))
+	check(s.BeginCredentialPasskey(ctx, g.Token, g.CSRF, rpOrigin, CreateAPIKey))
+	check(s.BeginDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin))
 }

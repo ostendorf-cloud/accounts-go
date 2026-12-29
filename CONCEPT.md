@@ -7,8 +7,7 @@ its own routes. The app keeps its database and decides who may enter.
 
 ## Users
 
-Go developers integrate the library. People using their apps create accounts,
-sign in, inspect their current account, sign out and change passwords.
+Go developers integrate the library. People manage their accounts in the app.
 
 ## What it does
 
@@ -17,27 +16,25 @@ people issue links by hand or email. A mailed invitation proves access to
 the matching mailbox. A hand link proves no address. The app applies its
 data in the transaction that records acceptance and any new account.
 Existing users sign in before accepting. A preview spends nothing.
-An app can enable scopes, such as one per organization. The app's policy
-then decides who lists, creates and revokes the invitations of a scope,
-whoever issued them. They outlive the issuer's account. Trusted server code
-can create, list, revoke and import invitations without a session. An import
-keeps the digest of the token text, so links already sent still work.
+Scoped invitations outlive their issuer. The app controls access per scope. Trusted server code
+can create, list, revoke and import invitations without a session. Imported links keep working.
 
 Apps can enable single-use sign-in links for previously confirmed addresses.
 If signup is open, a link can create an admitted passwordless account and
 confirm its address. An enrolled authenticator still requires a code.
+Apps can accept up to 100 addressed invitations together at first email signup.
 
 A password signup creates an account and a session together. Login checks the
 stored password. Signed-in users can add and list passkeys and remove one
 if another sign-in method remains. A passkey identifies an existing account
-without a username. A provider identifies an account by exact issuer and
+without a username. Apps can require user verification for every assertion. A provider identifies an account by exact issuer and
 subject. A new identity needs an available address and app admission.
 Signed-in users can link and unlink identities. Trusted server code can
-attach an identity that the app has verified itself to an existing account. Provider sign-in counts
+attach an app-verified identity or start a sign-in with it. Provider sign-in counts
 as a first factor. People who confirm an authenticator need a fresh code
 or an unused recovery code unless the passkey verified the user both at
 registration and at this sign-in. Confirmation
-ends other sessions. People can replace the authenticator or its recovery codes. Logout ends one session. Changing
+ends other sessions. People can replace the authenticator or its recovery codes. Sessions can expire after inactivity. Logout ends one session. Changing
 the password ends all sessions. PostgreSQL stores credentials and session
 digests. People can confirm their mailbox by email. Apps can enable
 password recovery for confirmed addresses. A reset ends all sessions
@@ -59,7 +56,8 @@ shows the secret once. The app decides which channels and permissions a
 scope allows. A key cannot start a session or manage accounts or keys.
 An ordinary password change preserves keys.
 
-Apps can let signed-in users delete their accounts after fresh authentication.
+Operators can confirm deletion without email under the same policy.
+Users can request deletion after fresh authentication.
 With mail and a confirmed address, the person also confirms through a link
 that lasts 30 minutes. Until then the account works and the person can
 withdraw. Without either, deletion takes effect at once. The app can refuse
@@ -72,6 +70,7 @@ passkeys and linked identities, and a last email tells the person. Only the UUID
 The app controls who may invite people, tenant membership and authorization because a
 valid account alone grants no business permissions. It owns presentation,
 language, retention and deployment. A password or provider claim alone proves no mailbox ownership.
+Apps can trust a provider for matching invitations at signup.
 The app supplies encryption keys and displays recovery codes.
 The app renders and delivers email. The app schedules cleanup and handles external revocation.
 The library stores no provider tokens, so deletion does not revoke access at Apple.

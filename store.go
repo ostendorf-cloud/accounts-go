@@ -350,13 +350,15 @@ type ProfileIdentityStore interface {
 // OIDCReturn holds the binding and verified outcome for a single browser trip.
 // SessionHash is zero when login began without a session cookie.
 type OIDCReturn struct {
-	ID          uuid.UUID
-	Attempt     OIDCAttempt
-	Path, Phase string
-	SessionHash [32]byte
-	Operation   CredentialOperation
-	Identity    Identity
-	Email       string
+	// EmailVerified records provider proof for Email, separate from mailbox verification.
+	EmailVerified bool
+	ID            uuid.UUID
+	Attempt       OIDCAttempt
+	Path, Phase   string
+	SessionHash   [32]byte
+	Operation     CredentialOperation
+	Identity      Identity
+	Email         string
 }
 
 // OIDCReturnStore is required only by WithOIDCReturn. SaveReturn saves both
@@ -382,6 +384,8 @@ type OIDCReturnStore interface {
 // FinishMicrosoftChallenge also handles ordinary challenges like FinishChallenge.
 // Its predicate checks the current client and concrete issuer.
 type MicrosoftImportStore interface {
+	// An empty client checks for a subject reserved by any client.
+	// Only the built-in provider flow may convert a reservation.
 	MicrosoftReservation(context.Context, string, string) (importID, accountID uuid.UUID, err error)
 	LoginMicrosoftImport(context.Context, Credential, uuid.UUID, string, Identity, Clock, *[32]byte, Session, time.Time) (bool, error)
 	FinishMicrosoftChallenge(context.Context, Credential, [32]byte, Clock, FactorVerifier, Session, SignInPolicy, func(string, string) bool) error
@@ -418,4 +422,21 @@ type EmailSignInStore interface {
 // Roll back on any callback error. Never retain the callback or transaction.
 type InvitationStore interface {
 	InvitationTransaction(context.Context, func(pgx.Tx, Store, string) error) error
+}
+
+// IdleSessionStore supports Config.IdleTimeout. The times are now and the
+// exclusive cutoff for the last use (creation until the first touch).
+// Both methods return ErrUnauthorized for revoked, expired or idle sessions.
+type IdleSessionStore interface {
+	// ActiveSession also returns the last recorded use.
+	ActiveSession(context.Context, [32]byte, time.Time, time.Time) (Credential, [32]byte, time.Time, error)
+	// TouchSession rechecks liveness and advances the last use atomically.
+	TouchSession(context.Context, [32]byte, time.Time, time.Time) error
+}
+
+// OperatorDeletionStore supports trusted server deletion.
+type OperatorDeletionStore interface {
+	// DeleteAsOperator locks the account, checks policy and queues cleanup
+	// atomically. An unknown ID returns ErrUnauthorized.
+	DeleteAsOperator(context.Context, uuid.UUID, Clock, DeletionCheck) error
 }

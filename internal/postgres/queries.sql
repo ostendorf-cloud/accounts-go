@@ -435,13 +435,13 @@ WHERE state_hash=$2 AND phase='pending' AND expires_at>$1
 RETURNING id,landing_path;
 
 -- name: FinishReturn :execrows
-UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,
+UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,email_verified=sqlc.arg(email_verified),
 expires_at=least(deadline,sqlc.arg(retrieve_until)::timestamptz)
 WHERE id=$1 AND phase='verifying' AND expires_at>$6;
 
 -- name: FindReturn :one
 SELECT state_hash, config_hash, session_hash, provider_id, landing_path, kind, phase,
-       operation, account_id, session_id, issuer, subject, email, created_at, deadline
+       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline
 FROM public.oidc_returns
 WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND phase IN ('ready','refused','failed');
 
@@ -469,7 +469,7 @@ DELETE FROM public.oidc_returns WHERE expires_at<=$1;
 DELETE FROM public.oidc_returns WHERE account_id=$1;
 
 -- name: MicrosoftImport :one
-SELECT id,account_id FROM public.microsoft_identity_imports WHERE client_id=$1 AND subject=$2;
+SELECT id,account_id FROM public.microsoft_identity_imports WHERE (client_id=$1 OR $1='') AND subject=$2 ORDER BY id LIMIT 1;
 
 -- name: LockMicrosoftImport :one
 SELECT * FROM public.microsoft_identity_imports WHERE id=$1 AND account_id=$2 FOR UPDATE;
@@ -582,15 +582,16 @@ UPDATE public.invitations SET revoked_at=sqlc.arg(at_time)::timestamptz,updated_
 WHERE id=$1 AND revoked_at IS NULL;
 
 -- name: WithdrawIssued :exec
+WITH issued AS (SELECT i.id FROM public.invitations i WHERE i.issuer_id=$1 AND scope IS NULL AND revoked_at IS NULL ORDER BY id FOR UPDATE)
 UPDATE public.invitations SET revoked_at=sqlc.arg(at_time)::timestamptz,updated_at=sqlc.arg(at_time),confirmation_hash=NULL,confirmation_expires_at=NULL
-WHERE issuer_id=$1 AND scope IS NULL AND revoked_at IS NULL;
+WHERE id IN (SELECT id FROM issued);
 
 -- name: EraseIssuedUnscoped :exec
 DELETE FROM public.invitations WHERE issuer_id=$1 AND scope IS NULL;
 
 -- name: EraseAddressed :exec
 DELETE FROM public.invitations WHERE email_key=(
-    SELECT a.email_key FROM public.accounts a WHERE a.id=$1 AND a.email_verified_at IS NOT NULL
+    SELECT a.email_key FROM public.accounts a WHERE a.id=$1 AND (a.email_verified_at IS NOT NULL OR EXISTS (SELECT FROM public.invitation_acceptances ia WHERE ia.account_id=a.id AND ia.invitation_id=invitations.id))
 );
 
 -- name: SaveInvitationConfirmation :exec
@@ -631,3 +632,27 @@ WHERE binding_hash=sqlc.arg(previous) AND kind='session' AND expires_at>sqlc.arg
 
 -- name: AcceptedContinuation :one
 SELECT EXISTS(SELECT FROM public.invitation_acceptances WHERE id=$1 AND account_id=sqlc.arg(owner)::uuid);
+
+-- name: ActiveSession :one
+SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash,
+       coalesce(s.last_used_at,s.created_at)::timestamptz AS last_use
+FROM public.sessions s JOIN public.accounts a ON a.id=s.account_id
+WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>$2 AND a.deleted_at IS NULL
+AND coalesce(s.last_used_at,s.created_at)>sqlc.arg(idle_after)::timestamptz;
+
+-- name: TouchSession :execrows
+UPDATE public.sessions SET last_used_at=greatest(coalesce(last_used_at,created_at),sqlc.arg(at_time)::timestamptz),
+updated_at=greatest(updated_at,sqlc.arg(at_time))
+WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>sqlc.arg(at_time)
+AND coalesce(last_used_at,created_at)>sqlc.arg(idle_after)::timestamptz;
+
+-- name: DeletionRequested :one
+SELECT EXISTS(SELECT FROM public.account_deletions WHERE account_id=$1);
+
+-- name: LockAddressedInvitations :many
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
+FROM public.invitations WHERE id=sqlc.arg(first_id)::uuid OR id IN (
+    SELECT i.id FROM public.invitations i WHERE i.email_key=sqlc.arg(address)::text
+    AND i.id<>sqlc.arg(first_id) AND i.revoked_at IS NULL AND i.expires_at>sqlc.arg(at_time)::timestamptz AND i.uses<i.max_uses
+    ORDER BY i.id LIMIT sqlc.arg(remaining)::int
+) ORDER BY id LIMIT 100 FOR UPDATE;

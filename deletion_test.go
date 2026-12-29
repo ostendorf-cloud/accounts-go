@@ -121,7 +121,7 @@ func TestDeletionLifecycle(t *testing.T) {
 		t.Fatal("partial cleanup")
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	for range 10 {
+	for range 11 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -482,7 +482,7 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
-	for range 10 {
+	for range 11 {
 		must(t, Rollback(ctx, pool))
 	}
 	must(t, Migrate(ctx, pool))
@@ -1110,5 +1110,54 @@ func TestDeletionNotice(t *testing.T) {
 	must(t, s.RunPendingDeletions(ctx))
 	if len(b.messages) != 0 {
 		t.Fatal("notice after completion")
+	}
+}
+
+func TestOperatorDeletion(t *testing.T) {
+	ctx := t.Context()
+	refuse := true
+	s, _, g, _, b := linkSetup(t, func(context.Context, pgx.Tx, uuid.UUID) error {
+		if refuse {
+			return DeletionRefusal("last_owner")
+		}
+		return nil
+	})
+	s, err := s.WithAPIKeys(keyPolicy())
+	must(t, err)
+	k, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
+	must(t, err)
+	expectError(t, s.DeleteAccountAsOperator(ctx, uuid.Nil), ErrInvalid)
+	expectError(t, s.DeleteAccountAsOperator(ctx, uuid.New()), ErrUnauthorized)
+	expectError(t, s.DeleteAccountAsOperator(ctx, g.Account.ID), DeletionRefusal("last_owner"))
+	_, err = s.Current(ctx, g.Token)
+	must(t, err)
+	refuse = false
+	blocked := *s
+	blocked.cfg.Admit = func(context.Context, Account) bool { return false }
+	must(t, blocked.DeleteAccountAsOperator(ctx, g.Account.ID))
+	must(t, s.DeleteAccountAsOperator(ctx, g.Account.ID))
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.VerifyAPIKey(ctx, k.Secret(), "mcp", "read")
+	expectError(t, err, ErrUnauthorized)
+	must(t, s.RunPendingDeletions(ctx))
+	b.take(t, DeletionCompleted, g.Account.Email)
+	must(t, s.DeleteAccountAsOperator(ctx, g.Account.ID))
+}
+
+func TestOperatorConfirmationRace(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g, _, b := linkSetup(t, nil)
+	msg := requestLink(t, s, g, b, DeletionProof{Password: factorPassword})
+	result := make(chan error, 1)
+	go func() { result <- silent(s).DeleteAccountAsOperator(ctx, g.Account.ID) }()
+	if err := s.ConfirmAccountDeletion(ctx, msg.Token); err != nil && !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	must(t, <-result)
+	var n int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM account_deletions").Scan(&n))
+	if n != 1 {
+		t.Fatal(n)
 	}
 }

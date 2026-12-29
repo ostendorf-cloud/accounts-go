@@ -808,3 +808,40 @@ func saveDeletionProof(ctx context.Context, q *db.Queries, clock Clock, proof db
 	}
 	return q.SaveDeletionChallenge(ctx, proof)
 }
+
+func (p postgresStore) ActiveSession(ctx context.Context, h [32]byte, now, after time.Time) (Credential, [32]byte, time.Time, error) {
+	a, err := p.schema.Queries(p.pool).ActiveSession(ctx, db.ActiveSessionParams{TokenHash: h[:], ExpiresAt: now, IdleAfter: after})
+	if err != nil {
+		return Credential{}, [32]byte{}, time.Time{}, lookupError(err)
+	}
+	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, [32]byte(a.CsrfHash), a.LastUse, nil
+}
+
+func (p postgresStore) TouchSession(ctx context.Context, h [32]byte, now, after time.Time) error {
+	n, err := p.schema.Queries(p.pool).TouchSession(ctx, db.TouchSessionParams{TokenHash: h[:], AtTime: now, IdleAfter: after})
+	if err == nil && n == 0 {
+		return ErrUnauthorized
+	}
+	return err
+}
+
+func (p postgresStore) DeleteAsOperator(ctx context.Context, id uuid.UUID, clock Clock, check DeletionCheck) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		q := p.schema.Queries(tx)
+		_, err := q.LockActiveAccount(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			requested, err := q.DeletionRequested(ctx, id)
+			if err == nil && !requested {
+				return ErrUnauthorized
+			}
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if err = check(ctx, tx, id); err != nil {
+			return err
+		}
+		return disableAccount(ctx, q, id, clock.Now().UTC())
+	})
+}

@@ -256,3 +256,16 @@ func ExampleService_WithEmailSignIn() {
 	// Your sign-in link Confirm your sign-in by 12:15 UTC. If you did not request this link, ignore this email. Confirm sign-in
 	// Deine Anmeldung Bestätige die Anmeldung bis 12:15 UTC. Falls du den Link nicht angefordert hast, ignoriere diese E-Mail. Anmeldung bestätigen
 }
+
+func ExampleService_SignInVerifiedIdentity() {
+	// The callback has verified the token, browser, organization and address.
+	finish := func(s *Service, w http.ResponseWriter, r *http.Request, v VerifiedIdentity) error {
+		g, err := s.SignInVerifiedIdentity(r.Context(), v)
+		if err != nil {
+			// Handle *ChallengeRequired with CompleteLogin before setting cookies.
+			return err
+		}
+		return s.SetSessionCookies(w, "https://example.org", "__Host-session", "__Host-csrf", g)
+	}
+	_ = finish
+}
