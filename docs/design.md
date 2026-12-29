@@ -436,6 +436,16 @@ Strict HttpOnly ceremony cookie. A rejected Origin leaves it intact.
 Once Origin passes, a finish spends it even on failure. Retry from begin.
 Finish accepts up to 64 KiB. See the [HTTP contract](../api/openapi.yaml).
 
+Custom stores implement PasskeyStore. Save only the browser cookie digest.
+Use the 16 raw account UUID bytes as the handle. Decode unpadded base64url
+IDs to bytes. Preserve COSE public keys, transports, 16-byte AAGUIDs,
+attestation type, timestamps and backup flags. Set uv_initialized only for
+known verified enrollment. Accept two zero counts or a strict increase.
+Under the account lock, verify the current key and save the count and
+backup state with the session or challenge. For passkey challenges,
+password_digest holds a binding to the credential ID, key and creation
+time. Recheck that binding before spending a second factor.
+
 ### Record a rejected counter
 
 By default, `PasskeyConfig.CounterRejected` is nil. To record refusals,
@@ -458,16 +468,6 @@ For custom storage, call PasskeyAttempt.Verify with the locked key and
 its current count. Then check both the ceremony and operation deadlines.
 On expiry, return ErrUnauthorized. Otherwise, if verification fails,
 roll back, release the connection and propagate the verification error.
-
-Custom stores implement PasskeyStore. Save only the browser cookie digest.
-Use the 16 raw account UUID bytes as the handle. Decode unpadded base64url
-IDs to bytes. Preserve COSE public keys, transports, 16-byte AAGUIDs,
-attestation type, timestamps and backup flags. Set uv_initialized only for
-known verified enrollment. Accept two zero counts or a strict increase.
-Under the account lock, verify the current key and save the count and
-backup state with the session or challenge. For passkey challenges,
-password_digest holds a binding to the credential ID, key and creation
-time. Recheck that binding before spending a second factor.
 
 ## OpenID Connect
 

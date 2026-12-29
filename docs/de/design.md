@@ -475,6 +475,16 @@ Server die Origin ab, bleibt der Versuch gültig. Nach erfolgreicher Prüfung
 der Origin verbraucht der Abschluss den Versuch auch bei Fehlern. Sende
 höchstens 64 KiB und beginne bei einem Fehler von vorn.
 
+Implementiere für eigene Speicher PasskeyStore. Speichere nur den Hash
+des Cookies. Verwende die 16 Bytes der Konto-UUID als Benutzerkennung.
+Dekodiere IDs aus Base64url ohne Füllzeichen. Übernimm COSE-Schlüssel,
+Transportwege, AAGUID (16 Bytes), Attestierungstyp, Zeitstempel und
+Backup-Flags. Setze uv_initialized nur bei belegter Verifizierung während
+der Einrichtung. Der Zähler muss steigen oder bei null bleiben. Sperre das
+Konto, prüfe den aktuellen Schlüssel und speichere Zähler und Backup-Status
+mit der Sitzung oder Challenge. Prüfe vor dem zweiten Faktor, ob die Bindung
+in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
+
 ### Einen abgelehnten Zählerstand protokollieren
 
 Der Standardwert von `PasskeyConfig.CounterRejected` ist nil. Wenn du
@@ -502,15 +512,7 @@ ErrUnauthorized zurück. Schlägt die Prüfung innerhalb der Fristen fehl,
 rolle die Transaktion zurück und gib die Verbindung frei. Reiche dann den
 Prüffehler weiter.
 
-Implementiere für eigene Speicher PasskeyStore. Speichere nur den Hash
-des Cookies. Verwende die 16 Bytes der Konto-UUID als Benutzerkennung.
-Dekodiere IDs aus Base64url ohne Füllzeichen. Übernimm COSE-Schlüssel,
-Transportwege, AAGUID (16 Bytes), Attestierungstyp, Zeitstempel und
-Backup-Flags. Setze uv_initialized nur bei belegter Verifizierung während
-der Einrichtung. Der Zähler muss steigen oder bei null bleiben. Sperre das
-Konto, prüfe den aktuellen Schlüssel und speichere Zähler und Backup-Status
-mit der Sitzung oder Challenge. Prüfe vor dem zweiten Faktor, ob die Bindung
-in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
+## OpenID Connect
 
 Reserviere für OpenID Connect accounts_go.oidc_identities,
 accounts_go.oidc_attempts und ag_rb_accounts_go_20261227111927.
