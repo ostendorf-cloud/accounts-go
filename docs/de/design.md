@@ -74,7 +74,7 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
    Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
    die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
-   aufhebt und die Datenbank auf Version 20261228154000 bringt.
+   aufhebt und die Datenbank auf Version 20261229000500 bringt.
 2. Führe im Hauptverzeichnis als Eigentümer
    `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
    muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
@@ -375,19 +375,26 @@ verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 2 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 3 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 4 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 5 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 6 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 7 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 8 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 9 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 10 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 11 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 12 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 13 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 2 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 3 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 4 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 5 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 6 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 7 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 8 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 9 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 10 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 11 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 12 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 13 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 14 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 15 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+
+Schritt 1 verschiebt nur Einladungen, die zu einem Bereich gehören oder
+vom Server stammen, samt Annahmen und laufenden Vorgängen. Alle anderen
+Einladungen bleiben nutzbar. Migrate stellt die Zeilen wieder her. Wurde das
+Konto dazu inzwischen gelöscht, bleibt der Verweis darauf leer.
 
 Führe Migrate aus und stelle die Schlüssel wieder her, bevor du Anfragen
 zulässt. Ältere Versionen mit reiner Passwortprüfung dürfen keine Konten
@@ -448,6 +455,35 @@ in password_digest noch zu ID, Schlüssel und Erstellungszeit passt.
 
 Reserviere für OpenID Connect accounts_go.oidc_identities,
 accounts_go.oidc_attempts und ag_rb_accounts_go_20261227111927.
+
+## Geprüfte Identität vom Server verknüpfen
+
+Manche Apps prüfen ID-Token selbst, etwa weil jede Organisation ihren eigenen
+Anbieter hat. Mit AttachOIDCIdentity verknüpfst du eine solche Identität mit
+einem bestehenden Konto. Du brauchst dafür weder eine Sitzung noch WithOIDC.
+Angemeldet ist danach noch niemand.
+
+Rufe die Methode nur auf, wenn all das nachgewiesen ist:
+
+- Deine App hat ein ID-Token von einem Anbieter geprüft, dem sie für diese
+  Organisation vertraut. Issuer und Subject stammen aus diesem Token.
+- Der Anbieter hat die Adresse bestätigt.
+- Die Domain der Adresse gehört nachweislich der Organisation.
+- Das Konto gehört bereits zur Organisation.
+
+Eine gleiche Adresse reicht nie aus. Sonst könnte jeder, der den Anbieter
+kontrolliert, beliebige Konten übernehmen.
+
+Mit einer leeren Adresse speicherst du keine. Rufst du die Methode für
+dasselbe Konto noch einmal auf, ändert sich nichts und du bekommst keinen
+Fehler. ErrConflict heißt, dass die Identität schon an einem anderen Konto
+hängt, auch wenn dieses auf seine Löschung wartet, oder dass ein offener
+Microsoft-Import sie reserviert. Ein solcher Import wird bei der nächsten
+Anmeldung abgeschlossen. ErrUnauthorized heißt, dass es das Konto nicht gibt
+oder dass es gelöscht ist. Halte den Aufruf im Audit-Log deiner App fest.
+
+Ein eigener Speicher kann dafür IdentityAttachStore implementieren. Fehlt das
+Interface, bekommst du ErrForbidden.
 
 ## Private und geschäftliche Microsoft-Konten
 
@@ -586,6 +622,101 @@ Kontoaktion ID, Browser, Konfiguration und Frist. Prüfe Sitzung, Konto
 und Vorgang erneut. Die ursprüngliche Frist gilt auch für den zweiten
 Faktor. Entferne abgelaufene Einträge und lösche Kontodaten bei der
 Bereinigung.
+
+## Einladungen
+
+Mit Einladungen legst du fest, wer ein Konto anlegen darf, und gibst neuen
+oder bestehenden Personen Rechte in deiner App. Den Ablauf im Browser
+beschreibt die [englische Fassung](../design.md#send-and-accept-a-link).
+
+1. Reserviere accounts_go.invitations, accounts_go.invitation_acceptances,
+   accounts_go.invitation_flows und die Rollback-Schemas aus den ersten beiden
+   Zeilen der [Tabelle](#migrationen-zurücknehmen). Stoppe Datenverkehr und
+   Hintergrundprozesse, führe Migrate aus und vergib die Rechte aus
+   [serve.sql](../serve.sql). Aktualisiere alle Instanzen, bevor du die
+   Registrierung einschränkst oder Links verschickst.
+2. Rufe WithMail für den Versand, dann WithInvitations und zuletzt
+   WithSignInPolicy auf und verwende jeweils den Rückgabewert. Setze
+   Destination auf eine feste HTTPS-Adresse deiner App. Auf der Seite dort
+   dürfen keine fremden Skripte laufen.
+3. Entscheide in Authorize, wer Einladungen erstellt, auflistet und widerruft.
+   Beim Auflisten kommt zuerst nil an, danach jede gespeicherte Einladung.
+   Was du ablehnst, fehlt in der Liste. Rufe weitere Seiten ab, bis
+   next_cursor leer ist, auch wenn eine Seite keine Einträge hat.
+4. Schreibe in Apply nur mit der übergebenen Transaktion. Acceptance.ID ist
+   die eindeutige ID der Annahme. Bei einem Fehler nimmt der Dienst alles
+   zurück, auch ein neues Konto. Verschicke dort keine E-Mails und rufe keine
+   anderen Dienste auf.
+5. Setze SignupMode auf `open`, `invitation_only` oder `closed`. Bei `closed`
+   entstehen keine neuen Konten, bestehende können Einladungen weiter annehmen.
+
+Authorize beim Widerruf, Admit bei der Annahme und Allow für die Adresse einer
+Bestätigung laufen innerhalb einer Transaktion. Sie dürfen keine weitere
+Verbindung aus demselben Pool anfordern.
+
+Wer sein Konto löscht, widerruft damit sofort alle eigenen Einladungen ohne
+Bereich. Bei der Bereinigung verschwinden sie ganz. Einladungen eines Bereichs
+bleiben offen: Der Dienst entfernt nur den Verweis auf das Konto und behält
+den angezeigten Namen, die Annahmen und die Zahl der Nutzungen. War die
+Adresse des Kontos bestätigt, löscht die Bereinigung auch die Einladungen an
+diese Adresse.
+
+### Einladungen einem Bereich zuordnen
+
+Eine Organisation hat zwei Administratoren. Der eine lädt jemanden ein und
+verlässt danach die Organisation. Der andere muss den Link trotzdem sehen und
+widerrufen können. Dafür gibst du der Einladung einen Bereich mit, zum
+Beispiel die ID der Organisation.
+
+1. Führe Migrate aus und aktualisiere alle Instanzen, bevor die erste
+   Einladung mit Bereich oder vom Server entsteht. Ältere Instanzen können
+   Zeilen ohne Aussteller nicht lesen und beachten den Bereich nicht.
+2. Prüfe in Authorize das Feld Scope und setze erst dann
+   InvitationConfig.Scoped auf true. Der Standardwert ist false, weil eine
+   Regel, die Scope nicht kennt, sonst Anfragen für jeden Bereich erlauben
+   würde. Solange er gilt, beantwortet der Dienst solche Anfragen mit 403.
+3. Sende `scope` beim Erstellen mit. Der Wert hat 1 bis 100 Zeichen, enthält
+   keine Steuerzeichen und lässt sich später nicht ändern. Der Dienst
+   vergleicht ihn Zeichen für Zeichen.
+4. Rufe die Liste mit GET `/v1/invitations?scope=team-7` ab. Authorize bekommt
+   zuerst ein Objekt, in dem nur der Bereich steht, und danach jede
+   gespeicherte Einladung. Die Einträge enthalten `scope`, `email` und
+   `payload`. Erlaube den Zugriff deshalb nur Personen, die das lesen dürfen.
+5. Widerrufe mit DELETE `/v1/invitations/{id}?scope=team-7`. Authorize prüft
+   den Bereich, bevor der Dienst nach der ID sucht. Eine Ablehnung verrät
+   deshalb nicht, ob es die ID gibt. Gehört die ID zu einem anderen Bereich,
+   kommt 204 zurück und die Einladung bleibt, wie sie ist.
+
+Ohne `scope` geht es beim Auflisten und Widerrufen nur um die eigenen
+Einladungen ohne Bereich, und in der Liste fehlen `email` und `payload`. Wer
+seine Rechte in einem Bereich verliert, kommt auch an die Einladungen nicht
+mehr heran, die er dort selbst erstellt hat.
+
+### Einladungen vom Server aus verwalten
+
+Diese Go-Methoden setzen WithInvitations voraus. Über HTTP sind sie nicht
+erreichbar, und weder Authorize noch Allow wird gefragt. Rufe sie deshalb nur
+aus vertrauenswürdigem Code auf, etwa aus einem Befehl für den Betrieb.
+InvitationConfig.Scoped spielt für sie keine Rolle.
+
+| Methode | Wirkung |
+| --- | --- |
+| CreateServerInvitation | Erstellt eine Einladung ohne Aussteller, als Link oder per E-Mail. Bei der Annahme laufen Admit und Apply wie sonst auch. |
+| ListServerInvitations | Listet die Einladungen eines Bereichs auf, mit nil alle ohne Bereich, egal wer sie erstellt hat. Die Einträge enthalten `email` und `payload`. |
+| RevokeServerInvitation | Widerruft eine beliebige Einladung über ihre ID. Fehlt sie oder ist sie schon widerrufen, passiert nichts. |
+| ImportInvitation | Übernimmt eine Einladung aus einem anderen System mit UUIDv7, Zeiten, Zahl der Nutzungen und Prüfsumme des Tokens. |
+
+Die Bibliothek führt kein Audit-Log. Halte jede Einladung, die der Server
+erstellt, widerruft oder importiert, im Audit-Log deiner App fest und trage
+dort den Server als Urheber ein.
+
+ImportInvitation erwartet den SHA-256-Wert des Tokens in genau der Schreibweise,
+die im Link steht. Das Token muss aus 32 zufälligen Bytes in Base64url ohne
+Füllzeichen bestehen, also aus 43 Zeichen. Hat dein System den Wert aus den
+dekodierten Bytes berechnet, musst du die Einladungen neu ausstellen. Gibt es
+die ID oder den SHA-256-Wert schon, bekommst du ErrConflict. Fehlt das Konto des
+Ausstellers oder ist es gelöscht, bekommst du ErrUnauthorized. Für einen Import
+ohne Aussteller lässt du IssuerID auf nil.
 
 ## Anmeldung per E-Mail
 

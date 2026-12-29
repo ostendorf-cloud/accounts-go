@@ -133,7 +133,7 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    and check that you can restore it. Verify the migration owner, history
    and library tables against [move.sql](move.sql). An accounts table
    alone proves nothing. Run the package function Migrate in public to
-   restore any pending rollback and upgrade to version 20261228183904.
+   restore any pending rollback and upgrade to version 20261229000500.
 2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
    the repository root. The transaction requires a free destination.
    It checks owners, columns and history, moves the listed tables with
@@ -346,20 +346,26 @@ microsoft_identity_imports.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 2 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 3 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 4 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 5 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 6 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 7 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 8 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 9 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 10 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 11 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 12 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 13 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 14 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 2 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 3 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 4 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 5 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 6 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 7 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 8 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 9 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 10 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 11 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 12 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 13 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 14 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 15 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+
+Step 1 moves only invitations that have a scope or no issuer, with their
+acceptances and flows. Your other invitations stay usable. Migrate restores
+the rows. If their issuer or recipient was erased in the meantime, that
+reference is empty afterwards.
 
 Run Migrate and restore keys before resuming. Older password-only binaries must never
 serve enrolled accounts.
@@ -457,6 +463,34 @@ Rotate within six months (at most 180 days here) and rebuild the service.
 Apple uses form_post with its own Origin and a SameSite=None browser
 proof. This flow has no PKCE for Apple. All other providers must enforce
 S256 and return by GET with a SameSite=Lax proof.
+
+### Attach a verified identity from the server
+
+An app may check ID tokens itself, for example with one provider for each
+organization. AttachOIDCIdentity links such an identity to an existing
+account. It needs no session and works without WithOIDC. It creates no
+session either.
+
+Call it only when all of these are proven:
+
+- The app validated an ID token from a provider it trusts for this
+  organization. Issuer and subject come from that token.
+- The provider verified the address.
+- The organization has proven that it owns the domain of the address.
+- The account already belongs to the organization.
+
+An address match alone is never enough. Whoever controls the provider could
+otherwise take over any account.
+
+Pass an empty address to save none. A repeated call for the same account
+succeeds and changes nothing. ErrConflict means that another account holds
+the identity, even one that waits for deletion, or that an open Microsoft
+import reserves it. Such an import is converted at the next sign-in.
+ErrUnauthorized means that the account is missing or deleted. Record the call
+in the audit log of your app.
+
+Custom stores implement the optional IdentityAttachStore. Without it the
+method returns ErrForbidden.
 
 ### Microsoft personal and work accounts
 
@@ -582,8 +616,8 @@ account data during cleanup.
 ## Invitations
 
 Pause traffic and workers. Run Migrate and apply [the grants](serve.sql).
-Reserve the three tables and the rollback schema in the first row of the
-rollback table. Upgrade every replica before restricting signup or sending
+Reserve the three tables and the rollback schemas in the first two rows of
+the rollback table. Upgrade every replica before restricting signup or sending
 links. Older replicas can still create accounts or miss deletion cleanup.
 Stop traffic and workers before rollback. Restore with Migrate and apply
 grants before resuming.
@@ -598,7 +632,8 @@ grants before resuming.
    checks the issuer with a nil object and each stored invitation separately.
    List omits denied rows. Follow next_cursor even on an empty page until
    the cursor is empty. It tracks the last row examined.
-   Revoke checks the stored object. Only the issuer manages an invitation.
+   Revoke checks the stored object. Only the issuer manages an invitation
+   without a scope. See [scopes](#let-a-scope-own-its-invitations).
 3. In Apply, use the supplied pgx transaction for app SQL. Use Acceptance.ID
    as a unique grant ID. Treat Payload as untrusted JSON. Never commit, roll
    back, send mail or call external services from Apply. Return an error to
@@ -673,8 +708,10 @@ Supply the app page at `https://localhost:8443/join` separately.
    open link appears in both lists. Pass next_cursor until empty.
    DELETE `/v1/invitations/{id}` to revoke.
 
-Deletion revokes issued invitations immediately. Final cleanup removes
-those invitations and their dependents. If the account verified its email
+Deletion revokes issued invitations without a scope immediately. Final
+cleanup removes those invitations and their dependents. Scoped invitations
+stay open. Cleanup clears their issuer and keeps the inviter label, the
+acceptances and the use count. If the account verified its email
 address, cleanup also removes invitations addressed to it and their
 dependents.
 Other acceptances lose the recipient UUID and keep the count. Keep personal
@@ -687,6 +724,57 @@ it with the enabled authentication extensions. Keep the same account,
 session and invitation lock order. Bind challenges to the resulting
 session in the factor transaction. Clear replaced and expired flows.
 See postgres_invitation.go and postgres.go for the storage contract.
+
+### Let a scope own its invitations
+
+An organization has two administrators. The first one invites a colleague
+and leaves. The second one must see and revoke that link. Give the
+invitation a scope for this, for example the ID of the organization.
+
+1. Run Migrate and upgrade every replica before you create an invitation
+   with a scope or from the server. Older replicas cannot read a row
+   without an issuer and ignore the scope.
+2. Make Authorize check Scope, then set InvitationConfig.Scoped to true.
+   It is false by default, because a policy that ignores Scope would
+   approve requests for every scope. While it is false, sessions get 403
+   for any request with a scope.
+3. POST `scope` with the invitation. It is an opaque string of 1 to 100
+   characters without control characters and never changes. The library
+   compares it exactly. Authorize receives it with the proposed object.
+4. GET `/v1/invitations?scope=team-7`. Authorize first receives an object
+   that holds nothing but the scope, then each stored invitation. Items
+   carry `scope`, `email` and `payload`, so return true only for people who
+   may read them.
+5. DELETE `/v1/invitations/{id}?scope=team-7`. Authorize checks the scope
+   before any lookup, so a refusal does not tell whether the ID exists.
+   IDs outside the scope get 204 and stay unchanged.
+
+Without `scope`, list and revoke cover only the caller's own invitations
+without a scope, and items omit `email` and `payload`. A person who loses
+the right to a scope also loses the invitations they issued there.
+
+### Manage invitations from the server
+
+These Go methods need WithInvitations. They have no HTTP route and call
+neither Authorize nor Allow. Call them only from trusted code such as an
+operator command. They work with or without InvitationConfig.Scoped.
+
+| Method | Effect |
+| --- | --- |
+| CreateServerInvitation | Creates an invitation without an issuer, by link or mail. Admit and Apply still run on acceptance. |
+| ListServerInvitations | Lists the invitations of one scope, or with a nil scope all without one, from every issuer. Items carry `email` and `payload`. |
+| RevokeServerInvitation | Revokes any invitation by ID and ignores missing or revoked IDs. |
+| ImportInvitation | Stores an invitation from another system with its UUIDv7, times, use count and token digest. |
+
+The library keeps no audit log. Record each created, revoked and imported
+invitation in the audit log of your app, with the server as the actor.
+
+ImportInvitation takes the SHA-256 digest of the token text as it appears in
+the link. The token must be 32 random bytes in Base64url without padding,
+which gives 43 characters. If your system stored a digest of the decoded
+bytes, issue those invitations again. A known ID or digest returns
+ErrConflict. A missing or deleted issuer returns ErrUnauthorized. Leave
+IssuerID nil to import without an issuer.
 
 ## Sign in by email
 
