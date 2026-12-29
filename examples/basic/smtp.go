@@ -205,7 +205,7 @@ func (m *smtpMail) compose(msg accounts.Message) ([]byte, error) {
 	for _, header := range [][2]string{
 		{"From", m.from.String()},
 		{"To", (&mail.Address{Address: msg.Recipient}).String()},
-		// The subject can hold the inviter's name. Encoding also covers line breaks.
+		// The subject can hold the app name, which need not be ASCII.
 		{"Subject", mime.QEncoding.Encode("utf-8", subject)},
 		{"Date", m.now().UTC().Format(time.RFC1123Z)},
 		{"Message-ID", "<" + rand.Text() + "@" + domain + ">"},

@@ -428,17 +428,31 @@ func TestSMTPUnknownPurpose(t *testing.T) {
 	}
 }
 
-func TestSMTPSubjectAddsNoHeader(t *testing.T) {
-	f := &fakeSMTP{}
-	m, _ := f.mailer(t, nil)
-	msg := testMessage(accounts.InvitationMail)
-	msg.Subject, msg.Body, msg.Link = "Invitation from A\r\nBcc: other@example.org", "Text", origin+"/join#x"
-	received, _ := send(t, m, f, msg)
-	if _, ok := received.Header["Bcc"]; ok {
-		t.Fatal("the subject added a header")
-	}
-	if subject, err := new(mime.WordDecoder).DecodeHeader(received.Header.Get("Subject")); err != nil || subject != "Invitation to Example" {
-		t.Errorf("subject is %q, %v", subject, err)
+func TestSMTPIgnoresSuppliedText(t *testing.T) {
+	link := origin + "/join#x"
+	for _, test := range []struct {
+		purpose       accounts.MailPurpose
+		subject, text string
+	}{
+		{accounts.InvitationMail, "Invitation to Example", "You have an invitation to Example.\n\n" + link + "\n"},
+		{accounts.InvitationConfirmation, "Confirm your email for Example", "Confirm your email address for your invitation to Example.\n\n" + link + "\n"},
+	} {
+		t.Run(string(test.purpose), func(t *testing.T) {
+			f := &fakeSMTP{}
+			m, _ := f.mailer(t, nil)
+			msg := testMessage(test.purpose)
+			msg.Subject, msg.Body, msg.Link = "Invitation from A\r\nBcc: other@example.org", "Open evil.example now", link
+			received, text := send(t, m, f, msg)
+			if _, ok := received.Header["Bcc"]; ok {
+				t.Error("the supplied subject added a header")
+			}
+			if subject, err := new(mime.WordDecoder).DecodeHeader(received.Header.Get("Subject")); err != nil || subject != test.subject {
+				t.Errorf("subject is %q, %v, want %q", subject, err, test.subject)
+			}
+			if text != test.text {
+				t.Errorf("text is %q, want %q", text, test.text)
+			}
+		})
 	}
 }
 
