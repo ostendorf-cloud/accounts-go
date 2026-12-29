@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.5.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.4.0...v0.5.0) (2026-12-29)
+
+### Features
+
+- add scoped invitations and trusted server operations ([#27](https://github.com/ostendorf-cloud/accounts-go/pull/27))
+- **oidc:** name the kind of each sign-in provider ([#25](https://github.com/ostendorf-cloud/accounts-go/pull/25))
+
 ## [v0.4.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.3.0...v0.4.0) (2026-12-28)
 
 ### Features
