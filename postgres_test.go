@@ -2546,6 +2546,31 @@ func TestMobileLifetime(t *testing.T) {
 }
 
 func TestMobileUpgrade(t *testing.T) {
+	for name, damage := range map[string]string{
+		"missing column":     "ALTER TABLE accounts_go_mobile_rollback.mobile_tokens DROP COLUMN refresh_hash",
+		"missing uniqueness": "ALTER TABLE accounts_go_mobile_rollback.mobile_authorizations DROP CONSTRAINT mobile_authorizations_code_hash_key",
+		"missing index":      "DROP INDEX accounts_go_mobile_rollback.mobile_tokens_expiry_idx",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := databaseAt(t, 20261229170005)
+			must(t, Rollback(ctx, pool))
+			_, err := pool.Exec(ctx, damage)
+			must(t, err)
+			if err = Migrate(ctx, pool); err == nil || !strings.Contains(err.Error(), "incomplete mobile rollback") {
+				t.Fatalf("expected incomplete mobile rollback, got %v", err)
+			}
+			var intact bool
+			must(t, pool.QueryRow(ctx, `SELECT to_regclass('public.mobile_tokens') IS NULL
+				AND to_regclass('public.mobile_authorizations') IS NULL
+				AND to_regclass('accounts_go_mobile_rollback.mobile_tokens') IS NOT NULL
+				AND to_regclass('accounts_go_mobile_rollback.mobile_authorizations') IS NOT NULL`).Scan(&intact))
+			if !intact {
+				t.Fatal("partial restore")
+			}
+		})
+	}
+
 	ctx := t.Context()
 	pool := databaseAt(t, 20261229015000)
 	base, err := New(config(NewPostgres(pool)))
@@ -2560,6 +2585,7 @@ func TestMobileUpgrade(t *testing.T) {
 	pair := mobileIssue(t, s, g)
 	code := mobileCode(t, s, g)
 	exec := func(stmt string) { t.Helper(); _, err := pool.Exec(ctx, stmt); must(t, err) }
+	denied(t, app, "UPDATE mobile_authorizations SET challenge=sha256('replacement')")
 	exec("CREATE SCHEMA accounts_go_mobile_rollback")
 	if Rollback(ctx, pool) == nil {
 		t.Fatal("foreign backup")

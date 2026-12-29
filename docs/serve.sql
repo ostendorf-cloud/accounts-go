@@ -15,5 +15,5 @@ GRANT SELECT, INSERT, UPDATE ON accounts_go.account_deletions,
     accounts_go.account_profiles TO accounts_app;
 GRANT SELECT, INSERT ON accounts_go.oidc_identity_emails TO accounts_app;
 GRANT SELECT, UPDATE, DELETE ON accounts_go.microsoft_identity_imports TO accounts_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON accounts_go.mobile_authorizations TO accounts_app;
+GRANT SELECT, INSERT, DELETE ON accounts_go.mobile_authorizations TO accounts_app;
 GRANT SELECT, INSERT, UPDATE ON accounts_go.mobile_tokens TO accounts_app;

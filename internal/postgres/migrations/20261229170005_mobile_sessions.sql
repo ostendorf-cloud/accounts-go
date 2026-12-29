@@ -31,20 +31,45 @@ CREATE INDEX mobile_tokens_expiry_idx ON public.mobile_tokens(expires_at);
 
 -- +goose StatementBegin
 DO $$
+DECLARE
+    expected regclass;
+    saved regclass;
 BEGIN
     IF to_regnamespace('accounts_go_mobile_rollback') IS NOT NULL THEN
         IF NOT EXISTS (
             SELECT FROM pg_namespace WHERE nspname='accounts_go_mobile_rollback'
             AND nspowner=current_user::regrole
-            AND (SELECT count(*) FROM pg_class c JOIN pg_constraint f ON f.conrelid=c.oid
-                 WHERE c.relnamespace=pg_namespace.oid AND c.relowner=nspowner
-                 AND c.relname IN ('mobile_authorizations','mobile_tokens')
-                 AND f.contype='f' AND f.confrelid='public.sessions'::regclass
-                 AND f.confdeltype='c')=2
             AND obj_description(oid,'pg_namespace')='accounts-go mobile rollback'
         ) THEN
             RAISE EXCEPTION 'foreign mobile rollback schema';
         END IF;
+        -- Use the new tables as the reference before replacing either one.
+        FOR expected, saved IN VALUES
+            ('public.mobile_authorizations'::regclass, 'accounts_go_mobile_rollback.mobile_authorizations'::regclass),
+            ('public.mobile_tokens'::regclass, 'accounts_go_mobile_rollback.mobile_tokens'::regclass)
+        LOOP
+            IF NOT EXISTS (
+                SELECT FROM pg_class WHERE oid=saved AND relowner=current_user::regrole AND relkind='r'
+            ) OR EXISTS (
+                SELECT attname, atttypid, atttypmod, attnotnull FROM pg_attribute
+                WHERE attrelid=expected AND attnum>0
+                EXCEPT
+                SELECT attname, atttypid, atttypmod, attnotnull FROM pg_attribute
+                WHERE attrelid=saved AND attnum>0 AND NOT attisdropped
+            ) OR EXISTS (
+                SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=expected
+                EXCEPT
+                SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=saved AND convalidated
+            ) OR EXISTS (
+                SELECT indisunique, split_part(pg_get_indexdef(indexrelid), ' USING ', 2)
+                FROM pg_index WHERE indrelid=expected
+                EXCEPT
+                SELECT indisunique, split_part(pg_get_indexdef(indexrelid), ' USING ', 2)
+                FROM pg_index WHERE indrelid=saved AND indisvalid
+            ) THEN
+                RAISE EXCEPTION 'incomplete mobile rollback';
+            END IF;
+        END LOOP;
         DROP TABLE public.mobile_authorizations, public.mobile_tokens;
         ALTER TABLE accounts_go_mobile_rollback.mobile_authorizations SET SCHEMA public;
         ALTER TABLE accounts_go_mobile_rollback.mobile_tokens SET SCHEMA public;
