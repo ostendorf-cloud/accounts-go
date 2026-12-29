@@ -146,6 +146,11 @@ Zugangsprüfung und einer etwaigen CSRF-Prüfung mit 1 % Toleranz.
 Verwende CurrentPassive für automatische Abfragen und Ereignisströme.
 Cookie-Ablauf, maximale Laufzeit und Alter der Anmeldung bleiben gleich.
 
+Der PostgreSQL-Speicher schneidet bei Grant.ExpiresAt Bruchteile einer
+Mikrosekunde ab. Ab dem gespeicherten Zeitpunkt lehnen Current und
+CurrentPassive die Sitzung ab. Steht in Grant.ExpiresAt zum Beispiel
+`12:00:00,123456987`, läuft die Sitzung um `12:00:00,123456` ab.
+
 Dank SameSite=Lax sendet der Browser das Sitzungs- und das CSRF-Cookie
 schon beim ersten GET, wenn du einem externen Link im Hauptfenster folgst.
 Beide verwenden Path=/ ohne Domain und bei HTTPS auch Secure. Nur das Sitzungscookie hat
@@ -276,8 +281,10 @@ prüfe nach dem Entfernen MethodSnapshot.Remains.
 
 ## Änderungen an Anmeldedaten bestätigen
 
-Wenn du dich um 12:00 Uhr vollständig anmeldest, kannst du bis einschließlich
-12:10 Uhr einen API-Schlüssel erstellen. Für drei Minuten setzt du
+Standardmäßig kannst du bis zu zehn Minuten nach dem gespeicherten
+Zeitpunkt der vollständigen Anmeldung einen API-Schlüssel erstellen.
+Beim Speichern in PostgreSQL entfallen Bruchteile einer Mikrosekunde.
+Bei der Prüfung zählt der genaue Wert von Clock.Now. Für drei Minuten setzt du
 `cfg.FreshAuthMaxAge = 3 * time.Minute`. Der Wert vom Typ time.Duration
 steht bei null für zehn Minuten. New lehnt negative Werte ab. Die
 Registrierung zählt als Anmeldung. Bei einem zweiten Faktor beginnt die
@@ -789,8 +796,8 @@ Beispiel die ID der Organisation.
    Regel, die Scope nicht kennt, sonst Anfragen für jeden Bereich erlauben
    würde. Solange er gilt, beantwortet der Dienst solche Anfragen mit 403.
 3. Sende `scope` beim Erstellen mit. Der Wert hat 1 bis 100 Zeichen, enthält
-   keine Steuerzeichen und lässt sich später nicht ändern. Der Dienst
-   vergleicht ihn Zeichen für Zeichen.
+   keine Steuerzeichen und lässt sich später nicht ändern. Er darf nicht
+   nur aus Leerraum bestehen. Der Dienst vergleicht ihn Zeichen für Zeichen.
 4. Rufe die Liste mit GET `/v1/invitations?scope=team-7` ab. Authorize bekommt
    zuerst ein Objekt, in dem nur der Bereich steht, und danach jede
    gespeicherte Einladung. Die Einträge enthalten `scope`, `email` und

@@ -186,6 +186,10 @@ func validInvitation(v *InvitationInput, now time.Time) bool {
 	}
 	_, offset := v.ExpiresAt.Zone()
 	v.ExpiresAt = v.ExpiresAt.UTC().Truncate(time.Microsecond)
+	// Both timestamps appear in JSON, which requires four-digit years.
+	if now.Year() < 0 || v.ExpiresAt.Year() > 9999 {
+		return false
+	}
 	return offset == 0 && v.ExpiresAt.After(now) && v.Delivery.Valid() && (v.Delivery != "mail" || v.Email != nil) && v.Locale.Valid() && *v.MaxUses > 0 &&
 		keyLabel(v.Inviter) && keyLabel(v.Purpose) && utf8.RuneCountInString(v.Inviter) <= 100 && utf8.RuneCountInString(v.Purpose) <= 100 &&
 		(v.Scope == nil || validScope(*v.Scope)) && len(v.Payload) <= 2048 && utf8.Valid(v.Payload) && json.Valid(v.Payload)
@@ -367,6 +371,7 @@ func (s *Service) RevokeServerInvitation(ctx context.Context, id uuid.UUID) erro
 // ImportedInvitation carries an invitation from another store. TokenHash is
 // the SHA-256 digest of the token text as it appears in the link, not of its
 // decoded bytes. Times are UTC. A zero UpdatedAt means CreatedAt.
+// CreatedAt, ExpiresAt and RevokedAt must fit the JSON year range 0000 to 9999.
 type ImportedInvitation struct {
 	ID        uuid.UUID
 	IssuerID  *uuid.UUID
@@ -405,7 +410,7 @@ func validImport(v *ImportedInvitation) bool {
 	}
 	if v.RevokedAt != nil {
 		at, ok := storedTime(*v.RevokedAt)
-		if !ok || at.Before(v.CreatedAt) {
+		if !ok || at.Year() > 9999 || at.Before(v.CreatedAt) {
 			return false
 		}
 		v.RevokedAt = &at
