@@ -187,25 +187,26 @@ type OidcIdentityEmail struct {
 }
 
 type OidcReturn struct {
-	ID          uuid.UUID
-	StateHash   []byte
-	BrowserHash []byte
-	ConfigHash  []byte
-	SessionHash []byte
-	ProviderID  string
-	LandingPath string
-	Kind        string
-	Phase       string
-	Operation   *string
-	AccountID   pgtype.UUID
-	SessionID   pgtype.UUID
-	Issuer      *string
-	Subject     *string
-	Email       *string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	Deadline    time.Time
-	ExpiresAt   time.Time
+	ID            uuid.UUID
+	StateHash     []byte
+	BrowserHash   []byte
+	ConfigHash    []byte
+	SessionHash   []byte
+	ProviderID    string
+	LandingPath   string
+	Kind          string
+	Phase         string
+	Operation     *string
+	AccountID     pgtype.UUID
+	SessionID     pgtype.UUID
+	Issuer        *string
+	Subject       *string
+	Email         *string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	Deadline      time.Time
+	ExpiresAt     time.Time
+	EmailVerified bool
 }
 
 type PasskeyCeremony struct {
@@ -236,14 +237,15 @@ type PasskeyCredential struct {
 }
 
 type Session struct {
-	ID        uuid.UUID
-	AccountID uuid.UUID
-	TokenHash []byte
-	CsrfHash  []byte
-	ExpiresAt time.Time
-	RevokedAt pgtype.Timestamptz
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID         uuid.UUID
+	AccountID  uuid.UUID
+	TokenHash  []byte
+	CsrfHash   []byte
+	ExpiresAt  time.Time
+	RevokedAt  pgtype.Timestamptz
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	LastUsedAt pgtype.Timestamptz
 }
 
 type TotpChallenge struct {

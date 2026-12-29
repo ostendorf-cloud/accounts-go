@@ -112,6 +112,43 @@ func (q *Queries) Active(ctx context.Context, arg ActiveParams) (ActiveRow, erro
 	return i, err
 }
 
+const activeSession = `-- name: ActiveSession :one
+SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash,
+       coalesce(s.last_used_at,s.created_at)::timestamptz AS last_use
+FROM public.sessions s JOIN public.accounts a ON a.id=s.account_id
+WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>$2 AND a.deleted_at IS NULL
+AND coalesce(s.last_used_at,s.created_at)>$3::timestamptz
+`
+
+type ActiveSessionParams struct {
+	TokenHash []byte
+	ExpiresAt time.Time
+	IdleAfter time.Time
+}
+
+type ActiveSessionRow struct {
+	ID           uuid.UUID
+	Email        string
+	EmailKey     string
+	PasswordHash *string
+	CsrfHash     []byte
+	LastUse      time.Time
+}
+
+func (q *Queries) ActiveSession(ctx context.Context, arg ActiveSessionParams) (ActiveSessionRow, error) {
+	row := q.db.QueryRow(ctx, activeSession, arg.TokenHash, arg.ExpiresAt, arg.IdleAfter)
+	var i ActiveSessionRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailKey,
+		&i.PasswordHash,
+		&i.CsrfHash,
+		&i.LastUse,
+	)
+	return i, err
+}
+
 const addInvitation = `-- name: AddInvitation :exec
 INSERT INTO public.invitations(id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,max_uses,scope)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12)
@@ -591,6 +628,17 @@ func (q *Queries) DeletionCandidate(ctx context.Context, arg DeletionCandidatePa
 	return i, err
 }
 
+const deletionRequested = `-- name: DeletionRequested :one
+SELECT EXISTS(SELECT FROM public.account_deletions WHERE account_id=$1)
+`
+
+func (q *Queries) DeletionRequested(ctx context.Context, accountID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, deletionRequested, accountID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const deletionStatus = `-- name: DeletionStatus :one
 SELECT (a.email_verified_at IS NOT NULL)::boolean AS verified,
 (a.email_verified_at IS NOT NULL AND EXISTS(
@@ -718,7 +766,7 @@ func (q *Queries) EraseAccountMailTokens(ctx context.Context, accountID uuid.UUI
 
 const eraseAddressed = `-- name: EraseAddressed :exec
 DELETE FROM public.invitations WHERE email_key=(
-    SELECT a.email_key FROM public.accounts a WHERE a.id=$1 AND a.email_verified_at IS NOT NULL
+    SELECT a.email_key FROM public.accounts a WHERE a.id=$1 AND (a.email_verified_at IS NOT NULL OR EXISTS (SELECT FROM public.invitation_acceptances ia WHERE ia.account_id=a.id AND ia.invitation_id=invitations.id))
 )
 `
 
@@ -921,7 +969,7 @@ func (q *Queries) Find(ctx context.Context, emailKey string) (FindRow, error) {
 
 const findReturn = `-- name: FindReturn :one
 SELECT state_hash, config_hash, session_hash, provider_id, landing_path, kind, phase,
-       operation, account_id, session_id, issuer, subject, email, created_at, deadline
+       operation, account_id, session_id, issuer, subject, email, email_verified, created_at, deadline
 FROM public.oidc_returns
 WHERE id=$1 AND browser_hash=$2 AND expires_at>$3 AND phase IN ('ready','refused','failed')
 `
@@ -933,21 +981,22 @@ type FindReturnParams struct {
 }
 
 type FindReturnRow struct {
-	StateHash   []byte
-	ConfigHash  []byte
-	SessionHash []byte
-	ProviderID  string
-	LandingPath string
-	Kind        string
-	Phase       string
-	Operation   *string
-	AccountID   pgtype.UUID
-	SessionID   pgtype.UUID
-	Issuer      *string
-	Subject     *string
-	Email       *string
-	CreatedAt   time.Time
-	Deadline    time.Time
+	StateHash     []byte
+	ConfigHash    []byte
+	SessionHash   []byte
+	ProviderID    string
+	LandingPath   string
+	Kind          string
+	Phase         string
+	Operation     *string
+	AccountID     pgtype.UUID
+	SessionID     pgtype.UUID
+	Issuer        *string
+	Subject       *string
+	Email         *string
+	EmailVerified bool
+	CreatedAt     time.Time
+	Deadline      time.Time
 }
 
 func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (FindReturnRow, error) {
@@ -967,6 +1016,7 @@ func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (FindRet
 		&i.Issuer,
 		&i.Subject,
 		&i.Email,
+		&i.EmailVerified,
 		&i.CreatedAt,
 		&i.Deadline,
 	)
@@ -974,8 +1024,8 @@ func (q *Queries) FindReturn(ctx context.Context, arg FindReturnParams) (FindRet
 }
 
 const finishReturn = `-- name: FinishReturn :execrows
-UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,
-expires_at=least(deadline,$7::timestamptz)
+UPDATE public.oidc_returns SET phase=$2,issuer=$3,subject=$4,email=$5,updated_at=$6,email_verified=$7,
+expires_at=least(deadline,$8::timestamptz)
 WHERE id=$1 AND phase='verifying' AND expires_at>$6
 `
 
@@ -986,6 +1036,7 @@ type FinishReturnParams struct {
 	Subject       *string
 	Email         *string
 	UpdatedAt     time.Time
+	EmailVerified bool
 	RetrieveUntil time.Time
 }
 
@@ -997,6 +1048,7 @@ func (q *Queries) FinishReturn(ctx context.Context, arg FinishReturnParams) (int
 		arg.Subject,
 		arg.Email,
 		arg.UpdatedAt,
+		arg.EmailVerified,
 		arg.RetrieveUntil,
 	)
 	if err != nil {
@@ -1759,6 +1811,65 @@ func (q *Queries) LockActiveAccount(ctx context.Context, id uuid.UUID) (uuid.UUI
 	var id_2 uuid.UUID
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const lockAddressedInvitations = `-- name: LockAddressedInvitations :many
+SELECT id,issuer_id,token_hash,delivery,email_key,inviter,purpose,payload,created_at,updated_at,expires_at,revoked_at,max_uses,uses,confirmation_hash,confirmation_expires_at,scope
+FROM public.invitations WHERE id=$1::uuid OR id IN (
+    SELECT i.id FROM public.invitations i WHERE i.email_key=$2::text
+    AND i.id<>$1 AND i.revoked_at IS NULL AND i.expires_at>$3::timestamptz AND i.uses<i.max_uses
+    ORDER BY i.id LIMIT $4::int
+) ORDER BY id LIMIT 100 FOR UPDATE
+`
+
+type LockAddressedInvitationsParams struct {
+	FirstID   uuid.UUID
+	Address   string
+	AtTime    time.Time
+	Remaining int32
+}
+
+func (q *Queries) LockAddressedInvitations(ctx context.Context, arg LockAddressedInvitationsParams) ([]Invitation, error) {
+	rows, err := q.db.Query(ctx, lockAddressedInvitations,
+		arg.FirstID,
+		arg.Address,
+		arg.AtTime,
+		arg.Remaining,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Invitation
+	for rows.Next() {
+		var i Invitation
+		if err := rows.Scan(
+			&i.ID,
+			&i.IssuerID,
+			&i.TokenHash,
+			&i.Delivery,
+			&i.EmailKey,
+			&i.Inviter,
+			&i.Purpose,
+			&i.Payload,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ExpiresAt,
+			&i.RevokedAt,
+			&i.MaxUses,
+			&i.Uses,
+			&i.ConfirmationHash,
+			&i.ConfirmationExpiresAt,
+			&i.Scope,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockAuthorizer = `-- name: LockAuthorizer :one
@@ -3307,6 +3418,27 @@ func (q *Queries) TouchAPIKey(ctx context.Context, arg TouchAPIKeyParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const touchSession = `-- name: TouchSession :execrows
+UPDATE public.sessions SET last_used_at=greatest(coalesce(last_used_at,created_at),$2::timestamptz),
+updated_at=greatest(updated_at,$2)
+WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>$2
+AND coalesce(last_used_at,created_at)>$3::timestamptz
+`
+
+type TouchSessionParams struct {
+	TokenHash []byte
+	AtTime    time.Time
+	IdleAfter time.Time
+}
+
+func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchSession, arg.TokenHash, arg.AtTime, arg.IdleAfter)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const unlinkIdentity = `-- name: UnlinkIdentity :one
 DELETE FROM public.oidc_identities WHERE account_id=$1 AND issuer=$2 AND subject=$3 RETURNING created_at
 `
@@ -3463,8 +3595,9 @@ func (q *Queries) WithdrawInvitation(ctx context.Context, arg WithdrawInvitation
 }
 
 const withdrawIssued = `-- name: WithdrawIssued :exec
+WITH issued AS (SELECT i.id FROM public.invitations i WHERE i.issuer_id=$1 AND scope IS NULL AND revoked_at IS NULL ORDER BY id FOR UPDATE)
 UPDATE public.invitations SET revoked_at=$2::timestamptz,updated_at=$2,confirmation_hash=NULL,confirmation_expires_at=NULL
-WHERE issuer_id=$1 AND scope IS NULL AND revoked_at IS NULL
+WHERE id IN (SELECT id FROM issued)
 `
 
 type WithdrawIssuedParams struct {
