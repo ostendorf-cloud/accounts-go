@@ -74,7 +74,7 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
    Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
    die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
-   aufhebt und die Datenbank auf Version 20261229170005 bringt.
+   aufhebt und die Datenbank auf Version 20261229174612 bringt.
 2. Führe im Hauptverzeichnis als Eigentümer
    `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
    muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
@@ -174,6 +174,33 @@ Codeaustausch. Bei einer Weiterleitung speichert der Server das Ergebnis
 und antwortet mit 303. Das Cookie läuft von selbst ab. Für GET gelten
 SameSite=Lax und PKCE mit S256. Apple sendet ein Formular per POST mit
 der Origin `https://appleid.apple.com`. Nur dafür gilt SameSite=None.
+
+## Lokale Sitzungen anzeigen und beenden
+
+Rufe mit dem Sitzungscookie per GET `/v1/sessions?limit=10` ab.
+ListSessions prüft den Zugang und liest die eigene Sitzung und die Liste
+aus demselben Datenbankstand. Die Abfrage verlängert keine Sitzung.
+Du siehst für jede gültige Sitzung den Beginn, die letzte Nutzung
+(anfangs den Beginn) und den absoluten Ablauf in UTC. Das Feld current
+kennzeichnet die eigene Sitzung. Widerrufene und abgelaufene Sitzungen
+fehlen, auch nach Ablauf der Frist für Inaktivität.
+
+Wähle 1 bis 64 Einträge pro Seite (Standard 64). Sende next_cursor als
+cursor weiter, bis next_cursor leer ist. Jede Seite zeigt den Stand zum
+Zeitpunkt der Abfrage. Die neuesten Sitzungen stehen zuerst. Bei gleichem
+Beginn bleibt die Reihenfolge auch nach einer Nutzung gleich.
+Ein ungültiger oder fremder Cursor ergibt 400 invalid, eine fehlende oder
+ungültige Sitzung 401 unauthorized. Fehlt die Zulassung oder scheitert
+der Nachweis, erhältst du 403 forbidden.
+
+Sende POST `/v1/sessions/logout-all` ohne Inhalt mit zugelassenem Origin,
+beiden Cookies und dem Wert des CSRF-Cookies in X-CSRF-Token. LogoutAll
+prüft die Sitzung unter Sperre und widerruft alle lokalen Sitzungen des
+Kontos. Die Antwort 204 löscht beide Cookies. API-Schlüssel und Sitzungen
+beim Anbieter bleiben gültig. DELETE `/v1/sessions/current` beendet nur die
+eigene Sitzung. Ein Bearer-Schlüssel reicht für keine der beiden Aktionen.
+Implementiere für eigene Speicher SessionManagementStore für die Liste
+und LogoutAll. Ohne diese Unterstützung erhältst du ErrInvalid.
 
 ## Anmeldung mit Passwort auf localhost
 
@@ -392,27 +419,33 @@ verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
-| 2 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
-| 3 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
-| 4 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 5 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 6 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 7 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 8 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 9 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 10 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 11 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 12 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 13 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 14 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 15 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 16 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 17 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 18 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 19 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | account_profiles (first_name, last_name), oidc_returns (Profildaten) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
+| 2 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
+| 3 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
+| 4 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 5 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 6 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 7 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 8 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 9 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 10 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 11 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 12 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 13 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 14 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 15 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 16 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 17 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 18 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 19 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 20 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Schritt 5 verschiebt nur Einladungen, die zu einem Bereich gehören oder
+Schritt 1 sichert ausgefüllte Felder unter der UUID der jeweiligen Zeile.
+Migrate stellt nur Felder vorhandener Zeilen wieder her. Verstoßen gesicherte
+Werte gegen die Regeln, bricht Migrate ab. Erhalte die Sicherung, während
+du den Konflikt behebst.
+
+Schritt 6 verschiebt nur Einladungen, die zu einem Bereich gehören oder
 vom Server stammen, samt Annahmen und laufenden Vorgängen. Alle anderen
 Einladungen bleiben nutzbar. Migrate stellt die Zeilen wieder her. Wurde das
 Konto dazu inzwischen gelöscht, bleibt der Verweis darauf leer.
@@ -750,7 +783,7 @@ oder bestehenden Personen Rechte in deiner App. Den Ablauf im Browser
 beschreibt die [englische Fassung](../design.md#send-and-accept-a-link).
 
 1. Reserviere accounts_go.invitations, accounts_go.invitation_acceptances,
-   accounts_go.invitation_flows und die Rollback-Schemas aus den Zeilen 4 und 5
+   accounts_go.invitation_flows und die Rollback-Schemas aus den Zeilen 5 und 6
    der [Tabelle](#migrationen-zurücknehmen). Stoppe Datenverkehr und
    Hintergrundprozesse, führe Migrate aus und vergib die Rechte aus
    [serve.sql](../serve.sql). Aktualisiere alle Instanzen, bevor du die
@@ -1266,7 +1299,7 @@ dieser Version den Link. Ältere Instanzen sperren das Konto ohne Link.
    Löschanfragen wieder zu.
 
 Für den Rückweg stoppst du Datenverkehr und Hintergrundaufgaben und rufst
-Rollback bis einschließlich Schritt 4 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
+Rollback bis einschließlich Schritt 5 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
 Schema. Das nächste Migrate macht sie mit ihrem alten Ablauf wieder gültig. Lass
 den Datenverkehr von Rollback bis Migrate gestoppt. Die alte Version kann einen
 verschobenen Link nicht entfernen. Er würde deshalb eine Änderung oder ein
@@ -1334,7 +1367,8 @@ Widerruf, wie sie den Zugriff der App in ihrem Apple-Account beenden.
 ## Profile aktivieren
 
 1. Reserviere accounts_go.account_profiles und ag_rb_accounts_go_20261228134532.
-   Rufe Migrate auf, bevor du Profile aktivierst. Bestehende Konten bleiben
+   Reserviere auch ag_rb_accounts_go_20261229174612 für die neuen Felder.
+   Rufe Migrate auf, bevor Dienste die Felder schreiben. Bestehende Konten bleiben
    unverändert. Stoppe vor der Rücknahme den Datenverkehr und die
    Löschaufträge, bis die Tabellen wiederhergestellt sind.
 2. Verwende den Dienst, den WithProfiles zurückgibt. Prüfe für jeden
@@ -1349,10 +1383,15 @@ Widerruf, wie sie den Zugriff der App in ihrem Apple-Account beenden.
    Spätere Anmeldungen und Verknüpfungen ändern den Namen nicht.
    Bilder des Anbieters ignoriert die Bibliothek.
 3. Rufe unter deinem Einhängepunkt `/v1/accounts/current/profile` mit dem
-   Sitzungscookie ab. Zeige den Namen als Text an. Fehlt er, zeigt
-   Profile.Label die vollständige E-Mail-Adresse samt Domain an.
+   Sitzungscookie ab. Zeige Profile.Label als Text an. Zuerst gilt
+   display_name, danach folgen die vorhandenen Teile first_name und
+   last_name mit einem Leerzeichen dazwischen. Fehlen alle Namen, erscheint
+   die vollständige E-Mail-Adresse.
 4. Sende `{"display_name":"Ada"}` als JSON per PUT an dieselbe Adresse.
-   Mit `{"display_name":null}` entfernst du den Namen. Sende bei jeder
+   Mit `{"display_name":null,"first_name":"Ada","last_name":"Lovelace"}`
+   löschst du den Anzeigenamen und setzt Vor- und Nachnamen. Gib mindestens
+   ein Feld an. Ausgelassene Werte bleiben erhalten. Doppelte und unbekannte
+   Schlüssel verhindern die gesamte Änderung. Sende bei jeder
    Änderung den zugelassenen Origin, beide Cookies und den Wert des
    CSRF-Cookies in `X-CSRF-Token`.
 5. Hänge `/picture` an die Profiladresse an. Sende die Bilddaten direkt
@@ -1366,13 +1405,18 @@ Widerruf, wie sie den Zugriff der App in ihrem Apple-Account beenden.
    Begrenze in der App die Zahl gleichzeitiger Bilduploads, weil das
    Dekodieren eines Bildes mehr als 100 MiB Speicher belegen kann.
 6. Prüfe die Berechtigung für den Export in der App. Rufe danach ExportProfile
-   mit der UUID auf und übernimm DisplayName und JPEG aus demselben Lesevorgang.
+   mit der UUID auf und übernimm FirstName, LastName, DisplayName und JPEG aus demselben Lesevorgang.
    Gesperrte Konten sind sofort unsichtbar. Die abschließende Löschung
    entfernt das Profil.
 
-Implementiere für eigene Speicher ProfileStore. Sperre zuerst das aktive
+Implementiere für eigene Speicher ProfileStore. SetDisplayName und
+Anfragen nur mit display_name verwenden weiter SaveDisplayName.
+Für Vor- und Nachnamen braucht UpdateProfile die Methode
+ProfileUpdateStore.SaveProfile. Fehlt sie, erhältst du ErrInvalid.
+Setze für jedes zu ändernde Feld das zugehörige Set-Flag. Ein nil-Wert
+löscht dann das Feld. Sperre zuerst das aktive
 Konto und dann die Sitzung. Prüfe unter der Sperre die Zuordnung, den
-Ablauf und den Widerruf. Ändere nur die angeforderten Felder und lies
+Ablauf einschließlich der Frist für Inaktivität und den Widerruf. Ändere nur die angeforderten Felder und lies
 das Ergebnis in derselben Transaktion. Liefere Bilddaten nur für ein aktives
 Zielkonto und die aktuelle Version. Mit OIDC muss ProfileIdentityStore
 das neue Konto zusammen mit dem optionalen Namen, der Identität und der
@@ -1381,15 +1425,60 @@ Sitzung in einer Transaktion speichern.
 Lass fehlende Namen beim Import leer. Prüfe vorhandene Namen mit
 ValidateDisplayName. Die Funktion weist Steuerzeichen zurück, entfernt
 äußere Leerzeichen und akzeptiert danach 1 bis 100 Unicode-Codepunkte.
-Binde in der Kontotransaktion eine neue UUIDv7, die Konto-UUID, den
-geprüften Namen und den Importzeitpunkt an diese Anweisung. Brich die
+Binde in der Kontotransaktion eine neue UUIDv7, die Konto-UUID, die drei
+optionalen Namen und den Importzeitpunkt an diese Anweisung. Brich die
 Transaktion bei Fehlern ab.
 
 ```sql
 INSERT INTO accounts_go.account_profiles
-    (id, account_id, display_name, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $4);
+    (id, account_id, display_name, first_name, last_name, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $6);
 ```
+
+### Profil bei der ersten Anmeldung über einen vertrauten Adapter anlegen
+
+1. Prüfe Anbieter, Token, Browserbindung und Adresse. Setze EmailVerified
+   ausdrücklich. FinishReturn speichert ProfileSeed nur bei einer fertigen
+   Anmeldung mit bestätigter Adresse. Ungültige optionale Angaben entfallen
+   einzeln. Halte die Daten aus Protokollen und Antworten an Clients heraus.
+2. Lies das gültige Ergebnis mit FindReturn und prüfe Browser, state und
+   Anbieterkonfiguration. Schließe TakeReturn vor der Kontoerstellung und
+   vor jedem Rückruf ab. Abgelaufene oder verbrauchte Ergebnisse verfallen.
+   Nach einem Fehler muss sich die Person erneut anmelden.
+3. Prüfe unabhängig vom Profil die Zuordnung der Identität, die Regeln für
+   neue Konten und den Zugang. Melde bekannte Personen wie gewohnt an.
+   Übernimm keine Profildaten beim Verknüpfen, bei einem erneuten Nachweis
+   oder wenn ein anderer Vorgang das Konto bereits angelegt hat.
+4. Prüfe vor dem Abruf, ob du der Bildquelle vertraust und die URL keine
+   Geheimnisse enthält. Begrenze im Adapter Ziele, Weiterleitungen, Zeit
+   und Größe. Übergib vor dem Sperren den Medientyp und den Reader optional
+   an PrepareProfileSeed. Wie beim Hochladen entsteht ein privates JPEG
+   mit neuer UUIDv7 als Version. Fehlende oder unbrauchbare Bilder entfallen.
+   GivenName und FamilyName liefern Vor- und Nachnamen. Name bleibt ungeteilt.
+5. Rufe für ein neues Konto SeedIdentityStore.CreateIdentityWithSeed mit
+   dem vorbereiteten Profil auf. Der optionale Rückruf erhält Kontext,
+   pgx.Tx und das neue Account-Objekt. Verwende die Transaktion nur für
+   Datenbankzugriffe. Bei einem Fehler im Rückruf oder einem Konflikt mit
+   einem eindeutigen Wert entfallen Konto, Identität, Profil, vollständige
+   Anmeldung und Sitzung gemeinsam. Prüfe nach einem Konflikt Zuordnung
+   und Zugang erneut, bevor du die Person regulär anmeldest.
+
+Ordne über WithProviderAccountURLs jedem exakten Aussteller eine feste
+Adresse für die Kontoverwaltung zu. Der Dienst kopiert die Zuordnung.
+ProviderAccountURL funktioniert ohne Discovery. Für account_url zählt
+nur der tatsächlich verknüpfte Aussteller, bei Microsoft der konkrete
+Mandant. Ohne Zuordnung fehlt das Feld. Bildquellen und Kontoadressen
+brauchen HTTPS und einen Host. Erlaubt sind höchstens 2048 Byte ohne
+Zugangsdaten, Abfrage oder Fragment. Prüfe das Vertrauen in das Ziel separat.
+
+### Go-Aufrufer aktualisieren
+
+Benenne bei Literalen für Profile, ProfileExport, OIDCReturn und die
+generierten Profil- und Identitätstypen alle verwendeten Felder. Die neuen
+Felder ändern die Positionen. Erzeuge die HTTP-Anbindung erneut und
+implementiere ListSessions und LogoutAll für generierte Server.
+Bisherige Speicherschnittstellen und Änderungen nur am Anzeigenamen
+funktionieren weiter. Du brauchst keinen neuen Scope beim Anbieter.
 
 ## Mobile Sitzungen
 
@@ -1403,7 +1492,7 @@ Anfragen mit Zugangsdaten Weiterleitungen ab.
    aus und vergib die Rechte aus [serve.sql](../serve.sql). Aktualisiere alle
    Instanzen, bevor du die Routen freigibst. Bestehende Browsersitzungen
    bleiben gültig. Halte beim Rollback den Betrieb bis zum nächsten Migrate
-   an. Schritt 1 verschiebt beide Tabellen mit Indizes und Fremdschlüsseln
+   an. Schritt 2 verschiebt beide Tabellen mit Indizes und Fremdschlüsseln
    in das geschützte Schema aus der Tabelle zum Rollback. Prüfe Eigentümer
    und Rechte dort und nach der Wiederherstellung die Rechte der Anwendung.
 2. Verwende die Kopie aus `s.WithMobileClients(map[string][]string{"my-wishes": {callback}})`.

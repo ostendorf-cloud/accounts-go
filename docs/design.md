@@ -1370,7 +1370,7 @@ requests still call SaveDisplayName. For structured edits implement
 ProfileUpdateStore.SaveProfile. UpdateProfile uses a Set flag per field.
 A set flag with a nil pointer clears the value. Missing support returns
 ErrInvalid. Lock the active account and then
-the session. Check owner, expiry and revocation under lock. Update only the
+the session. Check owner, absolute and idle expiry and revocation under lock. Update only the
 requested fields and return the resulting profile in the same transaction.
 Match the active target and current version before returning any bytes.
 With OIDC, implement ProfileIdentityStore to commit a new account, optional
