@@ -176,7 +176,7 @@ func (s *Service) updateProfile(ctx context.Context, auth accountAuth, u Profile
 	if !ok {
 		return Profile{}, ErrInvalid
 	}
-	return store.SaveProfile(ctx, c, h, s.cfg.Clock, u)
+	return store.SaveProfile(ctx, c, h, s.cfg.Clock, s.cfg.IdleTimeout, u)
 }
 
 // PutPicture reads a bounded image after authorization and saves a fresh JPEG.

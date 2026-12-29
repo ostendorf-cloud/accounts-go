@@ -48,12 +48,13 @@ type postgresProfileWriter struct {
 	guard *mobileWrite
 }
 
-func (p postgresProfileWriter) manage(ctx context.Context, c Credential, h [32]byte, clock Clock, fn func(*db.Queries, time.Time) error) error {
+func (p postgresProfileWriter) manage(ctx context.Context, c Credential, h [32]byte, clock Clock, idle time.Duration, fn func(*db.Queries, time.Time) error) error {
+	if p.guard == nil {
+		return p.store.manageLive(ctx, c, h, clock, idle, fn)
+	}
 	return p.store.manage(ctx, c, h, clock, func(q *db.Queries, id uuid.UUID, now time.Time) error {
-		if p.guard != nil {
-			if err := p.guard.check(ctx, q, c.ID, id, clock); err != nil {
-				return err
-			}
+		if err := p.guard.check(ctx, q, c.ID, id, clock); err != nil {
+			return err
 		}
 		return fn(q, now)
 	})
@@ -64,7 +65,7 @@ func (p postgresStore) SaveDisplayName(ctx context.Context, c Credential, h [32]
 }
 
 func (p postgresProfileWriter) SaveDisplayName(ctx context.Context, c Credential, h [32]byte, clock Clock, name *string) (Profile, error) {
-	return p.SaveProfile(ctx, c, h, clock, ProfileUpdate{SetDisplayName: true, DisplayName: name})
+	return p.SaveProfile(ctx, c, h, clock, 0, ProfileUpdate{SetDisplayName: true, DisplayName: name})
 }
 
 func (p postgresStore) SavePicture(ctx context.Context, c Credential, h [32]byte, clock Clock, data []byte, version *uuid.UUID) (Profile, error) {
@@ -73,7 +74,7 @@ func (p postgresStore) SavePicture(ctx context.Context, c Credential, h [32]byte
 
 func (p postgresProfileWriter) SavePicture(ctx context.Context, c Credential, h [32]byte, clock Clock, data []byte, version *uuid.UUID) (Profile, error) {
 	var result Profile
-	err := p.manage(ctx, c, h, clock, func(q *db.Queries, now time.Time) error {
+	err := p.manage(ctx, c, h, clock, 0, func(q *db.Queries, now time.Time) error {
 		id, err := uuid.NewV7()
 		if err != nil {
 			return err
@@ -99,13 +100,13 @@ func saveNames(ctx context.Context, q *db.Queries, account uuid.UUID, now time.T
 	return q.SaveProfile(ctx, db.SaveProfileParams{ID: id, AccountID: account, CreatedAt: now, DisplayName: u.DisplayName, FirstName: u.FirstName, LastName: u.LastName, SetDisplay: u.SetDisplayName, SetFirst: u.SetFirstName, SetLast: u.SetLastName})
 }
 
-func (p postgresStore) SaveProfile(ctx context.Context, c Credential, h [32]byte, clock Clock, u ProfileUpdate) (Profile, error) {
-	return postgresProfileWriter{p, nil}.SaveProfile(ctx, c, h, clock, u)
+func (p postgresStore) SaveProfile(ctx context.Context, c Credential, h [32]byte, clock Clock, idle time.Duration, u ProfileUpdate) (Profile, error) {
+	return postgresProfileWriter{p, nil}.SaveProfile(ctx, c, h, clock, idle, u)
 }
 
-func (p postgresProfileWriter) SaveProfile(ctx context.Context, c Credential, h [32]byte, clock Clock, u ProfileUpdate) (Profile, error) {
+func (p postgresProfileWriter) SaveProfile(ctx context.Context, c Credential, h [32]byte, clock Clock, idle time.Duration, u ProfileUpdate) (Profile, error) {
 	var result Profile
-	err := p.manage(ctx, c, h, clock, func(q *db.Queries, now time.Time) error {
+	err := p.manage(ctx, c, h, clock, idle, func(q *db.Queries, now time.Time) error {
 		if err := saveNames(ctx, q, c.ID, now, u); err != nil {
 			return err
 		}

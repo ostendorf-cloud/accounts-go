@@ -2712,6 +2712,15 @@ func TestProfileSeedUpgrade(t *testing.T) {
 }
 
 func TestLogoutAllExpiryUnderLock(t *testing.T) {
+	testExpiryUnderLock(t, false)
+}
+
+func TestProfileExpiryUnderLock(t *testing.T) {
+	testExpiryUnderLock(t, true)
+}
+
+func testExpiryUnderLock(t *testing.T, edit bool) {
+	t.Helper()
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -2728,15 +2737,30 @@ func TestLogoutAllExpiryUnderLock(t *testing.T) {
 	})
 	s, err := New(cfg)
 	must(t, err)
+	s, err = s.WithProfiles(selfOnly)
+	must(t, err)
 	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	_, err = s.UpdateProfile(ctx, g.Token, g.CSRF, ProfileUpdate{SetFirstName: true, FirstName: new("Ada")})
 	must(t, err)
 	tx, err := pool.Begin(ctx)
 	must(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, "SELECT id FROM sessions FOR UPDATE")
+	lock := "SELECT id FROM sessions FOR UPDATE"
+	if edit {
+		lock = "SELECT id FROM accounts FOR UPDATE"
+	}
+	_, err = tx.Exec(ctx, lock)
 	must(t, err)
 	result := make(chan error, 1)
-	go func() { result <- s.LogoutAll(ctx, g.Token, g.CSRF) }()
+	go func() {
+		if edit {
+			_, err := s.UpdateProfile(ctx, g.Token, g.CSRF, ProfileUpdate{SetFirstName: true, FirstName: new("Grace")})
+			result <- err
+			return
+		}
+		result <- s.LogoutAll(ctx, g.Token, g.CSRF)
+	}()
 	for waiting := false; !waiting; {
 		must(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting))
 	}
@@ -2744,8 +2768,11 @@ func TestLogoutAllExpiryUnderLock(t *testing.T) {
 	must(t, tx.Commit(ctx))
 	expectError(t, <-result, ErrUnauthorized)
 	expired.Store(false)
-	_, err = s.CurrentPassive(ctx, g.Token)
+	profile, err := s.Profile(ctx, g.Token)
 	must(t, err)
+	if profile.FirstName == nil || *profile.FirstName != "Ada" {
+		t.Fatal("profile changed after idle expiry")
+	}
 }
 
 func TestProfileSeedReturn(t *testing.T) {

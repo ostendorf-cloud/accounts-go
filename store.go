@@ -534,9 +534,10 @@ type SessionManagementStore interface {
 }
 
 // ProfileUpdateStore saves only present fields and reads back under the
-// same account and session locks as SaveDisplayName.
+// same account and session locks as SaveDisplayName. Recheck the supplied
+// idle timeout under lock when it is positive.
 type ProfileUpdateStore interface {
-	SaveProfile(context.Context, Credential, [32]byte, Clock, ProfileUpdate) (Profile, error)
+	SaveProfile(context.Context, Credential, [32]byte, Clock, time.Duration, ProfileUpdate) (Profile, error)
 }
 
 // ProfileSeed contains optional presentation claims from a verified login.
