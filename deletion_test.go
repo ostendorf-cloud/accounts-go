@@ -38,6 +38,13 @@ func silent(s *Service) *Service {
 	return &next
 }
 
+func rollbackDeletions(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	for range 14 {
+		must(t, Rollback(t.Context(), pool))
+	}
+}
+
 func TestDeletionLifecycle(t *testing.T) {
 	ctx := t.Context()
 	s, pool, g, f := passkeySetup(t)
@@ -121,8 +128,13 @@ func TestDeletionLifecycle(t *testing.T) {
 		t.Fatal("partial cleanup")
 	}
 	exec("ALTER TABLE account_deletions DROP CONSTRAINT refuse")
-	for range 13 {
-		must(t, Rollback(ctx, pool))
+	rollbackDeletions(t, pool)
+	var backedUp bool
+	must(t, pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT FROM accounts_go_account_deletions_rollback.account_deletions
+			WHERE account_id = $1)`, g.Account.ID).Scan(&backedUp))
+	if !backedUp {
+		t.Fatal("missing account_deletions row in deletion backup")
 	}
 	must(t, Migrate(ctx, pool))
 	must(t, Migrate(ctx, pool))
@@ -482,8 +494,13 @@ func TestDeletionBinding(t *testing.T) {
 	_, err = s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, begin().Options, 13, 1))
 	expectError(t, err, ErrUnauthorized)
 	a = begin()
-	for range 13 {
-		must(t, Rollback(ctx, pool))
+	rollbackDeletions(t, pool)
+	var backedUp bool
+	must(t, pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT FROM accounts_go_account_deletions_rollback.passkey_ceremonies
+			WHERE account_id = $1)`, g.Account.ID).Scan(&backedUp))
+	if !backedUp {
+		t.Fatal("missing passkey_ceremonies row in deletion backup")
 	}
 	must(t, Migrate(ctx, pool))
 	ch, err := s.FinishDeletionPasskey(ctx, g.Token, g.CSRF, rpOrigin, a.Browser, f.response(t, a.Options, 13, 1))
