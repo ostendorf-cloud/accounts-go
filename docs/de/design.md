@@ -196,7 +196,8 @@ der Nachweis, erhältst du 403 forbidden.
 Sende POST `/v1/sessions/logout-all` ohne Inhalt mit zugelassenem Origin,
 beiden Cookies und dem Wert des CSRF-Cookies in X-CSRF-Token. LogoutAll
 prüft die Sitzung unter Sperre und widerruft alle lokalen Sitzungen des
-Kontos. Die Antwort 204 löscht beide Cookies. API-Schlüssel und Sitzungen
+Kontos. Mobile Zugriffs- und Aktualisierungstoken sowie offene Anmeldecodes
+verlieren ihre Gültigkeit. Die Antwort 204 löscht beide Cookies. API-Schlüssel und Sitzungen
 beim Anbieter bleiben gültig. DELETE `/v1/sessions/current` beendet nur die
 eigene Sitzung. Ein Bearer-Schlüssel reicht für keine der beiden Aktionen.
 Implementiere für eigene Speicher SessionManagementStore für die Liste
@@ -1553,7 +1554,8 @@ der Sitzung auf.
 Für Profiländerungen mit Bearer-Token brauchst du auch MobileProfileStore.
 Sonst antwortet der Dienst mit 401. Gib für jede Anfrage einen eigenen
 ProfileWriter mit dem Hashwert des Zugriffstokens und der Inaktivitätsfrist
-zurück. Sperre zuerst Konto und Sitzung, dann die passende Token-Generation
+zurück. Für Vor- und Nachnamen muss dieser Writer auch ProfileUpdateStore
+implementieren. Sperre zuerst Konto und Sitzung, dann die passende Token-Generation
 dieser Sitzung. Lies erst jetzt die Uhr ab. Gib ErrUnauthorized zurück,
 wenn das Token fehlt, ersetzt wurde oder abgelaufen ist, wenn die Sitzung
 abgelaufen oder widerrufen ist oder wenn die Inaktivitätsfrist erreicht ist.

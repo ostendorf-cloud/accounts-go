@@ -2762,6 +2762,42 @@ func TestMobileHTTP(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 }
 
+func TestMobileNameRotation(t *testing.T) {
+	base, _, g, _ := passkeySetup(t)
+	s, err := mobileService(t, base).WithProfiles(selfOnly)
+	must(t, err)
+	pair := mobileIssue(t, s, g)
+	headers := bearerHeaders(pair.AccessToken)
+	var profile api.Profile
+	mobileCall(t, s, "PUT", mobileProfile, headers, map[string]string{"first_name": "Ada", "last_name": "Byron"}, 200, "", &profile)
+	if profile.FirstName == nil || *profile.FirstName != "Ada" || profile.LastName == nil || *profile.LastName != "Byron" {
+		t.Fatal("missing structured names")
+	}
+
+	// Rotate after admission but before the writer locks the session.
+	r := httptest.NewRequest("PUT", mobileProfile, nil)
+	r.Header = headers
+	hash, ok := bearerDigest(r)
+	if !ok {
+		t.Fatal("invalid access digest")
+	}
+	ctx := context.WithValue(t.Context(), mobileWriteKey{}, mobileWrite{hash, s.cfg.IdleTimeout})
+	auth := func(context.Context) (Credential, [32]byte, error) {
+		m, err := s.mobileAccess(r)
+		must(t, err)
+		mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}, 200, "", nil)
+		return m.Credential, m.SessionHash, nil
+	}
+	_, err = s.updateProfile(ctx, auth, ProfileUpdate{SetFirstName: true})
+	expectError(t, err, ErrUnauthorized)
+	mobileCall(t, s, "PUT", mobileProfile, headers, map[string]string{"first_name": "Grace"}, 401, "unauthorized", nil)
+	p, err := s.Profile(t.Context(), g.Token)
+	must(t, err)
+	if p.FirstName == nil || *p.FirstName != "Ada" {
+		t.Fatal("retired generation changed the name")
+	}
+}
+
 func TestMobilePictureRotation(t *testing.T) {
 	base, _, g, _ := passkeySetup(t)
 	s, err := mobileService(t, base).WithProfiles(selfOnly)
@@ -2834,6 +2870,7 @@ func TestSessionManagementHTTP(t *testing.T) {
 	must(t, err)
 	other, err := s.Signup(ctx, "other@example.org", factorPassword)
 	must(t, err)
+	s = mobileService(t, s)
 	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
 	must(t, err)
 	const path = "/v1/sessions"
@@ -2841,7 +2878,9 @@ func TestSessionManagementHTTP(t *testing.T) {
 	request := func(method, url, token, origin, csrf string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, url, nil)
-		r.Header.Set("Authorization", "Bearer "+key.Secret())
+		if token == "" {
+			r.Header.Set("Authorization", "Bearer "+key.Secret())
+		}
 		r.Header.Set("Origin", origin)
 		r.Header.Set("X-CSRF-Token", csrf)
 		if token != "" {
@@ -2878,6 +2917,12 @@ func TestSessionManagementHTTP(t *testing.T) {
 	if len(rest.Items) != 1 || rest.NextCursor != "" || rest.Items[0].Current == page.Items[0].Current {
 		t.Fatal("unstable session page")
 	}
+	pair := mobileIssue(t, s, g)
+	pending := mobileCode(t, s, g)
+	access := bearerHeaders(pair.AccessToken)
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 200, "", nil)
+	mobileCall(t, s, "GET", path, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", logout, access, nil, 401, "unauthorized", nil)
 	cleared := request("POST", logout, g.Token, appOrigin, g.CSRF, 204)
 	if len(cleared.Header().Values("Set-Cookie")) != 2 {
 		t.Fatal("missing cookies")
@@ -2890,6 +2935,9 @@ func TestSessionManagementHTTP(t *testing.T) {
 	for _, token := range []string{g.Token, second.Token} {
 		request("GET", path, token, "", "", 401)
 	}
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}, 400, "invalid_grant", nil)
+	mobileCall(t, s, "POST", mobileTokens, nil, pending, 400, "invalid_grant", nil)
 	request("GET", path, other.Token, "", "", 200)
 	_, err = s.VerifyAPIKey(ctx, key.Secret(), "mcp", "read")
 	must(t, err)

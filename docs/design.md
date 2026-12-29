@@ -59,7 +59,8 @@ failure returns 403 forbidden.
 
 POST `/v1/sessions/logout-all` without a body. Send the trusted Origin,
 session and CSRF cookies and matching X-CSRF-Token. LogoutAll rechecks the
-caller under lock, then revokes all local sessions for that account. HTTP
+caller under lock, then revokes all local sessions for that account.
+Access tokens, refresh tokens and pending mobile codes stop working. HTTP
 204 clears both cookies. API keys and provider sessions remain usable.
 DELETE `/v1/sessions/current` still ends one session. Neither operation
 accepts a bearer key as proof. Custom stores implement SessionManagementStore
@@ -1492,6 +1493,7 @@ Keep only digests, including spent refresh digests through family expiry.
 For bearer profile writes, also implement MobileProfileStore. Without it,
 the service rejects these writes with 401. Return a separate ProfileWriter
 for each request. Keep the access digest and idle timeout with that writer.
+For structured names, the writer must also implement ProfileUpdateStore.
 After locking the account and session, lock the matching token generation
 in that session. Read the clock under lock. Reject a missing, rotated or
 expired token, an expired or revoked session and a reached idle limit with
