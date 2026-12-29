@@ -2961,3 +2961,84 @@ func waitForSessionWriter(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		must(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting))
 	}
 }
+
+func TestMobileAdmissionPool(t *testing.T) {
+	base, pool, g, _ := passkeySetup(t)
+	pair := mobileIssue(t, mobileService(t, base), g)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cfg := pool.Config()
+	cfg.MaxConns = 4
+	limited, err := pgxpool.NewWithConfig(ctx, cfg)
+	must(t, err)
+	defer limited.Close()
+	c := config(NewPostgres(limited))
+	var entered atomic.Int32
+	ready := make(chan struct{})
+	c.Admit = func(ctx context.Context, _ Account) bool {
+		if entered.Add(1) == 8 {
+			close(ready)
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ready:
+		}
+		_, err := limited.Exec(ctx, "SELECT 1")
+		return err == nil
+	}
+	service, err := New(c)
+	must(t, err)
+	s := mobileService(t, service)
+	results := make(chan error, 8)
+	for range 8 {
+		go func() {
+			r := httptest.NewRequestWithContext(ctx, "GET", "/", nil)
+			r.Header = bearerHeaders(pair.AccessToken)
+			_, _, err := s.AuthenticateMobile(r)
+			results <- err
+		}()
+	}
+	for range 8 {
+		if err := <-results; err != nil {
+			t.Errorf("authentication: %v", err)
+		}
+	}
+	if entered.Load() != 8 {
+		t.Fatal("admissions", entered.Load())
+	}
+}
+
+func TestMobileAdmissionRotation(t *testing.T) {
+	base, _, g, _ := passkeySetup(t)
+	s := mobileService(t, base)
+	denied := *s
+	calls := 0
+	denied.cfg.Admit = func(context.Context, Account) bool { calls++; return false }
+	pair := mobileIssue(t, s, g)
+	refresh := api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}
+	mobileCall(t, &denied, "POST", mobileTokens+"/revoke", nil, refresh, 204, "", nil)
+	pair = mobileIssue(t, s, g)
+	refresh.RefreshToken = pair.RefreshToken
+	var winner api.MobilePair
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 200, "", &winner)
+	mobileCall(t, &denied, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
+	if calls != 0 {
+		t.Fatal("unexpected admission")
+	}
+	pair = mobileIssue(t, s, g)
+	refresh.RefreshToken = pair.RefreshToken
+	refresh.ClientId = "tablet"
+	mobileCall(t, &denied, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
+	refresh.ClientId = "phone"
+	denied.cfg.Admit = func(context.Context, Account) bool {
+		calls++
+		mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 200, "", &winner)
+		return false
+	}
+	mobileCall(t, &denied, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
+	if calls != 2 {
+		t.Fatal("admissions", calls)
+	}
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(winner.AccessToken), nil, 401, "unauthorized", nil)
+}

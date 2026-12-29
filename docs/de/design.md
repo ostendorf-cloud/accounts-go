@@ -1546,8 +1546,10 @@ Mit dem Zugriffstoken kannst du das aktuelle Konto und seine Anmeldeverfahren
 lesen und die freigegebenen Profil- und Bildfunktionen nutzen. Die Regeln für
 die Sichtbarkeit von Bildern gelten weiter. Zugangsdaten, API-Schlüssel und
 Löschung bleiben im Browser. Begrenze Versuche unter `mobile` pro Aufrufer.
-Admit läuft unter einer Sperre und darf keine weitere Verbindung aus demselben
-Pool belegen. Eigene Speicher implementieren MobileStore. Speichere nur
+Gib die Verbindung vor dem einmaligen Aufruf von Admit frei. Admit darf
+denselben Pool nutzen. Überspringe Admit bei Widerruf und bekannter
+Wiederverwendung. Prüfe Zustand und Registrierung unter Sperre und behandle
+Wiederverwendung vor der gespeicherten Entscheidung. Eigene Speicher implementieren MobileStore. Speichere nur
 Hashwerte. Bewahre auch die der verbrauchten Refresh-Tokens bis zum Ende
 der Sitzung auf.
 

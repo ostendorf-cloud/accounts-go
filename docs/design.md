@@ -1486,8 +1486,10 @@ trusted certificate and refuse redirects on credential requests.
 Only current account, account sign-in methods and enabled profile and picture
 operations accept mobile access. Picture visibility still applies. Use the
 browser for credentials, API keys and deletion. Rate-limit the `mobile`
-attempt key per caller. Admit runs under lock and must avoid acquiring
-another connection from the same pool. Custom stores implement MobileStore.
+attempt key per caller. Mobile admission can use the same pool. Release the
+lookup connection before calling Admit once. Skip revoke and known refresh
+replay. Recheck state and registration under lock and handle replay before
+applying the saved decision. Custom stores implement MobileStore.
 Keep only digests, including spent refresh digests through family expiry.
 
 For bearer profile writes, also implement MobileProfileStore. Without it,

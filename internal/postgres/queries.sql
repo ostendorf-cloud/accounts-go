@@ -680,7 +680,8 @@ DELETE FROM public.apple_refresh_tokens WHERE account_id=$1;
 SELECT EXISTS(SELECT FROM public.apple_refresh_tokens WHERE account_id=$1);
 
 -- name: MobileOwner :one
-SELECT a.id,a.email,a.email_key,a.password_hash,s.id AS session_id
+SELECT a.id,a.email,a.email_key,a.password_hash,s.id AS session_id,
+    EXISTS (SELECT FROM public.mobile_tokens WHERE refresh_hash=sqlc.arg(refresh)::bytea AND rotated_at IS NOT NULL) AS rotated
 FROM public.accounts a JOIN public.sessions s ON s.account_id=a.id
 WHERE s.id=(
     SELECT id FROM public.sessions WHERE token_hash=sqlc.arg(browser)::bytea

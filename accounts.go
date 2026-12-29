@@ -35,7 +35,7 @@ type Clock interface{ Now() time.Time }
 // "invitation_list", "invitation_revoke", "invitation_preview", "invitation_accept",
 // "invitation_redeem" and "invitation_confirmation".
 // Mobile confirmation and token operations charge "mobile". With mobile
-// enabled, Admit runs under lock and must not borrow from the same pool.
+// enabled, mobile admission runs before locking and can use the same pool.
 // Include client identity in the limit. With mail,
 // Admit must also work in a background context without a browser session.
 // Invitation writes call Admit at redemption and Allow for the confirmation
