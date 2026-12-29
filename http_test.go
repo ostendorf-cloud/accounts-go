@@ -2315,3 +2315,71 @@ func TestEmailSignInHTTP(t *testing.T) {
 		call(s, "POST", path+"/confirm", body, 400)
 	}
 }
+
+func TestSessionCookies(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(new(singleReturnStore))
+	s, err := New(cfg)
+	must(t, err)
+	s, _ = testProvider(t, s, googleIssuer)
+	g, err := s.SignInVerifiedIdentity(ctx, VerifiedIdentity{Identity: Identity{googleIssuer, "person"}, Email: "New@example.org"})
+	must(t, err)
+	pair := cookiePair{"__Host-session", "__Host-proof", true}
+	w := httptest.NewRecorder()
+	must(t, s.SetSessionCookies(w, appOrigin, pair.session, pair.csrf, g))
+	pair.check(t, w.Result().Cookies(), s, false)
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("cacheable")
+	}
+	for _, tc := range []struct {
+		origin, a, b string
+		grant        Grant
+	}{
+		{"http://example.org", pair.session, pair.csrf, g},
+		{appOrigin, "bad", pair.csrf, g},
+		{appOrigin, pair.csrf, pair.csrf, g},
+		{appOrigin, "__Host-oidc", pair.csrf, g},
+		{appOrigin, pair.session, pair.csrf, Grant{}},
+		{appOrigin, pair.session, pair.csrf, Grant{Token: g.Token}},
+	} {
+		w = httptest.NewRecorder()
+		expectError(t, s.SetSessionCookies(w, tc.origin, tc.a, tc.b, tc.grant), ErrInvalid)
+		if len(w.Header()) != 0 {
+			t.Fatal("wrote headers")
+		}
+	}
+}
+
+func TestSessionCookiesMounted(t *testing.T) {
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	cfg.IdleTimeout = 10 * time.Minute
+	s, err := New(cfg)
+	must(t, err)
+	h, err := s.Handler(appOrigin, "__Host-session", "__Host-proof")
+	must(t, err)
+	h = http.StripPrefix("/auth", h)
+	v := VerifiedIdentity{Identity: Identity{googleIssuer, "person"}, Email: "New@example.org"}
+	for _, idle := range []bool{false, true} {
+		g, err := s.SignInVerifiedIdentity(ctx, v)
+		must(t, err)
+		w := httptest.NewRecorder()
+		must(t, s.SetSessionCookies(w, appOrigin, "__Host-session", "__Host-proof", g))
+		r := httptest.NewRequest("DELETE", appOrigin+"/auth/v1/sessions/current", nil)
+		r.Header.Set("Origin", appOrigin)
+		r.Header.Set("X-CSRF-Token", g.CSRF)
+		for _, c := range w.Result().Cookies() {
+			r.AddCookie(c)
+		}
+		want := 204
+		if idle {
+			cfg.Clock.(*clock).now = cfg.Clock.Now().Add(cfg.IdleTimeout)
+			want = 401
+		}
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatal(w.Code)
+		}
+	}
+}

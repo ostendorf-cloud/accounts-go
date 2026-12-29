@@ -537,7 +537,7 @@ func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, result provi
 	if a.Config == invitedBinding(p.binding) || a.Config == invitedBinding(p.returnBinding(s.oidc.landing)) {
 		ref = &invitationRef{kind: "oidc", digest: a.State, trusted: p.TrustEmail && result.verified}
 	}
-	return s.identityLogin(ctx, result, deadline, ref)
+	return s.identityLogin(ctx, result, deadline, ref, nil)
 }
 
 func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock) (providerResult, error) {
@@ -651,8 +651,7 @@ func (s *Service) AttachOIDCIdentity(ctx context.Context, accountID uuid.UUID, i
 		return ErrForbidden
 	}
 	email = strings.TrimSpace(email)
-	if accountID == uuid.Nil || !secureURL(i.Issuer) || !utf8.ValidString(i.Issuer+i.Subject) || strings.TrimSpace(i.Subject) == "" ||
-		strings.ContainsRune(i.Issuer+i.Subject, 0) || email != "" && !validAddress(email) {
+	if accountID == uuid.Nil || !validIdentity(i, email) {
 		return ErrInvalid
 	}
 	// A pending import converts at the next sign-in, which fails once the
@@ -667,24 +666,72 @@ func (s *Service) AttachOIDCIdentity(ctx context.Context, accountID uuid.UUID, i
 	return store.AttachIdentity(ctx, accountID, i, email, s.cfg.Clock.Now().UTC().Truncate(time.Microsecond))
 }
 
-func (s *Service) identityLogin(ctx context.Context, result providerResult, deadline time.Time, ref *invitationRef) (Grant, error) {
+func validIdentity(i Identity, email string) bool {
+	return secureURL(i.Issuer) && utf8.ValidString(i.Issuer+i.Subject) && strings.TrimSpace(i.Subject) != "" &&
+		!strings.ContainsRune(i.Issuer+i.Subject, 0) && (email == "" || validAddress(email))
+}
+
+// VerifiedIdentity is an exact issuer and subject verified by trusted server code.
+type VerifiedIdentity struct {
+	Identity
+	// Email is required for a new account. It never selects an existing account.
+	Email string
+	// AllowSignup authorizes this account even when public signup is restricted.
+	AllowSignup bool
+}
+
+// SignInVerifiedIdentity starts a session or returns *ChallengeRequired.
+// The caller verifies the fresh token, browser binding, provider authority,
+// address and domain ownership and limits attempts. No local mailbox proof
+// is granted. Use AttachOIDCIdentity for an existing member.
+func (s *Service) SignInVerifiedIdentity(ctx context.Context, v VerifiedIdentity) (Grant, error) {
+	v.Email = strings.TrimSpace(v.Email)
+	if _, ok := s.cfg.Store.(OIDCStore); !ok {
+		return Grant{}, ErrForbidden
+	}
+	if !validIdentity(v.Identity, v.Email) {
+		return Grant{}, ErrInvalid
+	}
+	return s.identityLogin(ctx, providerResult{Identity: v.Identity, email: v.Email}, time.Time{}, nil, &v)
+}
+
+func (s *Service) identityLogin(ctx context.Context, result providerResult, deadline time.Time, ref *invitationRef, external *VerifiedIdentity) (Grant, error) {
+	store, ok := s.cfg.Store.(OIDCStore)
+	if !ok {
+		return Grant{}, ErrForbidden
+	}
 	i, email, name := result.Identity, result.email, result.name
 	_, reserved, account, err := s.microsoftReservation(ctx, i)
 	if err != nil {
 		return Grant{}, err
 	}
+	if external != nil {
+		if reserved != uuid.Nil {
+			return Grant{}, ErrUnauthorized
+		}
+		// Without a configured client, an import cannot be safely disambiguated.
+		if imports, ok := store.(MicrosoftImportStore); ok && s.oidc.providerFor(i.Issuer) == nil && strings.HasPrefix(i.Issuer, microsoftBase) {
+			id, _, err := imports.MicrosoftReservation(ctx, "", i.Subject)
+			if err != nil {
+				return Grant{}, err
+			}
+			if id != uuid.Nil {
+				return Grant{}, ErrUnauthorized
+			}
+		}
+	}
 	var c Credential
 	if reserved != uuid.Nil {
-		c, err = s.oidc.LinkTarget(ctx, account)
+		c, err = store.LinkTarget(ctx, account)
 		if err != nil {
 			return Grant{}, err
 		}
 	} else {
-		c, err = s.oidc.Owner(ctx, i)
+		c, err = store.Owner(ctx, i)
 	}
 	create := errors.Is(err, ErrUnauthorized)
 	if create {
-		if !s.canSignup(ref != nil) || !validAddress(email) {
+		if (!s.canSignup(ref != nil) && (external == nil || !external.AllowSignup)) || !validAddress(email) {
 			return Grant{}, ErrUnauthorized
 		}
 		id, err := uuid.NewV7()
@@ -695,7 +742,9 @@ func (s *Service) identityLogin(ctx context.Context, result providerResult, dead
 	} else if err != nil {
 		return Grant{}, err
 	}
-	ctx = context.WithValue(ctx, providerProofKey{}, result.verified && c.Email == email)
+	if external == nil {
+		ctx = context.WithValue(ctx, providerProofKey{}, result.verified && c.Email == email)
+	}
 	if !s.cfg.Admit(ctx, c.Account) {
 		return Grant{}, ErrForbidden
 	}

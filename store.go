@@ -384,6 +384,8 @@ type OIDCReturnStore interface {
 // FinishMicrosoftChallenge also handles ordinary challenges like FinishChallenge.
 // Its predicate checks the current client and concrete issuer.
 type MicrosoftImportStore interface {
+	// An empty client checks for a subject reserved by any client.
+	// Only the built-in provider flow may convert a reservation.
 	MicrosoftReservation(context.Context, string, string) (importID, accountID uuid.UUID, err error)
 	LoginMicrosoftImport(context.Context, Credential, uuid.UUID, string, Identity, Clock, *[32]byte, Session, time.Time) (bool, error)
 	FinishMicrosoftChallenge(context.Context, Credential, [32]byte, Clock, FactorVerifier, Session, SignInPolicy, func(string, string) bool) error

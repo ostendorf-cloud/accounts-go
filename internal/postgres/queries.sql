@@ -469,7 +469,7 @@ DELETE FROM public.oidc_returns WHERE expires_at<=$1;
 DELETE FROM public.oidc_returns WHERE account_id=$1;
 
 -- name: MicrosoftImport :one
-SELECT id,account_id FROM public.microsoft_identity_imports WHERE client_id=$1 AND subject=$2;
+SELECT id,account_id FROM public.microsoft_identity_imports WHERE (client_id=$1 OR $1='') AND subject=$2 ORDER BY id LIMIT 1;
 
 -- name: LockMicrosoftImport :one
 SELECT * FROM public.microsoft_identity_imports WHERE id=$1 AND account_id=$2 FOR UPDATE;

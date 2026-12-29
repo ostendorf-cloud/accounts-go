@@ -2250,7 +2250,7 @@ func (q *Queries) MarkCompleted(ctx context.Context, arg MarkCompletedParams) (i
 }
 
 const microsoftImport = `-- name: MicrosoftImport :one
-SELECT id,account_id FROM public.microsoft_identity_imports WHERE client_id=$1 AND subject=$2
+SELECT id,account_id FROM public.microsoft_identity_imports WHERE (client_id=$1 OR $1='') AND subject=$2 ORDER BY id LIMIT 1
 `
 
 type MicrosoftImportParams struct {

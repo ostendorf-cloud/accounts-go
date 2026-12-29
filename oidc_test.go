@@ -1049,6 +1049,10 @@ func TestAttachReservedIdentity(t *testing.T) {
  VALUES ($1,$2,'app','person',$3,$3,$3)`, uuid.Must(uuid.NewV7()), g.Account.ID, s.cfg.Clock.Now())
 	must(t, err)
 	i := Identity{Issuer: tenantIssuer(tenantID), Subject: "person"}
+	for _, service := range []*Service{base, s} {
+		_, err = service.SignInVerifiedIdentity(ctx, VerifiedIdentity{Identity: i, Email: "available@example.org"})
+		expectError(t, err, ErrUnauthorized)
+	}
 	for _, id := range []uuid.UUID{other.Account.ID, g.Account.ID} {
 		expectError(t, s.AttachOIDCIdentity(ctx, id, i, ""), ErrConflict)
 	}
@@ -1145,4 +1149,68 @@ func TestProviderProofAdmission(t *testing.T) {
 	if v, p := ProviderEmailVerified(ctx); v || p {
 		t.Fatal("proof escaped sign-in")
 	}
+}
+
+func TestVerifiedIdentityPolicy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := config(new(singleReturnStore))
+	allow := false
+	cfg.Admit = func(ctx context.Context, _ Account) bool {
+		_, provider := ProviderEmailVerified(ctx)
+		return allow && !provider
+	}
+	base, err := New(cfg)
+	must(t, err)
+	s, err := base.WithSignInPolicy(SignInPolicy{SignupMode: SignupClosed})
+	must(t, err)
+	v := VerifiedIdentity{Identity: Identity{googleIssuer, "person"}, Email: "New@example.org"}
+	_, err = s.SignInVerifiedIdentity(ctx, v)
+	expectError(t, err, ErrUnauthorized)
+	v.AllowSignup = true
+	_, err = s.SignInVerifiedIdentity(ctx, v)
+	expectError(t, err, ErrForbidden)
+	allow = true
+	g, err := s.SignInVerifiedIdentity(ctx, v)
+	must(t, err)
+	if g.Token == "" || g.Account.Email != v.Email {
+		t.Fatal("missing session")
+	}
+	v.Email = "invalid"
+	_, err = s.SignInVerifiedIdentity(ctx, v)
+	expectError(t, err, ErrInvalid)
+	_, err = s.SignInVerifiedIdentity(ctx, VerifiedIdentity{})
+	expectError(t, err, ErrInvalid)
+}
+
+func TestVerifiedIdentityFactor(t *testing.T) {
+	ctx := t.Context()
+	base, _, g, _ := passkeySetup(t)
+	s, _ := testProvider(t, base, googleIssuer)
+	v := VerifiedIdentity{Identity: Identity{googleIssuer, "external"}, Email: g.Account.Email}
+	_, err := base.SignInVerifiedIdentity(ctx, v)
+	expectError(t, err, ErrUnauthorized)
+	must(t, base.AttachOIDCIdentity(ctx, g.Account.ID, v.Identity, v.Email))
+	v.Email = ""
+	known, err := s.SignInVerifiedIdentity(ctx, v)
+	must(t, err)
+	if known.Account != g.Account {
+		t.Fatal("wrong owner")
+	}
+	codes := confirmForDeletion(t, s, g)
+	challenge := func() string {
+		t.Helper()
+		grant, err := base.SignInVerifiedIdentity(ctx, v)
+		var required *ChallengeRequired
+		if !errors.As(err, &required) || grant.Token != "" {
+			t.Fatal("expected second factor", err)
+		}
+		return required.Challenge
+	}
+	done, err := base.CompleteLogin(ctx, challenge(), Proof{RecoveryCode: codes.Codes[0]})
+	must(t, err)
+	pending := challenge()
+	must(t, s.UnlinkOIDC(ctx, "demo", v.Subject, done.Token, done.CSRF, CredentialProof{}))
+	_, err = base.CompleteLogin(ctx, pending, Proof{RecoveryCode: codes.Codes[1]})
+	expectError(t, err, ErrUnauthorized)
 }

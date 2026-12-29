@@ -39,6 +39,30 @@ type adapter struct {
 // Reserve the hostname for trusted services on every port.
 // Mount with http.StripPrefix if needed.
 func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, error) {
+	a, err := s.sessionAdapter(origin, sessionName, csrfName)
+	if err != nil {
+		return nil, err
+	}
+	a.routes = make(map[string]map[string]http.HandlerFunc)
+	return api.HandlerWithOptions(a, api.StdHTTPServerOptions{BaseRouter: a, ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) { failure(w, ErrInvalid) }}), nil
+}
+
+// SetSessionCookies writes a grant using the same cookie rules as Handler.
+// Call it only after successful sign-in, including any required second factor.
+func (s *Service) SetSessionCookies(w http.ResponseWriter, origin, sessionName, csrfName string, g Grant) error {
+	a, err := s.sessionAdapter(origin, sessionName, csrfName)
+	if err != nil {
+		return err
+	}
+	if g.Token == "" || g.CSRF == "" {
+		return ErrInvalid
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	a.cookies(w, g)
+	return nil
+}
+
+func (s *Service) sessionAdapter(origin, sessionName, csrfName string) (*adapter, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() == "" || origin != u.Scheme+"://"+u.Host {
 		return nil, ErrInvalid
@@ -68,12 +92,7 @@ func (s *Service) Handler(origin, sessionName, csrfName string) (http.Handler, e
 			}
 		}
 	}
-	a := &adapter{
-		service: s, origin: origin, token: sessionName, csrf: csrfName,
-		secure: u.Scheme == "https",
-		routes: make(map[string]map[string]http.HandlerFunc),
-	}
-	return api.HandlerWithOptions(a, api.StdHTTPServerOptions{BaseRouter: a, ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) { failure(w, ErrInvalid) }}), nil
+	return &adapter{service: s, origin: origin, token: sessionName, csrf: csrfName, secure: u.Scheme == "https"}, nil
 }
 
 func loopbackAuthority(u *url.URL) bool {
