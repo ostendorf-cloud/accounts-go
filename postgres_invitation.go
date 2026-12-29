@@ -390,11 +390,11 @@ func (s *Service) accept(ctx context.Context, c Credential, h [32]byte, ref invi
 		if err != nil || prior {
 			return err
 		}
-		return s.applyInvitation(ctx, w, c, r, ref)
+		return s.applyInvitation(ctx, w, c, r, ref, time.Time{})
 	})
 }
 
-func (s *Service) applyInvitation(ctx context.Context, w invitationWork, c Credential, r invitationState, ref invitationRef) error {
+func (s *Service) applyInvitation(ctx context.Context, w invitationWork, c Credential, r invitationState, ref invitationRef, now time.Time) error {
 	a, err := w.MailAddress(ctx, c.ID)
 	if err != nil {
 		return lookupError(err)
@@ -402,7 +402,9 @@ func (s *Service) applyInvitation(ctx context.Context, w invitationWork, c Crede
 	if !s.cfg.Admit(ctx, c.Account) {
 		return ErrForbidden
 	}
-	now := s.cfg.Clock.Now().UTC()
+	if now.IsZero() {
+		now = s.cfg.Clock.Now().UTC()
+	}
 	if err = r.check(now); err != nil {
 		return err
 	}
@@ -529,7 +531,7 @@ func (s *Service) invitedLogin(ctx context.Context, ref invitationRef, c Credent
 			return ErrUnauthorized
 		}
 		if create {
-			return s.applyInvitation(ctx, w, c, r, ref)
+			return s.applyInvitation(ctx, w, c, r, ref, time.Time{})
 		}
 		if err = r.check(now); err != nil {
 			return err
@@ -548,4 +550,59 @@ func (s *Service) invitedLogin(ctx context.Context, ref invitationRef, c Credent
 		return challenge
 	}
 	return err
+}
+
+// Lock the whole batch in UUID order, even when the supplied invitation
+// must be applied first. A failed membership also rolls back the email link.
+func (s *Service) addressedSignup(ctx context.Context, ref *invitationRef, c Credential, g Session, save func(Store) error) error {
+	return s.invitationWork(ctx, func(w invitationWork) error {
+		if err := save(w.store); err != nil {
+			return err
+		}
+		var first invitationState
+		params := db.LockAddressedInvitationsParams{Address: c.EmailKey, AtTime: s.cfg.Clock.Now(), Remaining: 100}
+		if ref != nil {
+			var err error
+			first, err = w.resolve(ctx, *ref, false)
+			if err != nil {
+				return err
+			}
+			params.FirstID = first.ID
+			params.Remaining--
+		}
+		rows, err := w.LockAddressedInvitations(ctx, params)
+		if err != nil {
+			return err
+		}
+		now := s.cfg.Clock.Now().UTC()
+		if !now.Before(g.ExpiresAt) {
+			return ErrUnauthorized
+		}
+		if ref != nil {
+			found := false
+			for _, row := range rows {
+				if row.ID == first.ID {
+					first.Invitation = row
+					found = true
+					break
+				}
+			}
+			if !found {
+				return ErrInvitationInvalid
+			}
+			if err = s.applyInvitation(ctx, w, c, first, *ref, now); err != nil {
+				return err
+			}
+		}
+		for _, row := range rows {
+			if row.ID == first.ID || availability(row, now) != nil {
+				continue
+			}
+			r := invitationState{Invitation: row, deadline: row.ExpiresAt}
+			if err = s.applyInvitation(ctx, w, c, r, invitationRef{}, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
