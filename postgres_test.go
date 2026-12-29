@@ -10,8 +10,10 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/ostendorf-cloud/accounts-go/internal/api"
 	"github.com/ostendorf-cloud/accounts-go/internal/password"
 	db "github.com/ostendorf-cloud/accounts-go/internal/postgres"
 	"github.com/ostendorf-cloud/accounts-go/internal/session"
@@ -1517,6 +1520,8 @@ func TestMove(t *testing.T) {
  (SELECT jsonb_agg(jsonb_build_array(oid,conrelid,confrelid) ORDER BY oid) FROM pg_constraint WHERE contype='f'))::text`, "lib", name)).Scan(&result))
 		return result
 	}
+	pair := mobileIssue(t, mobileService(t, legacy), g)
+	pending := mobileCode(t, mobileService(t, legacy), g)
 	before := snapshot("public")
 	_, err = pool.Exec(ctx, string(script))
 	must(t, err)
@@ -1542,6 +1547,9 @@ func TestMove(t *testing.T) {
 	if current != g.Account || fresh.Account != g.Account {
 		t.Fatal("changed identity")
 	}
+	enabled := mobileService(t, s)
+	mobileCall(t, enabled, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 200, "", nil)
+	mobileCall(t, enabled, "POST", mobileTokens, nil, pending, 200, "", nil)
 	checkServingFlows(t, store, g)
 	checkEmailSignup(t, store, "moved@example.org")
 	_, err = app.Exec(ctx, "UPDATE accounts_go.accounts SET email=$1,email_key=$1 WHERE id=$2", "changed@example.org", g.Account.ID)
@@ -2410,5 +2418,187 @@ func TestAppleUpgrade(t *testing.T) {
 	must(t, pool.QueryRow(ctx, "SELECT refresh_key_version='v1' AND refresh_ciphertext=sha256('fixture') FROM oidc_returns").Scan(&ok))
 	if !ok {
 		t.Fatal("lost ready token")
+	}
+}
+
+func TestMobileRaces(t *testing.T) {
+	base, pool, g, _ := passkeySetup(t)
+	s := mobileService(t, base)
+	sibling := mobileIssue(t, s, g)
+	code := mobileCode(t, s, g)
+	var ok bool
+	must(t, pool.QueryRow(t.Context(), "SELECT code_hash=sha256($1::bytea) AND strpos(to_json(m)::text,$2)=0 FROM mobile_authorizations m", []byte(code.Code), code.Code).Scan(&ok))
+	if !ok {
+		t.Fatal("code digest")
+	}
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	race := func(path string, body any) api.MobilePair {
+		t.Helper()
+		b, err := json.Marshal(body)
+		must(t, err)
+		start := make(chan struct{})
+		results := make(chan *httptest.ResponseRecorder, 2)
+		for range 2 {
+			go func() {
+				r := httptest.NewRequest("POST", path, bytes.NewReader(b))
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				<-start
+				h.ServeHTTP(w, r)
+				results <- w
+			}()
+		}
+		close(start)
+		a, bad := <-results, <-results
+		if bad.Code == 200 {
+			a, bad = bad, a
+		}
+		if a.Code != 200 || bad.Code != 400 || !strings.Contains(bad.Body.String(), "invalid_grant") {
+			t.Fatalf("race %d %d", a.Code, bad.Code)
+		}
+		var pair api.MobilePair
+		must(t, json.Unmarshal(a.Body.Bytes(), &pair))
+		return pair
+	}
+	first := race(mobileTokens, code)
+	must(t, pool.QueryRow(t.Context(), `SELECT count(*)=1 FROM mobile_tokens m WHERE access_hash=sha256($1::bytea) AND refresh_hash=sha256($2::bytea) AND strpos(to_json(m)::text,$3)=0 AND strpos(to_json(m)::text,$4)=0`, []byte(first.AccessToken), []byte(first.RefreshToken), first.AccessToken, first.RefreshToken).Scan(&ok))
+	if !ok {
+		t.Fatal("token digests")
+	}
+	winner := race(mobileTokens+"/refresh", api.MobileRefresh{ClientId: "phone", RefreshToken: first.RefreshToken})
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(winner.AccessToken), nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: winner.RefreshToken}, 400, "invalid_grant", nil)
+	mobileCall(t, s, "GET", mobileCurrent, browserHeaders(g), nil, 200, "", nil)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(sibling.AccessToken), nil, 200, "", nil)
+	pending := mobileCode(t, s, g)
+	must(t, s.Logout(t.Context(), g.Token, g.CSRF))
+	mobileCall(t, s, "POST", mobileTokens, nil, pending, 400, "invalid_grant", nil)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(sibling.AccessToken), nil, 200, "", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/revoke", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: sibling.RefreshToken}, 204, "", nil)
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(sibling.AccessToken), nil, 401, "unauthorized", nil)
+}
+
+func TestMobileLifetime(t *testing.T) {
+	pool := database(t)
+	for i, mode := range []string{"short", "idle", "absolute", "password", "reset", "delete"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := config(NewPostgres(pool))
+			cfg.Lifetime = 45 * 24 * time.Hour
+			if mode == "short" {
+				cfg.Lifetime = time.Minute
+			}
+			if mode == "idle" {
+				cfg.IdleTimeout = 10 * time.Minute
+			}
+			base, err := New(cfg)
+			must(t, err)
+			s := mobileService(t, base)
+			email := fmt.Sprintf("mobile%d@example.org", i)
+			g, err := s.Signup(ctx, email, factorPassword)
+			must(t, err)
+			pair := mobileIssue(t, s, g)
+			now := cfg.Clock.(*clock)
+			if !pair.RefreshExpiresAt.Equal(now.now.Add(min(cfg.Lifetime, 30*24*time.Hour))) {
+				t.Fatal("family deadline")
+			}
+			refresh := api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}
+			switch mode {
+			case "short":
+				if pair.AccessExpiresAt != pair.RefreshExpiresAt {
+					t.Fatal("short access")
+				}
+				now.now = pair.RefreshExpiresAt
+			case "idle":
+				now.now = now.now.Add(5 * time.Minute)
+				mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 200, "", nil)
+				now.now = now.now.Add(6 * time.Minute)
+				mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 200, "", &pair)
+				refresh.RefreshToken = pair.RefreshToken
+				now.now = now.now.Add(cfg.IdleTimeout)
+			case "absolute":
+				code := mobileCode(t, s, g)
+				now.now = now.now.Add(2 * time.Minute)
+				mobileCall(t, s, "POST", mobileTokens, nil, code, 400, "invalid_grant", nil)
+				now.now = pair.AccessExpiresAt
+				mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 401, "unauthorized", nil)
+				now.now = pair.RefreshExpiresAt.Add(-time.Minute)
+				mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 200, "", &pair)
+				refresh.RefreshToken = pair.RefreshToken
+				now.now = now.now.Add(time.Minute)
+			case "password":
+				must(t, s.ChangePassword(ctx, g.Token, g.CSRF, "updated passphrase", CredentialProof{}))
+			case "reset":
+				box := new(mailbox)
+				mail := emailService(t, s, box)
+				must(t, mail.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+				must(t, mail.ConfirmEmail(ctx, box.take(t, Confirmation, email).Token))
+				must(t, mail.RequestPasswordReset(ctx, email))
+				must(t, mail.ResetPassword(ctx, box.take(t, PasswordReset, email).Token, "updated passphrase"))
+			case "delete":
+				must(t, accepted(deleting(t, s).DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})))
+			}
+			mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 401, "unauthorized", nil)
+			mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
+		})
+	}
+}
+
+func TestMobileUpgrade(t *testing.T) {
+	ctx := t.Context()
+	pool := databaseAt(t, 20261229015000)
+	base, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := base.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	must(t, Migrate(ctx, pool))
+	app := servingPool(t, pool, "public")
+	base, err = New(config(NewPostgres(app)))
+	must(t, err)
+	s := mobileService(t, base)
+	pair := mobileIssue(t, s, g)
+	code := mobileCode(t, s, g)
+	exec := func(stmt string) { t.Helper(); _, err := pool.Exec(ctx, stmt); must(t, err) }
+	exec("CREATE SCHEMA accounts_go_mobile_rollback")
+	if Rollback(ctx, pool) == nil {
+		t.Fatal("foreign backup")
+	}
+	exec("DROP SCHEMA accounts_go_mobile_rollback")
+	must(t, Rollback(ctx, pool))
+	denied(t, app, "TABLE accounts_go_mobile_rollback.mobile_tokens")
+	exec("ALTER TABLE accounts_go_mobile_rollback.mobile_tokens RENAME TO displaced")
+	if Migrate(ctx, pool) == nil {
+		t.Fatal("incomplete backup")
+	}
+	exec("ALTER TABLE accounts_go_mobile_rollback.displaced RENAME TO mobile_tokens")
+	exec("CREATE TABLE public.mobile_tokens(id uuid)")
+	if Migrate(ctx, pool) == nil {
+		t.Fatal("collision")
+	}
+	exec("DROP TABLE public.mobile_tokens")
+	must(t, Migrate(ctx, pool))
+	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 200, "", nil)
+	mobileCall(t, s, "POST", mobileTokens, nil, code, 200, "", nil)
+}
+
+func TestMobileEmptyUpgrade(t *testing.T) {
+	for _, exclude := range [][]int64{nil, {20261229015000}} {
+		t.Run(fmt.Sprint(exclude), func(t *testing.T) {
+			version := int64(20261229015000)
+			if len(exclude) > 0 {
+				version = 20261229170005
+			}
+			pool := databaseAt(t, version, exclude...)
+			ctx := t.Context()
+			must(t, Migrate(ctx, pool))
+			must(t, Rollback(ctx, pool))
+			must(t, Migrate(ctx, pool))
+			var ready bool
+			must(t, pool.QueryRow(ctx, `SELECT NOT EXISTS(TABLE mobile_tokens) AND NOT EXISTS(TABLE mobile_authorizations) AND NOT EXISTS(TABLE apple_refresh_tokens)`).Scan(&ready))
+			if !ready {
+				t.Fatal("unexpected grants")
+			}
+		})
 	}
 }

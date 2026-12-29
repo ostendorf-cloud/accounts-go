@@ -65,6 +65,11 @@ func (p postgresStore) manage(ctx context.Context, c Credential, h [32]byte, clo
 		if !now.Before(s.ExpiresAt) {
 			return ErrUnauthorized
 		}
+		if guard, ok := ctx.Value(mobileWriteKey{}).(mobileWrite); ok {
+			if err := guard.check(ctx, q, c.ID, s.ID, clock); err != nil {
+				return err
+			}
+		}
 		return fn(q, s.ID, now)
 	})
 }

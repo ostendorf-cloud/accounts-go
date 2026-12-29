@@ -193,6 +193,51 @@ func (e InvitationPreviewStatus) Valid() bool {
 	}
 }
 
+// Defines values for MobileAuthorizationCodeChallengeMethod.
+const (
+	S256 MobileAuthorizationCodeChallengeMethod = "S256"
+)
+
+// Valid indicates whether the value is a known member of the MobileAuthorizationCodeChallengeMethod enum.
+func (e MobileAuthorizationCodeChallengeMethod) Valid() bool {
+	switch e {
+	case S256:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MobileAuthorizationResponseType.
+const (
+	Code MobileAuthorizationResponseType = "code"
+)
+
+// Valid indicates whether the value is a known member of the MobileAuthorizationResponseType enum.
+func (e MobileAuthorizationResponseType) Valid() bool {
+	switch e {
+	case Code:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MobilePairTokenType.
+const (
+	Bearer MobilePairTokenType = "Bearer"
+)
+
+// Valid indicates whether the value is a known member of the MobilePairTokenType enum.
+func (e MobilePairTokenType) Valid() bool {
+	switch e {
+	case Bearer:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for OfferedMethodsSignupMode.
 const (
 	OfferedMethodsSignupModeClosed         OfferedMethodsSignupMode = "closed"
@@ -222,6 +267,7 @@ const (
 	ProblemCodeFreshAuthenticationRequired ProblemCode = "fresh_authentication_required"
 	ProblemCodeInternal                    ProblemCode = "internal"
 	ProblemCodeInvalid                     ProblemCode = "invalid"
+	ProblemCodeInvalidGrant                ProblemCode = "invalid_grant"
 	ProblemCodeInvitationConfirmation      ProblemCode = "invitation_confirmation"
 	ProblemCodeInvitationExhausted         ProblemCode = "invitation_exhausted"
 	ProblemCodeInvitationExpired           ProblemCode = "invitation_expired"
@@ -253,6 +299,8 @@ func (e ProblemCode) Valid() bool {
 	case ProblemCodeInternal:
 		return true
 	case ProblemCodeInvalid:
+		return true
+	case ProblemCodeInvalidGrant:
 		return true
 	case ProblemCodeInvitationConfirmation:
 		return true
@@ -862,6 +910,84 @@ type LinkedIdentity struct {
 	Subject string `json:"subject"`
 }
 
+// MobileAuthorization defines model for MobileAuthorization.
+type MobileAuthorization struct {
+	// ClientId Example: phone
+	ClientId string `json:"client_id"`
+
+	// CodeChallenge Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	CodeChallenge string `json:"code_challenge"`
+
+	// CodeChallengeMethod Example: S256
+	CodeChallengeMethod MobileAuthorizationCodeChallengeMethod `json:"code_challenge_method"`
+
+	// RedirectUri Example: https://example.org/mobile/callback
+	RedirectUri string `json:"redirect_uri"`
+
+	// ResponseType Example: code
+	ResponseType MobileAuthorizationResponseType `json:"response_type"`
+
+	// State Example: random-state-per-request
+	State string `json:"state"`
+}
+
+// MobileAuthorizationCodeChallengeMethod Example: S256
+type MobileAuthorizationCodeChallengeMethod string
+
+// MobileAuthorizationResponseType Example: code
+type MobileAuthorizationResponseType string
+
+// MobileCallback defines model for MobileCallback.
+type MobileCallback struct {
+	// CallbackUrl Example: https://example.org/mobile/callback?code=opaque&state=random-state-per-request
+	CallbackUrl string `json:"callback_url"`
+}
+
+// MobileExchange defines model for MobileExchange.
+type MobileExchange struct {
+	// ClientId Example: phone
+	ClientId string `json:"client_id"`
+
+	// Code Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Code string `json:"code"`
+
+	// CodeVerifier Example: abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ
+	CodeVerifier string `json:"code_verifier"`
+
+	// RedirectUri Example: https://example.org/mobile/callback
+	RedirectUri string `json:"redirect_uri"`
+}
+
+// MobilePair defines model for MobilePair.
+type MobilePair struct {
+	// AccessExpiresAt Example: 2027-01-01T00:00:00Z
+	AccessExpiresAt time.Time `json:"access_expires_at"`
+
+	// AccessToken Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	AccessToken string `json:"access_token"`
+
+	// RefreshExpiresAt Example: 2027-01-01T00:00:00Z
+	RefreshExpiresAt time.Time `json:"refresh_expires_at"`
+
+	// RefreshToken Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	RefreshToken string `json:"refresh_token"`
+
+	// TokenType Example: Bearer
+	TokenType MobilePairTokenType `json:"token_type"`
+}
+
+// MobilePairTokenType Example: Bearer
+type MobilePairTokenType string
+
+// MobileRefresh defines model for MobileRefresh.
+type MobileRefresh struct {
+	// ClientId Example: phone
+	ClientId string `json:"client_id"`
+
+	// RefreshToken Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	RefreshToken string `json:"refresh_token"`
+}
+
 // OfferedMethods defines model for OfferedMethods.
 type OfferedMethods struct {
 	// EmailSignIn Example: false
@@ -1114,6 +1240,9 @@ type UnlinkInput struct {
 // Origin Example: https://example.org
 type Origin = string
 
+// ProfileOrigin Example: https://example.org
+type ProfileOrigin = string
+
 // Error Clients branch on code. Detail is for display.
 type Error = Problem
 
@@ -1262,20 +1391,20 @@ type SetDisplayNameJSONBody struct {
 
 // SetDisplayNameParams defines parameters for SetDisplayName.
 type SetDisplayNameParams struct {
-	// Origin Exact trusted HTTPS origin without a trailing slash.
-	Origin Origin `json:"Origin"`
+	// Origin Required trusted origin with cookies. Omit for mobile access.
+	Origin *ProfileOrigin `json:"Origin,omitempty"`
 }
 
 // DeletePictureParams defines parameters for DeletePicture.
 type DeletePictureParams struct {
-	// Origin Exact trusted HTTPS origin without a trailing slash.
-	Origin Origin `json:"Origin"`
+	// Origin Required trusted origin with cookies. Omit for mobile access.
+	Origin *ProfileOrigin `json:"Origin,omitempty"`
 }
 
 // PutPictureParams defines parameters for PutPicture.
 type PutPictureParams struct {
-	// Origin Exact trusted HTTPS origin without a trailing slash.
-	Origin Origin `json:"Origin"`
+	// Origin Required trusted origin with cookies. Omit for mobile access.
+	Origin *ProfileOrigin `json:"Origin,omitempty"`
 }
 
 // AccountSignInMethodsParams defines parameters for AccountSignInMethods.
@@ -1382,6 +1511,12 @@ type RevokeInvitationParams struct {
 	// Scope Revoke within this app scope instead of among your own unscoped invitations.
 	Scope *string `form:"scope,omitempty" json:"scope,omitempty"`
 
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// AuthorizeMobileParams defines parameters for AuthorizeMobile.
+type AuthorizeMobileParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -1554,6 +1689,18 @@ type RequestInvitationConfirmationJSONRequestBody = InvitationConfirmationInput
 
 // PreviewInvitationJSONRequestBody defines body for PreviewInvitation for application/json ContentType.
 type PreviewInvitationJSONRequestBody = InvitationProof
+
+// AuthorizeMobileJSONRequestBody defines body for AuthorizeMobile for application/json ContentType.
+type AuthorizeMobileJSONRequestBody = MobileAuthorization
+
+// ExchangeMobileCodeJSONRequestBody defines body for ExchangeMobileCode for application/json ContentType.
+type ExchangeMobileCodeJSONRequestBody = MobileExchange
+
+// RefreshMobileSessionJSONRequestBody defines body for RefreshMobileSession for application/json ContentType.
+type RefreshMobileSessionJSONRequestBody = MobileRefresh
+
+// RevokeMobileSessionJSONRequestBody defines body for RevokeMobileSession for application/json ContentType.
+type RevokeMobileSessionJSONRequestBody = MobileRefresh
 
 // TakeOIDCResultJSONRequestBody defines body for TakeOIDCResult for application/json ContentType.
 type TakeOIDCResultJSONRequestBody TakeOIDCResultJSONBody
@@ -1859,6 +2006,18 @@ type ServerInterface interface {
 	// RevokeInvitation Revoke an invitation
 	// (DELETE /v1/invitations/{id})
 	RevokeInvitation(w http.ResponseWriter, r *http.Request, id openapi_types.UUID, params RevokeInvitationParams)
+	// AuthorizeMobile Confirm mobile sign-in
+	// (POST /v1/mobile/authorizations)
+	AuthorizeMobile(w http.ResponseWriter, r *http.Request, params AuthorizeMobileParams)
+	// ExchangeMobileCode Exchange a mobile code
+	// (POST /v1/mobile/tokens)
+	ExchangeMobileCode(w http.ResponseWriter, r *http.Request)
+	// RefreshMobileSession Rotate mobile credentials
+	// (POST /v1/mobile/tokens/refresh)
+	RefreshMobileSession(w http.ResponseWriter, r *http.Request)
+	// RevokeMobileSession End a mobile session
+	// (POST /v1/mobile/tokens/revoke)
+	RevokeMobileSession(w http.ResponseWriter, r *http.Request)
 	// TakeOIDCResult Redeem a provider result once
 	// (POST /v1/oidc/results)
 	TakeOIDCResult(w http.ResponseWriter, r *http.Request, params TakeOIDCResultParams)
@@ -2958,27 +3117,23 @@ func (siw *ServerInterfaceWrapper) SetDisplayName(w http.ResponseWriter, r *http
 
 	headers := r.Header
 
-	// ------------- Required header parameter "Origin" -------------
+	// ------------- Optional header parameter "Origin" -------------
 	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
-		var Origin Origin
+		var Origin ProfileOrigin
 		n := len(valueList)
 		if n != 1 {
 			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
 			return
 		}
 
-		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
 		if err != nil {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
 			return
 		}
 
-		params.Origin = Origin
+		params.Origin = &Origin
 
-	} else {
-		err := fmt.Errorf("Header parameter Origin is required, but not found")
-		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
-		return
 	}
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3003,27 +3158,23 @@ func (siw *ServerInterfaceWrapper) DeletePicture(w http.ResponseWriter, r *http.
 
 	headers := r.Header
 
-	// ------------- Required header parameter "Origin" -------------
+	// ------------- Optional header parameter "Origin" -------------
 	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
-		var Origin Origin
+		var Origin ProfileOrigin
 		n := len(valueList)
 		if n != 1 {
 			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
 			return
 		}
 
-		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
 		if err != nil {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
 			return
 		}
 
-		params.Origin = Origin
+		params.Origin = &Origin
 
-	} else {
-		err := fmt.Errorf("Header parameter Origin is required, but not found")
-		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
-		return
 	}
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3048,27 +3199,23 @@ func (siw *ServerInterfaceWrapper) PutPicture(w http.ResponseWriter, r *http.Req
 
 	headers := r.Header
 
-	// ------------- Required header parameter "Origin" -------------
+	// ------------- Optional header parameter "Origin" -------------
 	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
-		var Origin Origin
+		var Origin ProfileOrigin
 		n := len(valueList)
 		if n != 1 {
 			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
 			return
 		}
 
-		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
 		if err != nil {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
 			return
 		}
 
-		params.Origin = Origin
+		params.Origin = &Origin
 
-	} else {
-		err := fmt.Errorf("Header parameter Origin is required, but not found")
-		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
-		return
 	}
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3821,6 +3968,93 @@ func (siw *ServerInterfaceWrapper) RevokeInvitation(w http.ResponseWriter, r *ht
 	handler.ServeHTTP(w, r)
 }
 
+// AuthorizeMobile operation middleware
+func (siw *ServerInterfaceWrapper) AuthorizeMobile(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AuthorizeMobileParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AuthorizeMobile(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ExchangeMobileCode operation middleware
+func (siw *ServerInterfaceWrapper) ExchangeMobileCode(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ExchangeMobileCode(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RefreshMobileSession operation middleware
+func (siw *ServerInterfaceWrapper) RefreshMobileSession(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RefreshMobileSession(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeMobileSession operation middleware
+func (siw *ServerInterfaceWrapper) RevokeMobileSession(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeMobileSession(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // TakeOIDCResult operation middleware
 func (siw *ServerInterfaceWrapper) TakeOIDCResult(w http.ResponseWriter, r *http.Request) {
 
@@ -4496,6 +4730,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 		ErrorHandlerFunc:   options.ErrorHandlerFunc,
 	}
 
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/mobile/authorizations", wrapper.AuthorizeMobile)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/mobile/tokens", wrapper.ExchangeMobileCode)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/mobile/tokens/refresh", wrapper.RefreshMobileSession)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/mobile/tokens/revoke", wrapper.RevokeMobileSession)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/invitations", wrapper.ListInvitations)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/invitations", wrapper.CreateInvitation)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/invitations/{id}", wrapper.RevokeInvitation)

@@ -468,3 +468,44 @@ type AppleTokenStore interface {
 	// EraseAppleToken matches account, token ID and exact ciphertext.
 	EraseAppleToken(context.Context, uuid.UUID, AppleToken) error
 }
+
+// MobileStore is optional. ApplyMobile locks the active account, session
+// and grant in order. Check expiry, idle time, bindings and admission under
+// lock. On refresh replay commit revocation before returning ErrUnauthorized.
+// Roll back all other failures. See postgres_mobile.go for the transitions.
+type MobileStore interface {
+	ApplyMobile(context.Context, MobileRequest) (MobileResult, error)
+}
+
+// MobileOperation identifies the kind of digest in MobileRequest.Input.
+type MobileOperation uint8
+
+const (
+	MobileAuthorize MobileOperation = iota + 1 // browser session
+	MobileExchange                             // authorization code
+	MobileAccess                               // access token
+	MobileRotate                               // refresh token
+	MobileRevoke                               // refresh token
+)
+
+// MobileRequest contains only digests and public metadata. Challenge is
+// the decoded S256 value on authorization and the verifier hash on exchange.
+// Registered and Admit run inside the transaction. Lifetime caps new families.
+type MobileRequest struct {
+	Operation                                     MobileOperation
+	Input, CSRF, Challenge, Code, Access, Refresh [32]byte
+	ClientID, RedirectURI                         string
+	Clock                                         Clock
+	IdleTimeout, Lifetime                         time.Duration
+	Registered                                    func(string) bool
+	Admit                                         func(context.Context, Account) bool
+}
+
+// MobileResult is for trusted storage callers. SessionHash identifies the
+// dedicated session for write-time checks. Never expose it to clients.
+type MobileResult struct {
+	Credential                 Credential
+	SessionID                  uuid.UUID
+	SessionHash                [32]byte
+	AccessExpiresAt, ExpiresAt time.Time
+}
