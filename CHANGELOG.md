@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.7.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.6.0...v0.7.0) (2026-12-29)
+
+### Features
+
+- allow loopback HTTP and report rejected passkey counters ([#35](https://github.com/ostendorf-cloud/accounts-go/pull/35))
+
 ## [v0.6.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.5.0...v0.6.0) (2026-12-29)
 
 ### Breaking Changes
