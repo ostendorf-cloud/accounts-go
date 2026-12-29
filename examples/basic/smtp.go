@@ -244,8 +244,10 @@ func render(msg accounts.Message) (subject, text string, err error) {
 	case accounts.NewSignIn:
 		return "New sign-in to " + appName, fmt.Sprintf("Someone signed in to your %s account at %s.\n\nIf this was not you, change your password. This ends all sessions.\n",
 			appName, msg.EventTime.UTC().Format(minute)), nil
-	case accounts.InvitationMail, accounts.InvitationConfirmation:
-		return msg.Subject, msg.Body + "\n\n" + msg.Link + "\n", nil
+	case accounts.InvitationMail:
+		return "Invitation to " + appName, "You have an invitation to " + appName + ".\n\n" + msg.Link + "\n", nil
+	case accounts.InvitationConfirmation:
+		return "Confirm your email for " + appName, "Confirm your email address for your invitation to " + appName + ".\n\n" + msg.Link + "\n", nil
 	default:
 		return "", "", errors.New("unknown mail purpose")
 	}

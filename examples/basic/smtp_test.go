@@ -349,7 +349,7 @@ func TestSMTPSender(t *testing.T) {
 
 func TestSMTPPurposes(t *testing.T) {
 	invitation := testMessage(accounts.InvitationMail)
-	invitation.Subject, invitation.Body, invitation.Link = "Einladung von Jörg", "Jörg lädt dich ein.", origin+"/join#invitation"
+	invitation.Subject, invitation.Body, invitation.Link = "Einladung von Jörg", "Jörg lädt dich zum Lesekreis ein.", origin+"/join#invitation"
 	confirmation := invitation
 	confirmation.Purpose = accounts.InvitationConfirmation
 	confirmation.Subject, confirmation.Link = "Confirm your email for Jörg", origin+"/join#confirmation"
@@ -361,8 +361,8 @@ func TestSMTPPurposes(t *testing.T) {
 		{testMessage(accounts.PasswordReset), "Reset your password", "expires at 2026-12-29 10:00 UTC", origin + "/reset-password#" + testToken},
 		{testMessage(accounts.EmailSignIn), "Sign in to Example", "expires at 2026-12-29 10:00 UTC", origin + "/sign-in#" + testToken},
 		{testMessage(accounts.NewSignIn), "New sign-in to Example", "at 2026-12-29 09:30 UTC", ""},
-		{invitation, invitation.Subject, invitation.Body, invitation.Link},
-		{confirmation, confirmation.Subject, confirmation.Body, confirmation.Link},
+		{invitation, "Invitation to Example", "You have an invitation to Example.", invitation.Link},
+		{confirmation, "Confirm your email for Example", "Confirm your email address for your invitation to Example.", confirmation.Link},
 	} {
 		t.Run(string(test.msg.Purpose), func(t *testing.T) {
 			f := &fakeSMTP{}
@@ -376,7 +376,11 @@ func TestSMTPPurposes(t *testing.T) {
 			if err != nil || subject != test.subject {
 				t.Errorf("subject is %q, %v, want %q", subject, err, test.subject)
 			}
-			if !strings.Contains(text, test.text) {
+			if test.msg.Purpose == accounts.InvitationMail || test.msg.Purpose == accounts.InvitationConfirmation {
+				if text != test.text+"\n\n"+test.link+"\n" {
+					t.Errorf("unexpected invitation body %q", text)
+				}
+			} else if !strings.Contains(text, test.text) {
 				t.Errorf("text %q lacks %q", text, test.text)
 			}
 			if test.link == "" {
@@ -433,7 +437,7 @@ func TestSMTPSubjectAddsNoHeader(t *testing.T) {
 	if _, ok := received.Header["Bcc"]; ok {
 		t.Fatal("the subject added a header")
 	}
-	if subject, err := new(mime.WordDecoder).DecodeHeader(received.Header.Get("Subject")); err != nil || subject != msg.Subject {
+	if subject, err := new(mime.WordDecoder).DecodeHeader(received.Header.Get("Subject")); err != nil || subject != "Invitation to Example" {
 		t.Errorf("subject is %q, %v", subject, err)
 	}
 }

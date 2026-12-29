@@ -680,8 +680,9 @@ Supply the app page at `https://localhost:8443/join` separately.
    and acceptance. Include the CSRF cookie and header on authenticated writes.
    POST to `/v1/invitations`. Set delivery to `link` to copy the returned
    link once. Set it to `mail` with an address and locale `de` or `en`
-   for trusted delivery. Only Send receives the mailed secret. Render
-   Message.Subject and Body as text and use Message.Link for the action.
+   for trusted delivery. Only Send receives the mailed secret. Use
+   Message.Link for the action. If you use Message.Subject and Message.Body,
+   [limit user input](#smtp-settings) and render both fields as plain text.
    Keep messages, request bodies, fragments and adapter errors out of logs.
 2. Read the fragment into memory and remove it from browser history
    immediately. POST the token to `/v1/invitations/preview`. Render
@@ -901,6 +902,10 @@ for the sender:
 - If the value has no name, use the name of the app. The example uses `Example`.
 - Write the name only into the header `From` and encode it when it is not
   ASCII. Pass the plain address to the envelope.
+
+If your app includes user input in email, limit what people can write.
+The example avoids free text, so invitations omit the inviter’s name and
+the purpose of the invitation.
 
 The links in the mails lead to `/confirm-email`, `/reset-password`, `/sign-in`
 and `/join` on `https://localhost:8443`. The example has no pages there.

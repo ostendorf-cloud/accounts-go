@@ -882,6 +882,10 @@ In deiner App verwendest du dein eigenes Präfix, zum Beispiel
 - Der Name gehört nur in den Header `From` und wird dort kodiert, wenn er
   andere Zeichen als ASCII enthält. Im Envelope steht die Adresse ohne Namen.
 
+Wenn deine App in E-Mails Texte von Nutzern übernimmt, musst du einschränken,
+was sie eingeben dürfen. Deshalb lässt das Beispiel solche Texte weg, etwa
+den Namen der einladenden Person und den Zweck der Einladung.
+
 Die Links in den E-Mails führen zu `/confirm-email`, `/reset-password`,
 `/sign-in` und `/join` unter `https://localhost:8443`. Seiten dafür hat das
 Beispiel nicht. Wenn der Versand scheitert, findest du den Zweck der Nachricht
