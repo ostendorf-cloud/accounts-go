@@ -18,12 +18,11 @@ with 1% tolerance after admission and any CSRF check. Use CurrentPassive
 for polling and event streams. Activity leaves cookie expiry, absolute
 lifetime and fresh authentication unchanged.
 
-
 The browser sends both SameSite=Lax cookies on the first top-level GET
 from an external link. Both use Path=/ without a Domain.
 On HTTPS both use Secure.
 Only the session is HttpOnly. Expires records the fixed UTC deadline.
-Max-Age counts whole seconds left. Reads never extend the session.
+Max-Age counts whole seconds left. Reads never extend the absolute deadline.
 Signing in again issues fresh values. The server enforces revocation
 and expiry. Logout, password change and accepted deletion clear both
 values with a past Expires date and Max-Age=0. The same applies when
@@ -390,7 +389,6 @@ at the device. The default is `preferred`. Before switching to `required`,
 give passwordless users whose keys cannot verify them another way to sign
 in. Even a valid authenticator code cannot replace required verification.
 
-
 1. Run Migrate. Reserve accounts_go.passkey_credentials, accounts_go.passkey_ceremonies
    and ag_rb_accounts_go_20261227104136. Use one RP ID per store. Keep that ID
    stable so authenticators can find existing credentials.
@@ -678,7 +676,6 @@ or the account, link and grants all roll back. Accept the rest explicitly.
 Existing users still accept each invitation. With `invitation_only`, open
 an invitation before requesting the email link.
 
-
 Pause traffic and workers. Run Migrate and apply [the grants](serve.sql).
 Reserve the three tables and the rollback schemas in rows 3 and 4 of
 the rollback table. Upgrade every replica before restricting signup or sending
@@ -756,7 +753,8 @@ Supply the app page at `https://localhost:8443/join` separately.
    admitted session. Preview and opening the page never spend a use.
 3. A forwarded mailed link still proves the bound address. An unaddressed
    hand link verifies nothing. An addressed hand link needs a verified
-   matching account, matching email sign-in or independent proof. For
+   matching account, matching email sign-in, trusted provider proof
+   at signup or independent proof. For
    the latter, POST the token to `/v1/invitations/confirmations`.
    Show the same message for every 202. Keep the invitation in the original
    tab and copy the proof from the second page's `confirmation` fragment.
@@ -1027,7 +1025,6 @@ with the operator unless they specify `--yes` and record their name in
 the audit log. This skips Admit and the email link. The same Check can
 refuse. Acceptance disables access immediately. Repeat calls succeed.
 RunPendingDeletions performs the same cleanup and sends the closing notice.
-
 
 A user with two sessions and an API key asks to delete the account from one
 session. If mail is on and the address is confirmed, the user gets a link.

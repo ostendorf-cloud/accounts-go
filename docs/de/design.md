@@ -151,7 +151,7 @@ schon beim ersten GET, wenn du einem externen Link im Hauptfenster folgst.
 Beide verwenden Path=/ ohne Domain und bei HTTPS auch Secure. Nur das Sitzungscookie hat
 das Attribut HttpOnly. Expires nennt den festen Ablaufzeitpunkt in UTC,
 Max-Age die verbleibenden ganzen Sekunden. Eine erneute Anmeldung setzt
-neue Cookies. Lesen verlängert die Sitzung nicht. Der Server prüft Ablauf
+neue Cookies. Lesen verschiebt den festen Ablaufzeitpunkt nicht. Der Server prüft Ablauf
 und Widerruf. Beim Abmelden, beim Passwortwechsel und bei Annahme der
 Kontolöschung leert er beide Cookies mit Max-Age=0 und einem abgelaufenen
 Datum. Das gilt auch bei weniger als einer Sekunde Restlaufzeit.
