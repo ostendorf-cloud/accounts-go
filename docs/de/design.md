@@ -74,7 +74,7 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
    Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
    die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
-   aufhebt und die Datenbank auf Version 20261229000500 bringt.
+   aufhebt und die Datenbank auf Version 20261229002500 bringt.
 2. Führe im Hauptverzeichnis als Eigentümer
    `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
    muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
@@ -375,23 +375,24 @@ verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 2 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 3 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 4 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 5 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 6 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 7 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 8 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 9 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 10 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 11 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 12 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 13 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 14 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 15 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 2 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 3 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 4 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 5 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 6 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 7 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 8 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 9 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 10 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 11 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 12 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 13 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 14 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 15 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 16 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Schritt 1 verschiebt nur Einladungen, die zu einem Bereich gehören oder
+Schritt 2 verschiebt nur Einladungen, die zu einem Bereich gehören oder
 vom Server stammen, samt Annahmen und laufenden Vorgängen. Alle anderen
 Einladungen bleiben nutzbar. Migrate stellt die Zeilen wieder her. Wurde das
 Konto dazu inzwischen gelöscht, bleibt der Verweis darauf leer.
@@ -630,8 +631,8 @@ oder bestehenden Personen Rechte in deiner App. Den Ablauf im Browser
 beschreibt die [englische Fassung](../design.md#send-and-accept-a-link).
 
 1. Reserviere accounts_go.invitations, accounts_go.invitation_acceptances,
-   accounts_go.invitation_flows und die Rollback-Schemas aus den ersten beiden
-   Zeilen der [Tabelle](#migrationen-zurücknehmen). Stoppe Datenverkehr und
+   accounts_go.invitation_flows und die Rollback-Schemas aus den Zeilen 2 und 3
+   der [Tabelle](#migrationen-zurücknehmen). Stoppe Datenverkehr und
    Hintergrundprozesse, führe Migrate aus und vergib die Rechte aus
    [serve.sql](../serve.sql). Aktualisiere alle Instanzen, bevor du die
    Registrierung einschränkst oder Links verschickst.
@@ -821,8 +822,8 @@ erneut an.
 
 Beide Endpunkte antworten beim Einlösen mit HTTP 204 ohne Cookies.
 Ein ungültiger Link ergibt HTTP 400. Pro Konto und Zweck gilt nur der
-neueste Link. Eine Passwortänderung macht offene Links zum Zurücksetzen
-ungültig. Wenn der Versand fehlschlägt, löscht der Dienst den zugehörigen
+neueste Link. Eine Passwortänderung macht offene Links zum Zurücksetzen und
+zum Löschen des Kontos ungültig. Wenn der Versand fehlschlägt, löscht der Dienst den zugehörigen
 Hash. Fordere dann einen neuen Link an.
 
 ### Benachrichtigung bei der Anmeldung
@@ -841,6 +842,8 @@ aktive Konto, bevor du die Anmeldedaten und den Bestätigungsstatus erneut
 prüfst. Prüfe bei einer Bestätigungsanfrage auch die auslösende Sitzung.
 Prüfe beim Einlösen die normalisierte Adresse, den Zweck, den Hash und die
 Ablaufzeit erneut. Schon zum Ablaufzeitpunkt ist der Link ungültig.
+Lehne hier den Zweck deletion ab. Wenn eine Adresse bestätigt wird, entferne
+einen älteren Löschlink.
 Verbrauche das Token und ändere das Konto in derselben Transaktion.
 Wenn du die Adresse außerhalb der Bibliothek änderst, lösche die Bestätigung
 und alle offenen Nachweise.
@@ -901,18 +904,20 @@ und Ablaufzeit erneut, bevor du die letzte Nutzung vermerkst.
 ## Konto löschen
 
 Wer in zwei Sitzungen angemeldet ist und einen API-Schlüssel hat, kann das
-Konto aus einer Sitzung löschen. Sobald der Dienst den Auftrag annimmt,
-verfallen beide Sitzungen und der Schlüssel. Bereits autorisierte Anfragen
-können noch Daten schreiben. Prüfe deshalb bei wichtigen Änderungen die
-Berechtigung in der Transaktion erneut und warte vor dem Aufräumen auf
-laufende Schreibzugriffe.
+Konto aus einer Sitzung löschen. Ist der E-Mail-Versand eingerichtet und die
+Adresse bestätigt, kommt zuerst ein Link per E-Mail. Bis zur Bestätigung
+funktionieren beide Sitzungen und der Schlüssel weiter, danach verfallen sie.
+Bereits autorisierte Anfragen können noch Daten schreiben. Prüfe deshalb bei
+wichtigen Änderungen die Berechtigung in der Transaktion erneut und warte vor
+dem Aufräumen auf laufende Schreibzugriffe.
 
 1. Führe Migrate aus, bevor du die Funktion aktivierst. Reserviere
    accounts_go.account_deletions, accounts_go.deletion_challenges und
    ag_rb_accounts_go_20261227173200. Verwende den Dienst, den
    WithDeletion zurückgibt. Ohne DeletionConfig.Cleanup und DeletionStore
    bleiben die Routen abgeschaltet. NewPostgres implementiert DeletionStore.
-   Konfiguriere die Faktoren auf allen Instanzen gleich.
+   Ob du WithMail vor oder nach WithDeletion aufrufst, spielt keine Rolle.
+   Konfiguriere Faktoren und Versand auf allen Instanzen gleich.
 2. Verwende durchgehend dieselbe Sitzung und denselben CSRF-Nachweis.
    Für POST unter `/v1/accounts/current/deletion` braucht der Browser
    den exakten Origin, beide Cookies und X-CSRF-Token. Beim Rückruf des
@@ -942,11 +947,87 @@ laufende Schreibzugriffe.
    DeletionProof.Factor oder als `totp_code` oder `recovery_code`. Nur wenn
    der Passkey die Person bei der Registrierung und jetzt verifiziert hat,
    entfällt der zweite Faktor. Die üblichen Versuchslimits gelten.
-6. Bei Erfolg meldet der letzte POST 202 und löscht beide Cookies. In einer
-   Transaktion sperrt der Dienst das Konto, entwertet offene Nachweise,
-   widerruft Sitzungen und Schlüssel und speichert den Auftrag mit der UUID.
-   Beende hier den Ablauf im Browser ohne weitere Abfrage.
-   Der Auftrag bleibt erhalten, auch wenn die Antwort verloren geht.
+6. Werte das Ergebnis aus. Bei DeletionAccepted, also Status 202 mit
+   `accepted`, ist das Konto gesperrt. In einer Transaktion entwertet der
+   Dienst offene Nachweise, widerruft Sitzungen und Schlüssel und speichert den
+   Auftrag mit der UUID. Die Antwort löscht beide Cookies. Beende hier den
+   Ablauf im Browser ohne weitere Abfrage. Der Auftrag bleibt erhalten, auch
+   wenn die Antwort verloren geht. Bei DeletionPending, also
+   `confirmation_pending`, ist nur der Link eingereiht und das Konto bleibt
+   nutzbar.
+
+### Löschung per E-Mail bestätigen
+
+Den Link gibt es, wenn WithMail eingerichtet ist und die gespeicherte Adresse
+über diese Bibliothek bestätigt wurde. Das gilt auch für eine Relay-Adresse
+von Apple. Die Angabe eines Anbieters reicht nicht aus. Wer sich nur über
+einen Anbieter anmeldet und die Adresse nie bestätigt hat, löscht das Konto
+deshalb sofort.
+
+1. Frage den Löschpfad per GET ab oder rufe AccountDeletion auf, bevor du das
+   Formular zeigst. Ist `email_confirmation_required` false, weise darauf hin,
+   dass das Konto mit dem Absenden gesperrt wird. Ist `pending` true, biete an,
+   die Löschung zurückzuziehen.
+2. Schreibe in Send die Nachricht für den Zweck DeletionConfirmation. Baue den
+   Link aus einer festen HTTPS-Origin der App und hänge das Token als Fragment
+   an. Protokolliere das Token nie.
+3. Entferne das Fragment auf der verlinkten Seite aus dem Browserverlauf und
+   sende das Token als JSON per POST an `/v1/account-deletions/preview`. Du
+   bekommst die E-Mail-Adresse und den Ablaufzeitpunkt. Der Link bleibt dabei
+   gültig, auch wenn ein Mailscanner die Seite öffnet. Zeige, welches Konto und
+   welche Daten gelöscht werden.
+4. Sende das Token erst nach einem ausdrücklichen Klick per POST an
+   `/v1/account-deletions/confirm`, nie beim Laden der Seite. Dafür ist keine
+   Sitzung nötig, der Link funktioniert also auch auf einem anderen Gerät.
+   Gesperrt wird das Konto, zu dem der Link gehört. Die Cookies im Browser
+   bleiben unverändert.
+5. Zum Zurückziehen sendest du DELETE mit Sitzung, Origin und CSRF-Nachweis an
+   den Löschpfad oder rufst WithdrawAccountDeletion auf. Ein frischer Nachweis
+   ist nicht nötig. Auch ohne offenen Link kommt 204 zurück.
+
+Der Link gilt 30 Minuten und nur einmal. Eine neue Anfrage mit frischem
+Nachweis ersetzt ihn. Er wird auch ungültig, wenn sich das Passwort oder die
+Adresse ändert oder die Adresse neu bestätigt wird. Nach dem Abmelden gilt er
+weiter. Wenn deine App die Adresse außerhalb der Bibliothek ändert, leere in
+derselben Transaktion email_verified_at und lösche die Zeilen des Kontos in
+account_mail_tokens. Falsche, abgelaufene und verbrauchte Links ergeben 400.
+
+Sind alle Versandplätze belegt, antwortet der Dienst mit 429. Scheitert der
+Versand, entfernt er den Link. In beiden Fällen bleibt das Konto nutzbar.
+Vorschau und Bestätigung prüfen Config.Allow mit dem Schlüssel `deletion`.
+Begrenze ihn pro Client.
+
+### Löschung ablehnen
+
+Mit DeletionConfig.Check kann deine App eine Löschung ablehnen. Gib dazu eine
+DeletionRefusal wie `last_owner` zurück. Die Antwort ist 409 mit dem Code
+`deletion_refused`, und in `reason` steht dein Code. Den Text dazu schreibst du
+selbst. Erlaubt sind bis zu 64 Zeichen aus Kleinbuchstaben, Ziffern und
+Unterstrichen, am Anfang ein Buchstabe. Jeder andere Fehler ergibt 500, ohne
+dass sein Text nach außen gelangt.
+
+Check läuft nach dem Nachweis bei der Anfrage und noch einmal bei der
+Bestätigung, jeweils in der Transaktion, die das Konto sperrt. Bei einem Fehler
+wird alles zurückgerollt. Nach einer abgelehnten Bestätigung gilt der Link bis
+zum Ablauf weiter. Verwende nur die übergebene Transaktion. Schließe sie nicht
+ab, verschicke nichts und hole keine weitere Verbindung aus demselben Pool.
+
+Damit eine Organisation nicht ohne Eigentümer bleibt, sperrst du zuerst ihre
+Zeile und zählst dann die anderen Eigentümer mit aktivem Konto:
+
+```sql
+SELECT id FROM orgs WHERE id = $1 FOR UPDATE;
+SELECT count(*) FROM org_owners o JOIN accounts_go.accounts a ON a.id = o.account_id
+WHERE o.org_id = $1 AND a.id <> $2 AND a.deleted_at IS NULL;
+```
+
+Die Mitgliedschaft eines gesperrten Kontos besteht bis Cleanup weiter. Prüfe
+deshalb deleted_at mit. Jede andere Änderung an den Eigentümern muss dieselbe
+Zeile sperren. Sperrt sie die Organisation vor einem Konto, kann PostgreSQL
+einen Deadlock mit einem Fehler beenden. Die Löschung ergibt dann 500 und lässt
+sich wiederholen.
+
+### Aufräumen
 
 Rufe RunPendingDeletions beim Start und danach regelmäßig aus der App auf.
 Der Dienst liest jeweils 64 Aufträge nach Zeitpunkt und UUID. Außerhalb
@@ -959,7 +1040,8 @@ Parallele Aufrufe und Neustarts können Cleanup auch nach Erfolg wiederholen.
 Sorge dafür, dass ein weiterer Aufruf für dieselbe UUID unschädlich ist.
 Die App bestimmt Fristen, Aufbewahrung, Protokollierung und den Widerruf
 bei externen Diensten. Entferne alle Verweise der App, bevor du true ohne
-Fehler zurückgibst.
+Fehler zurückgibst. Die Bibliothek speichert kein Token von Apple und
+widerruft dort deshalb auch keinen Zugriff.
 
 Erst beim Abschluss entfernt der Dienst Konto und Zugangsdaten in einer
 Transaktion und gibt E-Mail-Adresse, Passkeys und Anbieterbindungen frei.
@@ -969,6 +1051,36 @@ deleted_at allein löst keinen Auftrag aus. Stoppe vor Rollback den Zugriff
 und die Verarbeitung. Rollback verschiebt Aufträge und laufende Nachweise
 in das geschützte Schema. Stelle sie mit Migrate wieder her, bevor du den
 Betrieb fortsetzt.
+
+Ist der Versand eingerichtet, geht an eine bestätigte Adresse eine Nachricht mit
+dem Zweck DeletionCompleted und ohne Token. Sie wird erst eingereiht, wenn das
+Konto gelöscht ist. Geht sie verloren, kann der Dienst sie nicht wiederholen,
+weil er die Adresse nicht mehr kennt.
+
+Ein eigener Speicher implementiert RequestDeletion, DeletionState,
+WithdrawDeletion, DeletionCandidate und ConfirmDeletion. CompleteDeletion gibt
+die Adresse zurück. Die Regeln stehen in [store.go](../../store.go).
+
+### Auf die Bestätigung per E-Mail umstellen
+
+Wenn deine App WithMail und WithDeletion schon verwendet, verschickt sie mit
+dieser Version den Link. Ältere Instanzen sperren das Konto ohne Link.
+
+1. Ergänze beide Zwecke in deinen Vorlagen und veröffentliche die verlinkte
+   Seite.
+2. Werte das Ergebnis von DeleteAccount oder `status` in der Antwort mit 202
+   aus. Nur bei `accepted` ist das Konto gesperrt.
+3. Stoppe die Löschanfragen. Führe Migrate aus, damit account_mail_tokens den
+   Zweck deletion erlaubt, und reserviere ag_rb_accounts_go_20261229002500.
+4. Aktualisiere alle Instanzen und Hintergrundaufgaben. Lass danach
+   Löschanfragen wieder zu.
+
+Für den Rückweg stoppst du Datenverkehr und Hintergrundaufgaben, rufst Rollback
+einmal auf und startest die alte Version. Rollback verschiebt offene Löschlinks
+in das geschützte Schema. Sollen sie später wieder gelten, lass den Datenverkehr
+gestoppt, bis Migrate sie wiederhergestellt hat. Links zu inzwischen gelöschten
+Konten entfallen. Kollidiert ein Link mit einer vorhandenen Zeile, bricht Migrate
+ohne Änderung ab.
 
 ## Profile aktivieren
 

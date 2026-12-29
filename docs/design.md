@@ -133,7 +133,7 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    and check that you can restore it. Verify the migration owner, history
    and library tables against [move.sql](move.sql). An accounts table
    alone proves nothing. Run the package function Migrate in public to
-   restore any pending rollback and upgrade to version 20261229000500.
+   restore any pending rollback and upgrade to version 20261229002500.
 2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
    the repository root. The transaction requires a free destination.
    It checks owners, columns and history, moves the listed tables with
@@ -346,23 +346,24 @@ microsoft_identity_imports.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 2 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 3 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 4 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 5 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 6 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 7 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 8 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 9 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 10 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 11 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 12 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 13 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 14 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 15 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 2 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 3 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 4 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 5 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 6 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 7 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 8 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 9 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 10 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 11 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 12 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 13 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 14 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 15 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 16 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Step 1 moves only invitations that have a scope or no issuer, with their
+Step 2 moves only invitations that have a scope or no issuer, with their
 acceptances and flows. Your other invitations stay usable. Migrate restores
 the rows. If their issuer or recipient was erased in the meantime, that
 reference is empty afterwards.
@@ -616,7 +617,7 @@ account data during cleanup.
 ## Invitations
 
 Pause traffic and workers. Run Migrate and apply [the grants](serve.sql).
-Reserve the three tables and the rollback schemas in the first two rows of
+Reserve the three tables and the rollback schemas in rows 2 and 3 of
 the rollback table. Upgrade every replica before restricting signup or sending
 links. Older replicas can still create accounts or miss deletion cleanup.
 Stop traffic and workers before rollback. Restore with Migrate and apply
@@ -855,7 +856,7 @@ and deletion. See [the adapter example](../example_test.go) for both locales.
    Both redemptions return 204 without cookies. Invalid links return 400.
 
 Only the newest link for each purpose works. A password change cancels
-reset links. A failed send triggers deletion of that digest. Request a
+reset and deletion links. A failed send triggers deletion of that digest. Request a
 new link after failure. Jobs are best effort and can be lost on shutdown.
 After a completed login to an existing account, Send receives a NewSignIn
 notice for a verified current address. Notice failure leaves the session
@@ -864,8 +865,9 @@ intact. Signup, linking and pending challenges send no notice.
 Custom stores implement MailStore. Save only digests. Lock the active
 account before rechecking credentials, verification and the initiating
 session for confirmation requests. Recheck the address key, purpose,
-digest and exclusive expiry at redemption. Consume and apply the change
-in one transaction. Clear verification and outstanding proofs if you
+digest and exclusive expiry at redemption. Refuse the purpose deletion
+there. Confirming an address removes an older deletion link. Consume and
+apply the change in one transaction. Clear verification and outstanding proofs if you
 change an address outside the library.
 
 ## API keys
@@ -913,17 +915,19 @@ digest, account, scope, revocation and expiry before updating last use.
 
 ## Account deletion
 
-A user with two sessions and an API key submits a deletion request from
-one session. After acceptance, both sessions and the key fail. A request
-that already passed authorization can finish. Recheck access in sensitive
-writes and coordinate app cleanup with in-flight work.
+A user with two sessions and an API key asks to delete the account from one
+session. If mail is on and the address is confirmed, the user gets a link.
+Both sessions and the key keep working until the user confirms. After that
+all of them fail. A request that already passed authorization can finish.
+Recheck access in sensitive writes and coordinate app cleanup with in-flight work.
 
 1. Run Migrate before enabling deletion on any replica. Reserve
    accounts_go.account_deletions, accounts_go.deletion_challenges and
    ag_rb_accounts_go_20261227173200. Keep the copy returned by
    WithDeletion. The routes stay disabled by default. Supply a
    DeletionStore and a non-nil DeletionConfig.Cleanup. NewPostgres
-   implements the store. Keep factor settings consistent across replicas.
+   implements the store. You can call WithMail before or after WithDeletion.
+   Keep factor and mail settings consistent across replicas.
 2. Use the original session and CSRF proof throughout. Browser requests
    use POST under `/v1/accounts/current/deletion` with the exact Origin,
    both cookies and X-CSRF-Token. The existing provider callback uses its
@@ -951,11 +955,79 @@ writes and coordinate app cleanup with in-flight work.
    accounts, include DeletionProof.Factor or send `totp_code` or
    `recovery_code`. Only a passkey with user verification at registration
    and assertion can skip this step. The usual attempt limits apply.
-6. Treat a successful return or final 202 as durable acceptance. The
-   transaction disables the account, invalidates outstanding account
-   proofs, revokes sessions and keys and queues cleanup by UUID. The
-   browser clears both cookies. End the browser flow here without polling.
-   A lost response leaves the request queued.
+6. Read the outcome. DeletionAccepted, or 202 with the status `accepted`,
+   is durable. The transaction disabled the account, invalidated its
+   outstanding proofs, revoked sessions and keys and queued cleanup by UUID.
+   The browser clears both cookies. End the browser flow here without polling.
+   A lost response leaves the request queued. DeletionPending, or the status
+   `confirmation_pending`, means that a link is queued and nothing is disabled.
+
+### Confirm by email
+
+The link applies when WithMail is on and the stored address was confirmed
+through this library. An Apple relay address counts once it is confirmed.
+The claim of a provider alone does not count, so an account that only uses a
+provider takes the immediate path until its address is confirmed.
+
+1. GET the deletion path or call AccountDeletion before you show the form.
+   If `email_confirmation_required` is false, say on the page that the
+   account is disabled as soon as the person submits. If `pending` is true,
+   offer to withdraw.
+2. Render Message.Purpose DeletionConfirmation in Send. Build the link from a
+   fixed HTTPS app origin and put the token in a fragment, as for
+   [account mail](#account-mail). Never log the token.
+3. On the linked page, remove the fragment from the history. POST the token
+   as JSON to `/v1/account-deletions/preview`. The answer has the email and
+   the expiry and spends nothing, so a mail scanner does no harm. Name the
+   account and the data that will be erased.
+4. POST the token to `/v1/account-deletions/confirm` only after an explicit
+   click, never on page load. The call needs no session and works on another
+   device. It disables the account behind the link and leaves the cookies of
+   the browser alone.
+5. To withdraw, send DELETE to the deletion path with the session, Origin and
+   CSRF proof, or call WithdrawAccountDeletion. It needs no fresh proof and
+   returns 204 also without a link.
+
+A link lasts 30 minutes and works once. A new request with fresh proof
+replaces it. A password change or reset, a changed address and a new
+confirmation of the address end it. Logout does not. If your app changes the
+address outside the library, clear email_verified_at and delete the rows of
+the account in account_mail_tokens in the same transaction. Wrong, expired
+and spent links all return 400.
+
+A full mail queue returns 429, and a failed send removes the link. The
+account stays usable in both cases and is never deleted without the link.
+Preview and confirmation charge `deletion` in Config.Allow. Limit it by client.
+
+### Refuse a deletion
+
+DeletionConfig.Check can return a DeletionRefusal such as `last_owner`. The
+API answers 409 with the code `deletion_refused` and your code in `reason`.
+Map that code to your own text. Use lowercase ASCII letters, digits and
+underscores, at most 64, starting with a letter. Any other error returns 500
+without its text.
+
+Check runs after the proof when the person asks, and again when the person
+confirms. Each time it runs in the transaction that locks the account, and an
+error rolls everything back. After a refused confirmation the link still works
+until it expires. Use only the given transaction. Never commit it, send
+anything or take another connection from the same pool.
+
+To keep the last owner of an organization, lock the row of the organization
+first. Then count the other owners whose account is not disabled:
+
+```sql
+SELECT id FROM orgs WHERE id = $1 FOR UPDATE;
+SELECT count(*) FROM org_owners o JOIN accounts_go.accounts a ON a.id = o.account_id
+WHERE o.org_id = $1 AND a.id <> $2 AND a.deleted_at IS NULL;
+```
+
+The membership of a disabled account exists until Cleanup, so a count without
+deleted_at is wrong. Every other change of ownership must lock the same row.
+PostgreSQL can end a deadlock with an error if such a change locks the
+organization before an account. The deletion then returns 500 and can be retried.
+
+### Clean up
 
 Run RunPendingDeletions from trusted app code at startup and periodically.
 Each pass reads pages of 64 in request time and UUID order. Cleanup receives
@@ -965,7 +1037,8 @@ pass reports them after other rows progress. Cancellation stops the pass.
 Concurrent workers and crashes after hook success can repeat delivery.
 Make cleanup idempotent by UUID. The app controls deadlines, retention,
 audit and external revocation. Remove dependent app references before
-returning true with no error.
+returning true with no error. The library stores no Apple token and does not
+revoke the access a person granted at Apple.
 
 Completion atomically removes the account and its credentials. Until then,
 the email, passkeys and provider links remain reserved. Only the old UUID
@@ -974,6 +1047,33 @@ An earlier deleted_at flag alone never queues work. To roll back, stop
 traffic and workers first. Rollback moves deletion state and in-progress
 deletion ceremonies into the restricted schema. Run Migrate to restore
 them before resuming traffic and cleanup.
+
+With mail on, a confirmed address gets one message with the purpose
+DeletionCompleted and no token. It is queued after the transaction that erased
+the account. A lost or failed message is not repeated, because the address is
+gone by then.
+
+Custom stores implement RequestDeletion, DeletionState, WithdrawDeletion,
+DeletionCandidate and ConfirmDeletion, and return the address from
+CompleteDeletion. The contract is in [store.go](../store.go).
+
+### Upgrade to confirmation by email
+
+An app that already uses WithMail and WithDeletion gets the link with this
+version. Older replicas disable the account without a link.
+
+1. Add both mail purposes to your templates and publish the linked page.
+2. Read the outcome of DeleteAccount or the `status` of the 202 response.
+   Treat only `accepted` as a disabled account.
+3. Stop deletion traffic. Run Migrate, which allows the purpose deletion in
+   account_mail_tokens, and reserve ag_rb_accounts_go_20261229002500.
+4. Upgrade every replica and worker, then allow deletion traffic again.
+
+To go back, stop traffic and workers, call Rollback once and start the old
+version. Rollback moves live deletion links into the restricted schema. Keep
+traffic stopped until Migrate has restored them if you want those links to
+work again. Migrate drops links of accounts erased in the meantime. It fails
+without changes if a link collides with a live row.
 
 ## Enable profiles
 

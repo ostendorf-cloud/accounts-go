@@ -21,6 +21,8 @@
 // creation secret to the owner once. Call Service.VerifyAPIKey for each
 // permitted application operation. Email recovery revokes every key.
 // Service.WithDeletion requires an idempotent app cleanup hook. DeleteAccount
-// requires fresh proof and revokes access immediately. RunPendingDeletions
-// retries cleanup by UUID and releases identifiers only after success.
+// requires fresh proof. With mail and a verified address it queues a link and
+// ConfirmAccountDeletion revokes access. Otherwise it revokes access immediately.
+// DeletionConfig.Check can refuse both. RunPendingDeletions retries cleanup by
+// UUID and releases identifiers only after success.
 package accounts

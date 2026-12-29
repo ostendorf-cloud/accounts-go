@@ -60,9 +60,12 @@ scope allows. A key cannot start a session or manage accounts or keys.
 An ordinary password change preserves keys.
 
 Apps can let signed-in users delete their accounts after fresh authentication.
-Acceptance revokes every session and API key. The app retries cleanup by UUID.
+With mail and a confirmed address, the person also confirms through a link
+that lasts 30 minutes. Until then the account works and the person can
+withdraw. Without either, deletion takes effect at once. The app can refuse
+with a reason before anything is disabled. Acceptance revokes every session and API key. The app retries cleanup by UUID.
 Once cleanup succeeds, the library erases the account and releases its email,
-passkeys and linked identities. Only the UUID and lifecycle timestamps remain.
+passkeys and linked identities, and a last email tells the person. Only the UUID and lifecycle timestamps remain.
 
 ## What it does not do
 
@@ -71,6 +74,7 @@ valid account alone grants no business permissions. It owns presentation,
 language, retention and deployment. A password or provider claim alone proves no mailbox ownership.
 The app supplies encryption keys and displays recovery codes.
 The app renders and delivers email. The app schedules cleanup and handles external revocation.
+The library stores no provider tokens, so deletion does not revoke access at Apple.
 
 ## Basics
 
