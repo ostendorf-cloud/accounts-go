@@ -27,8 +27,13 @@ func TestSchema(t *testing.T) {
 			if s == Public {
 				seed = "accounts_go_profile_seed_rollback"
 			}
-			if got := s.render("20261229174612", "CREATE SCHEMA accounts_go_profile_seed_rollback;"); got != "CREATE SCHEMA "+seed+";" || len(seed) > 63 {
+			if got := s.render("20261229174612", "CREATE SCHEMA accounts_go_profile_seed_rollback;"); !strings.HasPrefix(got, "CREATE SCHEMA "+seed+";") || len(seed) > 63 {
 				t.Fatal(got)
+			}
+			for _, got := range []string{s.render(profileSeedVersion, "CREATE SCHEMA accounts_go_profile_seed_rollback;"), s.render("20261229211020", profileCopyMigration)} {
+				if !strings.Contains(got, "ALTER TABLE "+seed+".account_profiles") || !strings.Contains(got, "REFERENCES "+string(s)+".account_profiles(id)") {
+					t.Fatal(got)
+				}
 			}
 			const sql = "SELECT to_regclass('public.accounts'), public_key, republic.x, accounts_go_other_rollback; CREATE SCHEMA accounts_go_rollback; ALTER TABLE accounts_go_rollback.accounts SET SCHEMA public; REVOKE ALL ON SCHEMA accounts_go_rollback FROM PUBLIC;"
 			backup := "ag_rb_" + string(s) + "_20261227083824"

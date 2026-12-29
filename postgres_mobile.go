@@ -32,6 +32,7 @@ func (p postgresStore) ApplyMobile(ctx context.Context, m MobileRequest) (Mobile
 	}
 	c := Credential{Account{owner.ID, owner.Email}, owner.EmailKey, owner.PasswordHash}
 	out := MobileResult{Credential: c, SessionID: owner.SessionID}
+	admitted := m.Operation == MobileRevoke || (m.Operation == MobileRotate && owner.Rotated) || m.Admit(ctx, c.Account)
 	var replay bool
 	err = p.locked(ctx, c, func(q *db.Queries) error {
 		live, err := q.LockMobileSession(ctx, db.LockMobileSessionParams{ID: owner.SessionID, AccountID: c.ID})
@@ -78,22 +79,20 @@ func (p postgresStore) ApplyMobile(ctx context.Context, m MobileRequest) (Mobile
 			return ErrUnauthorized
 		}
 		now := m.Clock.Now().UTC().Truncate(time.Microsecond)
-		active := func() bool {
-			return live.ExpiresAt.After(now) && (grantExpiry.IsZero() || grantExpiry.After(now)) && (m.IdleTimeout == 0 || live.LastUse.After(now.Add(-m.IdleTimeout)))
-		}
-		if !active() {
+		if !live.ExpiresAt.After(now) || (!grantExpiry.IsZero() && !grantExpiry.After(now)) || (m.IdleTimeout > 0 && !live.LastUse.After(now.Add(-m.IdleTimeout))) {
 			return ErrUnauthorized
 		}
 		if m.Operation == MobileRevoke || generation.RotatedAt.Valid {
 			replay = m.Operation == MobileRotate
 			return q.Revoke(ctx, db.RevokeParams{TokenHash: live.TokenHash, AtTime: now})
 		}
-		if !m.Admit(ctx, c.Account) {
-			return ErrForbidden
+		if m.Operation == MobileAuthorize {
+			if err := requireRecentSignIn(ctx, q, c.ID, owner.SessionID, now, m.FreshAuthMaxAge); err != nil {
+				return err
+			}
 		}
-		now = m.Clock.Now().UTC().Truncate(time.Microsecond)
-		if !active() {
-			return ErrUnauthorized
+		if !admitted {
+			return ErrForbidden
 		}
 		if m.IdleTimeout > 0 && now.Sub(live.LastUse) >= m.IdleTimeout/100 {
 			if _, err = q.TouchSession(ctx, db.TouchSessionParams{TokenHash: live.TokenHash, AtTime: now, IdleAfter: now.Add(-m.IdleTimeout)}); err != nil {
@@ -109,6 +108,9 @@ func (p postgresStore) ApplyMobile(ctx context.Context, m MobileRequest) (Mobile
 		}
 		switch m.Operation {
 		case MobileAuthorize:
+			if err := q.PruneMobileCodes(ctx, now); err != nil {
+				return err
+			}
 			return q.SaveMobileCode(ctx, db.SaveMobileCodeParams{ID: id, SessionID: owner.SessionID, ClientID: m.ClientID, RedirectUri: m.RedirectURI, CodeHash: m.Code[:], Challenge: m.Challenge[:], CreatedAt: now, ExpiresAt: now.Add(2 * time.Minute)})
 		case MobileExchange:
 			out.SessionID, err = uuid.NewV7()
@@ -130,6 +132,9 @@ func (p postgresStore) ApplyMobile(ctx context.Context, m MobileRequest) (Mobile
 		out.AccessExpiresAt = now.Add(10 * time.Minute)
 		if out.ExpiresAt.Before(out.AccessExpiresAt) {
 			out.AccessExpiresAt = out.ExpiresAt
+		}
+		if err := q.PruneMobilePairs(ctx, now); err != nil {
+			return err
 		}
 		return q.SaveMobilePair(ctx, db.SaveMobilePairParams{ID: id, SessionID: out.SessionID, ClientID: m.ClientID, AccessHash: m.Access[:], RefreshHash: m.Refresh[:], CreatedAt: now, ExpiresAt: out.ExpiresAt, AccessExpiresAt: out.AccessExpiresAt})
 	})

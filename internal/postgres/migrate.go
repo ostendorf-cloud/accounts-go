@@ -18,6 +18,11 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+//go:embed migrations/20261229211020_profile_copy.sql
+var profileCopyMigration string
+
+const profileSeedVersion = "20261229174612"
+
 func (s Schema) Migrate(ctx context.Context, pool *pgxpool.Pool, down bool) error {
 	entries, err := migrations.ReadDir("migrations")
 	if err != nil {
@@ -59,8 +64,17 @@ var (
 )
 
 func (s Schema) render(version, stmt string) string {
+	// Only the seed Down creates the private copy. Protect it in that transaction.
+	if version == profileSeedVersion {
+		_, up, _ := strings.Cut(profileCopyMigration, "-- +goose Up")
+		repair, _, _ := strings.Cut(up, "-- +goose Down")
+		stmt += repair
+	}
 	if s == Public {
 		return stmt
+	}
+	if version == "20261229211020" {
+		stmt = strings.ReplaceAll(stmt, "accounts_go_profile_seed_rollback", "ag_rb_"+string(s)+"_"+profileSeedVersion)
 	}
 	if match := rollbackDeclaration.FindStringSubmatch(stmt); match != nil {
 		backup := regexp.MustCompile(`\b` + match[1] + `\b`)

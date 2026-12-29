@@ -68,12 +68,8 @@ func (p postgresStore) change(ctx context.Context, c Credential, h [32]byte, clo
 			if a.Factor != nil {
 				return ErrInvalid
 			}
-			m, err := q.RecentSignIn(ctx, db.RecentSignInParams{AccountID: c.ID, SessionID: sid})
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			if err := requireRecentSignIn(ctx, q, c.ID, sid, now, a.MaxAge); err != nil {
 				return err
-			}
-			if err != nil || a.MaxAge <= 0 || now.Before(m.CreatedAt) || now.Sub(m.CreatedAt) > a.MaxAge || !now.Before(m.ExpiresAt) {
-				return ErrFreshAuthenticationRequired
 			}
 			return write(q, r)
 		}
@@ -327,4 +323,15 @@ func saveCredentialProof(ctx context.Context, q *db.Queries, c Credential, clock
 		return err
 	}
 	return saveAuthorization(ctx, q, db.SaveAuthorizationParams{AccountID: c.ID, SessionID: proof.SessionID, CreatedAt: now, ExpiresAt: r.ExpiresAt, Stage: "challenge", Operation: r.Operation, Binding: proof.ChallengeHash, CredentialDigest: proof.CredentialDigest, Verified: &proof.Verified})
+}
+
+func requireRecentSignIn(ctx context.Context, q *db.Queries, account, sid uuid.UUID, now time.Time, maxAge time.Duration) error {
+	m, err := q.RecentSignIn(ctx, db.RecentSignInParams{AccountID: account, SessionID: sid})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err != nil || maxAge <= 0 || now.Before(m.CreatedAt) || now.Sub(m.CreatedAt) > maxAge || !now.Before(m.ExpiresAt) {
+		return ErrFreshAuthenticationRequired
+	}
+	return nil
 }

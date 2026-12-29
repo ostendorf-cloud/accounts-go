@@ -40,7 +40,7 @@ func silent(s *Service) *Service {
 
 func rollbackDeletions(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for range 14 {
+	for range 15 {
 		must(t, Rollback(t.Context(), pool))
 	}
 }

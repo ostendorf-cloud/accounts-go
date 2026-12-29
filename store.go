@@ -485,9 +485,14 @@ type AppleTokenStore interface {
 	EraseAppleToken(context.Context, uuid.UUID, AppleToken) error
 }
 
-// MobileStore is optional. ApplyMobile locks the active account, session
-// and grant in order. Check expiry, idle time, bindings and admission under
-// lock. On refresh replay commit revocation before returning ErrUnauthorized.
+// MobileStore is optional. ApplyMobile releases the lookup connection before
+// calling Admit once, except for revoke or known refresh replay. Lock and
+// recheck the account, session and grant in order, including expiry, idle
+// time and bindings. Apply the saved decision only after validating the
+// request and handling revocation, before touching or issuing credentials.
+// On refresh replay commit revocation before returning ErrUnauthorized.
+// Prune expired codes on code issue and expired families on pair issue,
+// including rotation. Keep spent refresh digests through family expiry.
 // Roll back all other failures. See postgres_mobile.go for the transitions.
 type MobileStore interface {
 	ApplyMobile(context.Context, MobileRequest) (MobileResult, error)
@@ -506,13 +511,16 @@ const (
 
 // MobileRequest contains only digests and public metadata. Challenge is
 // the decoded S256 value on authorization and the verifier hash on exchange.
-// Registered and Admit run inside the transaction. Lifetime caps new families.
+// Only MobileAuthorize requires unexpired sign-in proof for the browser
+// session aged zero through FreshAuthMaxAge after checking CSRF under lock.
+// Otherwise return ErrFreshAuthenticationRequired.
+// Registered runs under lock. Lifetime caps new families.
 type MobileRequest struct {
 	Operation                                     MobileOperation
 	Input, CSRF, Challenge, Code, Access, Refresh [32]byte
 	ClientID, RedirectURI                         string
 	Clock                                         Clock
-	IdleTimeout, Lifetime                         time.Duration
+	IdleTimeout, Lifetime, FreshAuthMaxAge        time.Duration
 	Registered                                    func(string) bool
 	Admit                                         func(context.Context, Account) bool
 }

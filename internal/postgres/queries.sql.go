@@ -2477,20 +2477,21 @@ func (q *Queries) MicrosoftImport(ctx context.Context, arg MicrosoftImportParams
 }
 
 const mobileOwner = `-- name: MobileOwner :one
-SELECT a.id,a.email,a.email_key,a.password_hash,s.id AS session_id
+SELECT a.id,a.email,a.email_key,a.password_hash,s.id AS session_id,
+    EXISTS (SELECT FROM public.mobile_tokens WHERE refresh_hash=$1::bytea AND rotated_at IS NOT NULL) AS rotated
 FROM public.accounts a JOIN public.sessions s ON s.account_id=a.id
 WHERE s.id=(
-    SELECT id FROM public.sessions WHERE token_hash=$1::bytea
-    UNION ALL SELECT session_id FROM public.mobile_authorizations WHERE code_hash=$2::bytea
-    UNION ALL SELECT session_id FROM public.mobile_tokens WHERE refresh_hash=$3::bytea
+    SELECT id FROM public.sessions WHERE token_hash=$2::bytea
+    UNION ALL SELECT session_id FROM public.mobile_authorizations WHERE code_hash=$3::bytea
+    UNION ALL SELECT session_id FROM public.mobile_tokens WHERE refresh_hash=$1::bytea
     UNION ALL SELECT session_id FROM public.mobile_tokens WHERE access_hash=$4::bytea
 ) AND a.deleted_at IS NULL
 `
 
 type MobileOwnerParams struct {
+	Refresh []byte
 	Browser []byte
 	Code    []byte
-	Refresh []byte
 	Access  []byte
 }
 
@@ -2500,13 +2501,14 @@ type MobileOwnerRow struct {
 	EmailKey     string
 	PasswordHash *string
 	SessionID    uuid.UUID
+	Rotated      bool
 }
 
 func (q *Queries) MobileOwner(ctx context.Context, arg MobileOwnerParams) (MobileOwnerRow, error) {
 	row := q.db.QueryRow(ctx, mobileOwner,
+		arg.Refresh,
 		arg.Browser,
 		arg.Code,
-		arg.Refresh,
 		arg.Access,
 	)
 	var i MobileOwnerRow
@@ -2516,6 +2518,7 @@ func (q *Queries) MobileOwner(ctx context.Context, arg MobileOwnerParams) (Mobil
 		&i.EmailKey,
 		&i.PasswordHash,
 		&i.SessionID,
+		&i.Rotated,
 	)
 	return i, err
 }
@@ -2691,6 +2694,24 @@ DELETE FROM public.email_sign_ins WHERE expires_at <= $1
 
 func (q *Queries) PruneEmailSignIns(ctx context.Context, expiresAt time.Time) error {
 	_, err := q.db.Exec(ctx, pruneEmailSignIns, expiresAt)
+	return err
+}
+
+const pruneMobileCodes = `-- name: PruneMobileCodes :exec
+DELETE FROM public.mobile_authorizations WHERE expires_at <= $1
+`
+
+func (q *Queries) PruneMobileCodes(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneMobileCodes, expiresAt)
+	return err
+}
+
+const pruneMobilePairs = `-- name: PruneMobilePairs :exec
+DELETE FROM public.mobile_tokens WHERE expires_at <= $1
+`
+
+func (q *Queries) PruneMobilePairs(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneMobilePairs, expiresAt)
 	return err
 }
 

@@ -45,7 +45,7 @@ paths:
       tags: [Accounts]
       operationId: AuthorizeMobile
       summary: Confirm mobile sign-in
-      description: After complete login and explicit confirmation, return the registered callback with the original state and a single-use two-minute code. Disabled returns 404 missing. Invalid request fields return 400 invalid. Admission denial returns 403 forbidden.
+      description: After complete login and explicit confirmation, return the registered callback with the original state and a single-use two-minute code. Disabled returns 404 missing. Invalid request fields return 400 invalid. Admission denial returns 403 forbidden. Approval requires a recent full browser sign-in (ten minutes by default, configurable). On 403 fresh_authentication_required, sign in again and repeat approval.
       security:
         - Session: []
           CSRF: []
