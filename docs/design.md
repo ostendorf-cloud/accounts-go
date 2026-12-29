@@ -18,6 +18,11 @@ with 1% tolerance after admission and any CSRF check. Use CurrentPassive
 for polling and event streams. Activity leaves cookie expiry, absolute
 lifetime and fresh authentication unchanged.
 
+The PostgreSQL store drops fractions of a microsecond from Grant.ExpiresAt.
+Current and CurrentPassive reject the session at that stored deadline.
+For example, if Grant.ExpiresAt is `12:00:00.123456987`, the session expires
+at `12:00:00.123456`.
+
 The browser sends both SameSite=Lax cookies on the first top-level GET
 from an external link. Both use Path=/ without a Domain.
 On HTTPS both use Secure.

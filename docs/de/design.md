@@ -146,6 +146,11 @@ Zugangsprüfung und einer etwaigen CSRF-Prüfung mit 1 % Toleranz.
 Verwende CurrentPassive für automatische Abfragen und Ereignisströme.
 Cookie-Ablauf, maximale Laufzeit und Alter der Anmeldung bleiben gleich.
 
+Der PostgreSQL-Speicher schneidet bei Grant.ExpiresAt Bruchteile einer
+Mikrosekunde ab. Ab dem gespeicherten Zeitpunkt lehnen Current und
+CurrentPassive die Sitzung ab. Steht in Grant.ExpiresAt zum Beispiel
+`12:00:00,123456987`, läuft die Sitzung um `12:00:00,123456` ab.
+
 Dank SameSite=Lax sendet der Browser das Sitzungs- und das CSRF-Cookie
 schon beim ersten GET, wenn du einem externen Link im Hauptfenster folgst.
 Beide verwenden Path=/ ohne Domain und bei HTTPS auch Secure. Nur das Sitzungscookie hat
