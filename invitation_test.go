@@ -827,6 +827,39 @@ func TestInvitationImportValidation(t *testing.T) {
 	}
 }
 
+func TestInvitationJSONDates(t *testing.T) {
+	ctx := t.Context()
+	s, _, g := invitationSetup(t)
+	late := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	input := invitationInput(s)
+	input.ExpiresAt = late
+	_, err := s.CreateInvitation(ctx, g.Token, g.CSRF, input)
+	expectError(t, err, ErrInvalid)
+	_, err = s.CreateServerInvitation(ctx, input)
+	expectError(t, err, ErrInvalid)
+
+	v, _ := imported(t, s)
+	v.IssuerID = &g.Account.ID
+	bad := v
+	bad.CreatedAt = time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC)
+	expectError(t, s.ImportInvitation(ctx, bad), ErrInvalid)
+	bad = v
+	bad.RevokedAt = &late
+	expectError(t, s.ImportInvitation(ctx, bad), ErrInvalid)
+	v.ExpiresAt = late
+	expectError(t, s.ImportInvitation(ctx, v), ErrInvalid)
+
+	v.ExpiresAt = late.Add(-time.Microsecond)
+	must(t, s.ImportInvitation(ctx, v))
+	page, err := s.ListInvitations(ctx, g.Token, "open", 64, "")
+	must(t, err)
+	if len(page.Items) != 1 || page.Items[0].Id != v.ID || !page.Items[0].ExpiresAt.Equal(v.ExpiresAt) {
+		t.Fatal("expected only the corrected invitation")
+	}
+	_, err = json.Marshal(page)
+	must(t, err)
+}
+
 func TestInvitationImport(t *testing.T) {
 	ctx := t.Context()
 	base, pool, g := invitationSetup(t)
