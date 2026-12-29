@@ -4,8 +4,6 @@
 package totp
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -15,42 +13,29 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ostendorf-cloud/accounts-go/internal/sealed"
+
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/hotp"
 )
 
-func box(key []byte) (cipher.AEAD, error) {
-	if len(key) != 32 {
-		return nil, errors.New("invalid encryption key")
-	}
-	b, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCMWithRandomNonce(b)
-}
-
 func Setup(key []byte, id uuid.UUID, issuer, email string) ([]byte, string, error) {
-	b, err := box(key)
-	if err != nil {
-		return nil, "", err
-	}
 	raw := make([]byte, 20)
 	rand.Read(raw)
 	params := url.Values{"issuer": {issuer}, "secret": {base32.StdEncoding.EncodeToString(raw)}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}
 	label := url.PathEscape(issuer) + ":" + url.PathEscape(strings.ReplaceAll(email, ":", "_"))
-	return b.Seal(nil, nil, raw, id[:]), "otpauth://totp/" + label + "?" + params.Encode(), nil
+	encrypted, err := sealed.Seal(key, raw, id[:])
+	if err != nil {
+		return nil, "", err
+	}
+	return encrypted, "otpauth://totp/" + label + "?" + params.Encode(), nil
 }
 
-func Open(key []byte, id uuid.UUID, sealed []byte) ([]byte, error) {
-	b, err := box(key)
-	if err != nil {
-		return nil, err
-	}
-	if len(sealed) != 48 {
+func Open(key []byte, id uuid.UUID, encrypted []byte) ([]byte, error) {
+	if len(encrypted) != 48 {
 		return nil, errors.New("invalid ciphertext")
 	}
-	return b.Open(nil, nil, sealed, id[:])
+	return sealed.Open(key, encrypted, id[:])
 }
 
 // Match checks every candidate even when one already matched.
