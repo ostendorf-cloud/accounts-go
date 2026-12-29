@@ -1312,6 +1312,11 @@ func TestCoexistence(t *testing.T) {
 		must(t, c.Migrate(ctx, pool))
 	}
 	app := servingPool(t, pool, "accounts_go")
+	var granted bool
+	must(t, app.QueryRow(ctx, "SELECT has_table_privilege('accounts_go.apple_refresh_tokens','SELECT') AND has_table_privilege('accounts_go.apple_refresh_tokens','INSERT') AND has_table_privilege('accounts_go.apple_refresh_tokens','UPDATE') AND has_table_privilege('accounts_go.apple_refresh_tokens','DELETE')").Scan(&granted))
+	if !granted {
+		t.Fatal("missing Apple grants")
+	}
 	var role string
 	must(t, app.QueryRow(ctx, "SELECT current_user").Scan(&role))
 	_, err = pool.Exec(ctx, "GRANT SELECT, UPDATE ON public.accounts TO "+pgx.Identifier{role}.Sanitize())
@@ -2186,6 +2191,7 @@ func TestDeletionLinkUpgrade(t *testing.T) {
 		return value
 	}
 	before := rows("account_mail_tokens")
+	app := servingPool(t, pool, "public")
 
 	must(t, Rollback(ctx, pool))
 	must(t, Rollback(ctx, pool))
@@ -2198,7 +2204,8 @@ func TestDeletionLinkUpgrade(t *testing.T) {
 	if !moved || !private {
 		t.Fatal("rollback copy", moved, private)
 	}
-	denied(t, servingPool(t, pool, "public"), "TABLE accounts_go_deletion_links_rollback.account_mail_tokens")
+	denied(t, app, "TABLE accounts_go_deletion_links_rollback.account_mail_tokens")
+	denied(t, app, "TABLE accounts_go_apple_tokens_rollback.apple_refresh_tokens")
 	if _, err = pool.Exec(ctx, "UPDATE account_mail_tokens SET purpose='deletion'"); err == nil {
 		t.Fatal("kept the new purpose")
 	}
@@ -2221,6 +2228,8 @@ func TestDeletionLinkUpgrade(t *testing.T) {
 	exec("INSERT INTO " + backup + ".account_mail_tokens VALUES(gen_random_uuid(),'deletion','gone@example.org',sha256('gone'),now(),now()+interval '1 hour')")
 	must(t, Migrate(ctx, pool))
 	must(t, Migrate(ctx, pool))
+	_, err = app.Exec(ctx, "TABLE public.apple_refresh_tokens")
+	must(t, err)
 	if after := rows("account_mail_tokens"); after != before {
 		t.Fatalf("restored %s, want %s", after, before)
 	}

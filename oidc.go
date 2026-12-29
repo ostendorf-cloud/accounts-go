@@ -467,7 +467,13 @@ func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code str
 	var claims providerResult
 	err = ErrUnauthorized
 	if code != "" && len(code) <= 4096 {
-		claims, err = p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock)
+		claims, err = p.exchange(oidc.ClientContext(ctx, s.oidc.client), a, code, s.cfg.Clock, s.apple != nil)
+	}
+	if claims.refresh != "" {
+		result.AppleToken, err = s.sealApple(p.ClientID, claims.Identity.Subject, claims.refresh)
+		if err != nil {
+			return Grant{}, false, err
+		}
 	}
 	if redirect {
 		result.Attempt.Verifier = nil
@@ -486,11 +492,11 @@ func (s *Service) completeOIDC(ctx context.Context, id, browser, state, code str
 	if err != nil {
 		return Grant{}, true, ErrUnauthorized
 	}
-	g, err := s.applyIdentity(ctx, a, claims, time.Time{})
+	g, err := s.applyIdentity(ctx, a, claims, time.Time{}, result.AppleToken)
 	return g, true, err
 }
 
-func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, result providerResult, deadline time.Time) (Grant, error) {
+func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, result providerResult, deadline time.Time, token *AppleToken) (Grant, error) {
 	i, email := result.Identity, result.email
 	if a.Kind == "link" || a.Kind == "deletion" || a.Kind == "credential" {
 		c, err := s.oidc.LinkTarget(ctx, a.AccountID)
@@ -504,7 +510,13 @@ func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, result provi
 			challenge := session.New()
 			digest, _ := session.Digest(challenge)
 			if a.Kind == "credential" {
-				if err = s.oidc.VerifyCredentialIdentity(ctx, c, s.cfg.Clock, a, i, digest); err != nil {
+				if err = s.identityWork(ctx, c.ID, token, func(bound Store) error {
+					store, ok := bound.(OIDCStore)
+					if !ok {
+						return ErrInvalid
+					}
+					return store.VerifyCredentialIdentity(ctx, c, s.cfg.Clock, a, i, digest)
+				}); err != nil {
 					return Grant{}, err
 				}
 				return Grant{}, &CredentialChallenge{challenge, a.ExpiresAt}
@@ -512,7 +524,13 @@ func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, result provi
 			if s.deletion == nil {
 				return Grant{}, ErrForbidden
 			}
-			if err = s.deletion.VerifyDeletionIdentity(ctx, c, s.cfg.Clock, a, i, digest); err != nil {
+			if err = s.identityWork(ctx, c.ID, token, func(bound Store) error {
+				store, ok := bound.(DeletionStore)
+				if !ok {
+					return ErrInvalid
+				}
+				return store.VerifyDeletionIdentity(ctx, c, s.cfg.Clock, a, i, digest)
+			}); err != nil {
 				return Grant{}, err
 			}
 			return Grant{}, &DeletionChallenge{challenge, a.ExpiresAt}
@@ -527,7 +545,13 @@ func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, result provi
 		if reserved != uuid.Nil {
 			return Grant{}, ErrUnauthorized
 		}
-		return Grant{}, s.oidc.LinkIdentity(ctx, c, a, i, email, s.cfg.Clock)
+		return Grant{}, s.identityWork(ctx, c.ID, token, func(bound Store) error {
+			store, ok := bound.(OIDCStore)
+			if !ok {
+				return ErrInvalid
+			}
+			return store.LinkIdentity(ctx, c, a, i, email, s.cfg.Clock)
+		})
 	}
 	if a.Kind != "login" {
 		return Grant{}, ErrUnauthorized
@@ -537,10 +561,10 @@ func (s *Service) applyIdentity(ctx context.Context, a OIDCAttempt, result provi
 	if a.Config == invitedBinding(p.binding) || a.Config == invitedBinding(p.returnBinding(s.oidc.landing)) {
 		ref = &invitationRef{kind: "oidc", digest: a.State, trusted: p.TrustEmail && result.verified}
 	}
-	return s.identityLogin(ctx, result, deadline, ref, nil)
+	return s.identityLogin(ctx, result, deadline, ref, nil, token)
 }
 
-func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock) (providerResult, error) {
+func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clock Clock, capture bool) (providerResult, error) {
 	var opts []oauth2.AuthCodeOption
 	if p.Issuer != appleIssuer {
 		if a.Method != "S256" || a.Verifier == nil || *a.Verifier == "" {
@@ -603,7 +627,11 @@ func (p *provider) exchange(ctx context.Context, a OIDCAttempt, code string, clo
 	email = strings.TrimSpace(email)
 	var rawClaims json.RawMessage
 	verified := token.Claims(&rawClaims) == nil && p.verifiedEmail(rawClaims, email)
-	return providerResult{Identity{token.Issuer, token.Subject}, email, name, verified}, nil
+	result := providerResult{Identity: Identity{token.Issuer, token.Subject}, email: email, name: name, verified: verified}
+	if capture && p.Issuer == appleIssuer && len(t.RefreshToken) <= 4096 {
+		result.refresh = t.RefreshToken
+	}
+	return result, nil
 }
 
 func providerDisplayName(token *oidc.IDToken) *string {
@@ -692,10 +720,10 @@ func (s *Service) SignInVerifiedIdentity(ctx context.Context, v VerifiedIdentity
 	if !validIdentity(v.Identity, v.Email) {
 		return Grant{}, ErrInvalid
 	}
-	return s.identityLogin(ctx, providerResult{Identity: v.Identity, email: v.Email}, time.Time{}, nil, &v)
+	return s.identityLogin(ctx, providerResult{Identity: v.Identity, email: v.Email}, time.Time{}, nil, &v, nil)
 }
 
-func (s *Service) identityLogin(ctx context.Context, result providerResult, deadline time.Time, ref *invitationRef, external *VerifiedIdentity) (Grant, error) {
+func (s *Service) identityLogin(ctx context.Context, result providerResult, deadline time.Time, ref *invitationRef, external *VerifiedIdentity, token *AppleToken) (Grant, error) {
 	store, ok := s.cfg.Store.(OIDCStore)
 	if !ok {
 		return Grant{}, ErrForbidden
@@ -800,9 +828,9 @@ func (s *Service) identityLogin(ctx context.Context, result providerResult, dead
 			return nil
 		}
 		if ref != nil {
-			return s.invitedLogin(ctx, *ref, c, g, create, save)
+			return s.invitedLogin(ctx, *ref, c, g, create, s.withToken(ctx, c.ID, token, save))
 		}
-		return save(s.cfg.Store)
+		return s.identityWork(ctx, c.ID, token, save)
 	})
 }
 
@@ -904,10 +932,19 @@ func (s *Service) takeResult(ctx context.Context, id uuid.UUID, browser, token, 
 			return OIDCReturn{}, errStale
 		}
 	}
+	if r.AppleToken != nil {
+		if s.apple == nil || p.Issuer != appleIssuer {
+			return OIDCReturn{}, errStale
+		}
+		r.AppleToken.ClientID = p.ClientID
+		r.AppleToken.Subject = r.Identity.Subject
+		r.AppleToken.ID = r.ID
+	}
 	return r, staleResult(o.returns.TakeReturn(ctx, r, s.cfg.Clock.Now()))
 }
 
 type providerResult struct {
+	refresh string
 	Identity
 	email    string
 	name     *string

@@ -32,4 +32,6 @@
 // ConfirmAccountDeletion revokes access. Otherwise it revokes access immediately.
 // DeletionConfig.Check can refuse both. RunPendingDeletions retries cleanup by
 // UUID and releases identifiers only after success.
+// After WithOIDC, Service.WithAppleRevocation stores encrypted Apple refresh
+// tokens. RunPendingDeletions retries revocation for seven days after acceptance.
 package accounts

@@ -350,6 +350,7 @@ type ProfileIdentityStore interface {
 // OIDCReturn holds the binding and verified outcome for a single browser trip.
 // SessionHash is zero when login began without a session cookie.
 type OIDCReturn struct {
+	AppleToken *AppleToken `json:"-"`
 	// EmailVerified records provider proof for Email, separate from mailbox verification.
 	EmailVerified bool
 	ID            uuid.UUID
@@ -439,4 +440,21 @@ type OperatorDeletionStore interface {
 	// DeleteAsOperator locks the account, checks policy and queues cleanup
 	// atomically. An unknown ID returns ErrUnauthorized.
 	DeleteAsOperator(context.Context, uuid.UUID, Clock, DeletionCheck) error
+}
+
+// AppleTokenStore binds token writes to the same transaction as the identity.
+// The Store passed to InvitationTransaction must also implement AppleTokenStore.
+// Preserve OIDCReturn.AppleToken through redirect completion. Keep tokens on
+// unlink. CompleteDeletion must check for remaining tokens under lock, refuse
+// erasure before seven days and otherwise erase them atomically, returning
+// ErrAppleRevocationAbandoned with the usual recipient only after commit.
+type AppleTokenStore interface {
+	InvitationStore
+	// SaveAppleToken replaces the token only for the active identity owner.
+	SaveAppleToken(context.Context, uuid.UUID, AppleToken, time.Time) error
+	// DeletionAppleTokens lists up to 100 tokens in ID order for a disabled
+	// account with an open deletion request.
+	DeletionAppleTokens(context.Context, uuid.UUID) ([]AppleToken, error)
+	// EraseAppleToken matches account, token ID and exact ciphertext.
+	EraseAppleToken(context.Context, uuid.UUID, AppleToken) error
 }

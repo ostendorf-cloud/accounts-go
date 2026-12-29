@@ -695,6 +695,7 @@ func (p postgresStore) PendingDeletions(ctx context.Context, cursor *DeletionReq
 
 func (p postgresStore) CompleteDeletion(ctx context.Context, id uuid.UUID, now time.Time) (string, error) {
 	recipient := ""
+	abandoned := false
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		q := p.schema.Queries(tx)
 		marker, err := q.LockDeletion(ctx, id)
@@ -707,6 +708,21 @@ func (p postgresStore) CompleteDeletion(ctx context.Context, id uuid.UUID, now t
 		a, err := q.LockDeletedAccount(ctx, db.LockDeletedAccountParams{ID: id, RequestedAt: marker.RequestedAt})
 		if err != nil {
 			return lookupError(err)
+		}
+		if now.Before(marker.RequestedAt.Add(appleRetryWindow)) {
+			remaining, err := q.HasAppleTokens(ctx, id)
+			if err != nil {
+				return err
+			}
+			if remaining {
+				return errors.New("pending Apple revocation")
+			}
+		} else {
+			count, err := q.EraseAppleTokens(ctx, id)
+			if err != nil {
+				return err
+			}
+			abandoned = count > 0
 		}
 		if a.Verified {
 			recipient = a.Email
@@ -738,6 +754,9 @@ func (p postgresStore) CompleteDeletion(ctx context.Context, id uuid.UUID, now t
 	})
 	if err != nil {
 		return "", err
+	}
+	if abandoned {
+		return recipient, ErrAppleRevocationAbandoned
 	}
 	return recipient, nil
 }
