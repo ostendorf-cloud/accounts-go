@@ -386,7 +386,7 @@ microsoft_identity_imports.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | No change to the active schema | — | — |
+| 1 | No change to the active schema | None | None |
 | 2 | account_profiles (first_name, last_name), oidc_returns (seed fields) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
 | 3 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
 | 4 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |

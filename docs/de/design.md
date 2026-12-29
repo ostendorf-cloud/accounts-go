@@ -420,7 +420,7 @@ verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | Keine Änderung am aktiven Schema | — | — |
+| 1 | Keine Änderung am aktiven Schema | Keines | Keines |
 | 2 | account_profiles (first_name, last_name), oidc_returns (Profildaten) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
 | 3 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
 | 4 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
@@ -1567,7 +1567,7 @@ der Sitzung auf.
 Erteile vor dem Einsatz der neuen Version DELETE auf mobile_tokens wie in
 serve.sql. Entferne in derselben Transaktion vor jeder Codeausgabe abgelaufene
 Codes und vor jeder Paarausgabe einschließlich Rotation abgelaufene Familien.
-Maßgeblich ist der Zeitpunkt unter Sperre einschließlich gleicher Fristen.
+Prüfe die Zeit unter Sperre. Entferne auch Einträge, deren Frist genau dann endet.
 Der Ablauf eines Zugriffstokens allein löscht keine Zeile.
 
 Für Profiländerungen mit Bearer-Token brauchst du auch MobileProfileStore.
