@@ -97,6 +97,11 @@ signed in. After logout, sign in without entering an email address.
 Use `accounts.NewWithMail` or call `WithMail` on your TOTP service.
 Supply delivery and bounded background work as in the
 [basic example](examples/basic/main.go). Signup leaves email unverified.
+The example sends mail through [its SMTP adapter](examples/basic/smtp.go) when
+you set `ACCOUNTS_SMTP_HOST` and `ACCOUNTS_SMTP_FROM`. Write the sender as
+`Name <address>`, for example `My App <no-reply@example.com>`. See the
+[SMTP settings](docs/design.md#smtp-settings) for port, login and TLS.
+The example has no pages behind the links in its mails.
 Keep recovery under operator control by leaving `PasswordReset` false.
 [Confirmation and recovery](docs/design.md#account-mail) describes the
 link lifetimes, sign-in notices and session revocation.
