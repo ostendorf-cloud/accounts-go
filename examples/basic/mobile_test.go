@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -31,5 +32,62 @@ func TestMobileBrowser(t *testing.T) {
 		if w.Code != status || w.Header().Get("Location") != "" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" || strings.Contains(w.Body.String(), "unique-browser-request-state") {
 			t.Fatal("handoff", w.Code)
 		}
+	}
+}
+
+// Exercise the served page logic with the pinned Node runtime. A second tab
+// signs in by setting cookies. It never sees the initiating page's query.
+func TestMobileBrowserContinuation(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"cancel", "allow"} {
+		t.Run(action, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "node", "--input-type=module", "-", action)
+			cmd.Stdin = strings.NewReader(`
+import assert from "node:assert/strict";
+import {setImmediate as settle} from "node:timers/promises";
+const original = {client_id:"my-wishes", redirect_uri:"my-wishes://auth/callback",
+  state:"unique-browser-request-state", response_type:"code",
+  code_challenge_method:"S256", code_challenge:"A".repeat(43)};
+const navigations = [], submissions = [], elements = {};
+const location = {search:"?" + new URLSearchParams(original), pathname:"/mobile/sign-in",
+  origin:"https://example.org", replace: url => navigations.push(url)};
+const history = {replaceState: (_, title, path) => { assert.equal(path, location.pathname); location.search = ""; }};
+const document = {cookie:"", querySelector: id => elements[id] ??= {click() {return this.onclick()}}};
+const callback = original.redirect_uri + "?code=example&state=" + original.state;
+async function fetch(path, options) {
+  if (path === "/v1/sessions/current") {
+    return {ok: !!document.cookie, json: async () => ({email:"reader@example.org"})};
+  }
+  submissions.push({path, ...options});
+  return {ok:true, json: async () => ({callback_url:callback})};
+}
+` + confirmMobile + `
+await settle();
+assert.equal(location.search, "");
+document.cookie = "__Host-csrf=example";
+await elements["#resume"].click();
+assert.equal(elements["#allow"].hidden, false);
+assert.match(elements["#message"].textContent, /my-wishes.*reader@example.org/);
+assert.equal(submissions.length, 0);
+assert.deepEqual(navigations, []);
+const action = process.argv[2];
+await elements["#" + action].click();
+await settle();
+if (action === "cancel") {
+  assert.equal(submissions.length, 0);
+  assert.deepEqual(navigations, ["about:blank"]);
+} else {
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].path, "/v1/mobile/authorizations");
+  assert.equal(submissions[0].method, "POST");
+  assert.equal(submissions[0].headers["X-CSRF-Token"], "example");
+  assert.deepEqual(JSON.parse(submissions[0].body), original);
+  assert.deepEqual(navigations, [callback]);
+}
+`)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("browser continuation: %v\n%s", err, out)
+			}
+		})
 	}
 }

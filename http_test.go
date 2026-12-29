@@ -419,9 +419,9 @@ func TestFactorHTTP(t *testing.T) {
 	cookies = nil
 	csrf = ""
 	var ch api.Challenge
+	pending := startMobileLogin(t, s)
 	post(login, credentials, 202, "", &ch)
-	pending, _ := mobileInput()
-	mobileCall(t, mobileService(t, s), "POST", mobileConfirm, http.Header{"Origin": {origin}}, pending, 401, "unauthorized", nil)
+	mobileCall(t, pending.service, "POST", mobileConfirm, http.Header{"Origin": {origin}}, pending.input, 401, "unauthorized", nil)
 	if len(ch.Challenge) != 43 || !ch.ExpiresAt.Equal(cfg.Clock.Now().Add(5*time.Minute)) {
 		t.Fatal("challenge")
 	}
@@ -436,7 +436,7 @@ func TestFactorHTTP(t *testing.T) {
 	from = origin
 	var account api.Account
 	post(complete, body, 200, "", &account)
-	checkMobileLogin(t, s, cookies)
+	pending.resume(t, cookies)
 	if account.Email != factorEmail || csrf == saved {
 		t.Fatal("completion")
 	}
@@ -455,7 +455,9 @@ func TestFactorHTTP(t *testing.T) {
 	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(15 * time.Minute)
 	post(complete, replay, 401, "unauthorized", nil)
 	post(disable, `{"current_password":"synthetic example","recovery_code":"`+regenerated.RecoveryCodes[1]+`"}`, 204, "", nil)
+	pending = startMobileLogin(t, s)
 	post(login, credentials, 200, "", &account)
+	pending.resume(t, cookies)
 }
 
 func TestPasskeyHTTP(t *testing.T) {
@@ -469,7 +471,11 @@ func TestPasskeyHTTP(t *testing.T) {
 	const complete = "/v1/sessions/complete"
 	origins, csrf, token := []string{rpOrigin}, g.CSRF, g.Token
 	var browser string
+	var pending mobileLogin
 	request := func(method, path string, body []byte, status int) []byte {
+		if path == login+"/begin" && status == 200 {
+			pending = startMobileLogin(t, s)
+		}
 		t.Helper()
 		r := httptest.NewRequest(method, path, bytes.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -533,8 +539,8 @@ func TestPasskeyHTTP(t *testing.T) {
 		if (path == complete || path == login+"/finish") && status == 200 || path == "/v1/sessions/current" && status == 204 {
 			want = 2
 		}
-		if path == login+"/finish" && status == 200 {
-			checkMobileLogin(t, s, []*http.Cookie{{Name: "__Host-sid", Value: token}, {Name: "__Host-proof", Value: csrf}})
+		if (path == login+"/finish" || path == complete) && status == 200 {
+			pending.resume(t, []*http.Cookie{{Name: "__Host-sid", Value: token}, {Name: "__Host-proof", Value: csrf}})
 		}
 		if sessionCookies != want {
 			t.Fatalf("%s session cookies %d", path, sessionCookies)
@@ -2281,8 +2287,9 @@ func checkServingOIDC(t *testing.T, base *Service, g Grant) {
 				return call("POST", "/v1/oidc/results", `{"attempt_id":"`+a.AttemptId.String()+`"}`, want)
 			}
 			run("/v1/accounts/current/oidc/start", 204)
+			pending := startMobileLogin(t, s)
 			w := run("/v1/sessions/oidc/start", 200)
-			checkMobileLogin(t, s, w.Result().Cookies())
+			pending.resume(t, w.Result().Cookies())
 			var account api.Account
 			must(t, json.Unmarshal(w.Body.Bytes(), &account))
 			if account.Id != g.Account.ID {
@@ -2375,6 +2382,7 @@ func TestEmailSignInHTTP(t *testing.T) {
 		must(t, err)
 		enabled, err := worker.WithEmailSignIn()
 		must(t, err)
+		pending := startMobileLogin(t, s)
 		request(enabled)
 		close(gate.release)
 		<-done
@@ -2383,7 +2391,7 @@ func TestEmailSignInHTTP(t *testing.T) {
 		call(s, "GET", path+"/confirm", "", 405)
 		if i == 0 {
 			w := call(s, "POST", path+"/confirm", body, 200)
-			checkMobileLogin(t, s, w.Result().Cookies())
+			pending.resume(t, w.Result().Cookies())
 			cookies := w.Result().Cookies()
 			if len(cookies) != 2 {
 				t.Fatal("missing session cookies")
@@ -2403,6 +2411,7 @@ func TestEmailSignInHTTP(t *testing.T) {
 			if len(complete.Result().Cookies()) != 2 {
 				t.Fatal("missing cookies after factor")
 			}
+			pending.resume(t, complete.Result().Cookies())
 			b.take(t, NewSignIn, factorEmail)
 		}
 		call(s, "POST", path+"/confirm", body, 400)
@@ -2583,6 +2592,11 @@ func mobileCode(t *testing.T, s *Service, g Grant) api.MobileExchange {
 	t.Helper()
 	v, verifier := mobileInput()
 	must(t, s.ValidateMobileAuthorization(v))
+	return confirmMobileLogin(t, s, g, v, verifier)
+}
+
+func confirmMobileLogin(t *testing.T, s *Service, g Grant, v MobileAuthorization, verifier string) api.MobileExchange {
+	t.Helper()
 	var result api.MobileCallback
 	mobileCall(t, s, "POST", mobileConfirm, browserHeaders(g), v, 200, "", &result)
 	u, err := url.Parse(result.CallbackUrl)
@@ -2600,7 +2614,23 @@ func mobileIssue(t *testing.T, s *Service, g Grant) api.MobilePair {
 	return pair
 }
 
-func checkMobileLogin(t *testing.T, s *Service, cookies []*http.Cookie) {
+type mobileLogin struct {
+	service  *Service
+	input    MobileAuthorization
+	verifier string
+}
+
+func startMobileLogin(t *testing.T, s *Service) mobileLogin {
+	t.Helper()
+	enabled := mobileService(t, s)
+	input, verifier := mobileInput()
+	must(t, enabled.ValidateMobileAuthorization(input))
+	return mobileLogin{enabled, input, verifier}
+}
+
+// Only the session cookies cross tabs. The initiating page still has the
+// original request and the native client still holds the verifier.
+func (p mobileLogin) resume(t *testing.T, cookies []*http.Cookie) {
 	t.Helper()
 	var g Grant
 	for _, c := range cookies {
@@ -2611,9 +2641,15 @@ func checkMobileLogin(t *testing.T, s *Service, cookies []*http.Cookie) {
 			g.CSRF = c.Value
 		}
 	}
-	enabled := mobileService(t, s)
-	pair := mobileIssue(t, enabled, g)
-	mobileCall(t, enabled, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 200, "", nil)
+	var browser, native api.Account
+	mobileCall(t, p.service, "GET", mobileCurrent, browserHeaders(g), nil, 200, "", &browser)
+	code := confirmMobileLogin(t, p.service, g, p.input, p.verifier)
+	var pair api.MobilePair
+	mobileCall(t, p.service, "POST", mobileTokens, nil, code, 200, "", &pair)
+	mobileCall(t, p.service, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 200, "", &native)
+	if browser.Id != native.Id {
+		t.Fatal("mobile account changed")
+	}
 }
 
 func TestMobileHTTP(t *testing.T) {
