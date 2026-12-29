@@ -1100,3 +1100,41 @@ func TestTrustedProviderInvitation(t *testing.T) {
 		t.Fatal("expected only the three unaccepted invitations", n)
 	}
 }
+
+func TestAddressedSignupLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		want    int
+	}{{"default", false, 1}, {"enabled", true, 100}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, pool, g := invitationSetup(t)
+			b := new(mailbox)
+			s = emailService(t, s, b)
+			s.invitations.AcceptAddressed = tc.enabled
+			address := "limit@example.org"
+			used, _ := imported(t, s)
+			used.Email = &address
+			used.Uses = used.MaxUses
+			must(t, s.ImportInvitation(ctx, used))
+			v := invitationInput(s)
+			v.Email = &address
+			for range 100 {
+				_, err := s.CreateServerInvitation(ctx, v)
+				must(t, err)
+			}
+			last, err := s.CreateInvitation(ctx, g.Token, g.CSRF, v)
+			must(t, err)
+			must(t, s.RequestEmailSignInInvited(ctx, address, linkToken(t, last)))
+			_, err = s.ConfirmEmailSignIn(ctx, b.take(t, EmailSignIn, address).Token)
+			must(t, err)
+			var count int
+			var included bool
+			must(t, pool.QueryRow(ctx, "SELECT count(*),bool_or(invitation_id=$1) FROM grants", last.Invitation.Id).Scan(&count, &included))
+			if count != tc.want || !included {
+				t.Fatal("wrong batch", count, included)
+			}
+		})
+	}
+}

@@ -1339,3 +1339,21 @@ func TestIdleTimeoutConfig(t *testing.T) {
 	_, err = New(c)
 	must(t, err)
 }
+
+func TestOptionalServerStores(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	legacy := struct{ Store }{NewPostgres(nil)}
+	s, err := New(config(legacy))
+	must(t, err)
+	_, err = s.SignInVerifiedIdentity(ctx, VerifiedIdentity{})
+	expectError(t, err, ErrForbidden)
+	expectError(t, s.DeleteAccountAsOperator(ctx, uuid.New()), ErrForbidden)
+	wrapped := struct {
+		Store
+		DeletionStore
+	}{legacy.Store, legacy.Store.(DeletionStore)}
+	s, err = New(config(wrapped))
+	must(t, err)
+	expectError(t, deleting(t, s).DeleteAccountAsOperator(ctx, uuid.New()), ErrForbidden)
+}
