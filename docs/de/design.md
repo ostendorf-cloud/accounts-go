@@ -1075,12 +1075,17 @@ dieser Version den Link. Ältere Instanzen sperren das Konto ohne Link.
 4. Aktualisiere alle Instanzen und Hintergrundaufgaben. Lass danach
    Löschanfragen wieder zu.
 
-Für den Rückweg stoppst du Datenverkehr und Hintergrundaufgaben, rufst Rollback
-einmal auf und startest die alte Version. Rollback verschiebt offene Löschlinks
-in das geschützte Schema. Sollen sie später wieder gelten, lass den Datenverkehr
-gestoppt, bis Migrate sie wiederhergestellt hat. Links zu inzwischen gelöschten
-Konten entfallen. Kollidiert ein Link mit einer vorhandenen Zeile, bricht Migrate
-ohne Änderung ab.
+Für den Rückweg stoppst du Datenverkehr und Hintergrundaufgaben und rufst
+Rollback einmal auf. Rollback verschiebt offene Löschlinks in das geschützte
+Schema. Das nächste Migrate macht sie mit ihrem alten Ablauf wieder gültig. Lass
+den Datenverkehr von Rollback bis Migrate gestoppt. Die alte Version kann einen
+verschobenen Link nicht entfernen. Er würde deshalb eine Änderung oder ein
+Zurücksetzen des Passworts in der Zwischenzeit überstehen. Lässt du die alte
+Version trotzdem mit Datenverkehr laufen, warte nach Rollback 30 Minuten, bevor
+du Migrate aufrufst, oder lösche vorher die Zeilen in
+ag_rb_accounts_go_20261229002500.account_mail_tokens. Links zu inzwischen
+gelöschten Konten entfallen. Kollidiert ein Link mit einer vorhandenen Zeile,
+bricht Migrate ohne Änderung ab.
 
 ## Profile aktivieren
 

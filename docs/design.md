@@ -1069,11 +1069,16 @@ version. Older replicas disable the account without a link.
    account_mail_tokens, and reserve ag_rb_accounts_go_20261229002500.
 4. Upgrade every replica and worker, then allow deletion traffic again.
 
-To go back, stop traffic and workers, call Rollback once and start the old
-version. Rollback moves live deletion links into the restricted schema. Keep
-traffic stopped until Migrate has restored them if you want those links to
-work again. Migrate drops links of accounts erased in the meantime. It fails
-without changes if a link collides with a live row.
+To go back, stop traffic and workers and call Rollback once. Rollback moves
+live deletion links into the restricted schema, and the next Migrate makes
+them valid again with their old expiry. Keep traffic stopped from Rollback
+until Migrate. The old version cannot remove a link that is set aside, so the
+link would survive a password change or reset made in between. If you run the
+old version with traffic anyway, wait 30 minutes after Rollback before you call
+Migrate, or first delete the rows in
+ag_rb_accounts_go_20261229002500.account_mail_tokens. Migrate drops links of
+accounts erased in the meantime. It fails without changes if a link collides
+with a live row.
 
 ## Enable profiles
 
