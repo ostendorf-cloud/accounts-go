@@ -51,9 +51,29 @@ func saveDisplayName(ctx context.Context, q *db.Queries, account uuid.UUID, now 
 	return q.SaveDisplayName(ctx, db.SaveDisplayNameParams{ID: id, AccountID: account, DisplayName: name, CreatedAt: now})
 }
 
+type postgresProfileWriter struct {
+	store postgresStore
+	guard *mobileWrite
+}
+
+func (p postgresProfileWriter) manage(ctx context.Context, c Credential, h [32]byte, clock Clock, fn func(*db.Queries, time.Time) error) error {
+	return p.store.manage(ctx, c, h, clock, func(q *db.Queries, id uuid.UUID, now time.Time) error {
+		if p.guard != nil {
+			if err := p.guard.check(ctx, q, c.ID, id, clock); err != nil {
+				return err
+			}
+		}
+		return fn(q, now)
+	})
+}
+
 func (p postgresStore) SaveDisplayName(ctx context.Context, c Credential, h [32]byte, clock Clock, name *string) (Profile, error) {
+	return postgresProfileWriter{p, nil}.SaveDisplayName(ctx, c, h, clock, name)
+}
+
+func (p postgresProfileWriter) SaveDisplayName(ctx context.Context, c Credential, h [32]byte, clock Clock, name *string) (Profile, error) {
 	var result Profile
-	err := p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
+	err := p.manage(ctx, c, h, clock, func(q *db.Queries, now time.Time) error {
 		if err := saveDisplayName(ctx, q, c.ID, now, name); err != nil {
 			return err
 		}
@@ -65,8 +85,12 @@ func (p postgresStore) SaveDisplayName(ctx context.Context, c Credential, h [32]
 }
 
 func (p postgresStore) SavePicture(ctx context.Context, c Credential, h [32]byte, clock Clock, data []byte, version *uuid.UUID) (Profile, error) {
+	return postgresProfileWriter{p, nil}.SavePicture(ctx, c, h, clock, data, version)
+}
+
+func (p postgresProfileWriter) SavePicture(ctx context.Context, c Credential, h [32]byte, clock Clock, data []byte, version *uuid.UUID) (Profile, error) {
 	var result Profile
-	err := p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
+	err := p.manage(ctx, c, h, clock, func(q *db.Queries, now time.Time) error {
 		id, err := uuid.NewV7()
 		if err != nil {
 			return err

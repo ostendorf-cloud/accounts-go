@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -92,6 +93,31 @@ func (s *Service) ExportProfile(ctx context.Context, id uuid.UUID) (ProfileExpor
 	return s.profiles.ExportProfile(ctx, id)
 }
 
+type (
+	mobileWriteKey struct{}
+	mobileWrite    struct {
+		access [32]byte
+		idle   time.Duration
+	}
+)
+
+func (s *Service) authorizeProfileWrite(ctx context.Context, auth accountAuth) (Credential, [32]byte, ProfileWriter, error) {
+	c, h, err := auth(ctx)
+	if err != nil {
+		return c, h, nil, err
+	}
+	m, mobile := ctx.Value(mobileWriteKey{}).(mobileWrite)
+	if !mobile {
+		return c, h, s.profiles, nil
+	}
+	if store, ok := s.profiles.ProfileStore.(MobileProfileStore); ok {
+		if writer := store.MobileProfileWriter(m.access, m.idle); writer != nil {
+			return c, h, writer, nil
+		}
+	}
+	return c, h, nil, ErrUnauthorized
+}
+
 // SetDisplayName updates the name. A nil name clears it.
 func (s *Service) SetDisplayName(ctx context.Context, token, csrf string, name *string) (Profile, error) {
 	return s.setDisplayName(ctx, s.browserAuth(token, &csrf), name)
@@ -101,7 +127,7 @@ func (s *Service) setDisplayName(ctx context.Context, auth accountAuth, name *st
 	if s.profiles == nil {
 		return Profile{}, ErrInvalid
 	}
-	c, h, err := auth(ctx)
+	c, h, writer, err := s.authorizeProfileWrite(ctx, auth)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -112,7 +138,7 @@ func (s *Service) setDisplayName(ctx context.Context, auth accountAuth, name *st
 		}
 		name = &value
 	}
-	return s.profiles.SaveDisplayName(ctx, c, h, s.cfg.Clock, name)
+	return writer.SaveDisplayName(ctx, c, h, s.cfg.Clock, name)
 }
 
 // PutPicture reads a bounded image after authorization and saves a fresh JPEG.
@@ -124,7 +150,7 @@ func (s *Service) putPicture(ctx context.Context, auth accountAuth, media string
 	if s.profiles == nil || r == nil {
 		return Profile{}, ErrInvalid
 	}
-	c, h, err := auth(ctx)
+	c, h, writer, err := s.authorizeProfileWrite(ctx, auth)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -136,7 +162,7 @@ func (s *Service) putPicture(ctx context.Context, auth accountAuth, media string
 	if err != nil {
 		return Profile{}, err
 	}
-	return s.profiles.SavePicture(ctx, c, h, s.cfg.Clock, data, &version)
+	return writer.SavePicture(ctx, c, h, s.cfg.Clock, data, &version)
 }
 
 // DeletePicture clears both the image and its version.
@@ -148,11 +174,11 @@ func (s *Service) deletePicture(ctx context.Context, auth accountAuth) (Profile,
 	if s.profiles == nil {
 		return Profile{}, ErrInvalid
 	}
-	c, h, err := auth(ctx)
+	c, h, writer, err := s.authorizeProfileWrite(ctx, auth)
 	if err != nil {
 		return Profile{}, err
 	}
-	return s.profiles.SavePicture(ctx, c, h, s.cfg.Clock, nil, nil)
+	return writer.SavePicture(ctx, c, h, s.cfg.Clock, nil, nil)
 }
 
 // Picture returns only the target's current JPEG to an authorized viewer.

@@ -142,13 +142,9 @@ func (p postgresStore) ApplyMobile(ctx context.Context, m MobileRequest) (Mobile
 	return out, nil
 }
 
-type (
-	mobileWriteKey struct{}
-	mobileWrite    struct {
-		access [32]byte
-		idle   time.Duration
-	}
-)
+func (p postgresStore) MobileProfileWriter(accessHash [32]byte, idleTimeout time.Duration) ProfileWriter {
+	return postgresProfileWriter{p, &mobileWrite{accessHash, idleTimeout}}
+}
 
 // The session is already locked. Rotation may have retired this generation
 // while the request was reading the picture.

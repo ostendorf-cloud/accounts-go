@@ -347,8 +347,23 @@ type ProfileStore interface {
 	ReadProfile(context.Context, uuid.UUID) (Profile, error)
 	ReadPicture(context.Context, uuid.UUID, uuid.UUID) ([]byte, error)
 	ExportProfile(context.Context, uuid.UUID) (ProfileExport, error)
+	ProfileWriter
+}
+
+// ProfileWriter performs the transactional writes described by ProfileStore.
+type ProfileWriter interface {
 	SaveDisplayName(context.Context, Credential, [32]byte, Clock, *string) (Profile, error)
 	SavePicture(context.Context, Credential, [32]byte, Clock, []byte, *uuid.UUID) (Profile, error)
+}
+
+// MobileProfileStore is required for bearer profile writes. Return a writer
+// scoped to this request, or nil to deny it. In the ProfileStore transaction,
+// lock the generation matching accessHash in the initiating session after
+// locking the session. Use Clock under lock to reject rotation, access or
+// session expiry and idle timeout (zero disables idle expiry). Return
+// ErrUnauthorized without writing on any failed authorization check.
+type MobileProfileStore interface {
+	MobileProfileWriter(accessHash [32]byte, idleTimeout time.Duration) ProfileWriter
 }
 
 // ProfileIdentityStore creates the account, identity, optional profile and

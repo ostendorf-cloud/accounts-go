@@ -1454,8 +1454,19 @@ Pool belegen. Eigene Speicher implementieren MobileStore. Speichere nur
 Hashwerte. Bewahre auch die der verbrauchten Refresh-Tokens bis zum Ende
 der Sitzung auf.
 
+Für Profiländerungen mit Bearer-Token brauchst du auch MobileProfileStore.
+Sonst antwortet der Dienst mit 401. Gib für jede Anfrage einen eigenen
+ProfileWriter mit dem Hashwert des Zugriffstokens und der Inaktivitätsfrist
+zurück. Sperre zuerst Konto und Sitzung, dann die passende Token-Generation
+dieser Sitzung. Lies erst jetzt die Uhr ab. Gib ErrUnauthorized zurück,
+wenn das Token fehlt, ersetzt wurde oder abgelaufen ist, wenn die Sitzung
+abgelaufen oder widerrufen ist oder wenn die Inaktivitätsfrist erreicht ist.
+Bei einer Frist von null entfällt die letzte Prüfung. Halte die Sperren bis
+zum Ende der Transaktion.
+
 Verwende in Wishlist die erste Version mit diesen Methoden. Ergänze die
-Schnittstelle von ownerStore um `accounts.MobileStore`. Rufe in
+Schnittstelle von ownerStore um `accounts.MobileStore` und für Profiländerungen
+auch um `accounts.MobileProfileStore`. Rufe in
 OwnerSessions.Authenticate für Bearer `service.AuthenticateMobile(r)` auf.
 Verwende das zugelassene Konto und die Sitzungs-UUID. Lehne Fehler ohne
 weiteren Versuch mit Cookies ab. API-Schlüssel bleiben auf MCP beschränkt.

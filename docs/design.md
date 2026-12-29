@@ -1406,8 +1406,18 @@ attempt key per caller. Admit runs under lock and must avoid acquiring
 another connection from the same pool. Custom stores implement MobileStore.
 Keep only digests, including spent refresh digests through family expiry.
 
+For bearer profile writes, also implement MobileProfileStore. Without it,
+the service rejects these writes with 401. Return a separate ProfileWriter
+for each request. Keep the access digest and idle timeout with that writer.
+After locking the account and session, lock the matching token generation
+in that session. Read the clock under lock. Reject a missing, rotated or
+expired token, an expired or revoked session and a reached idle limit with
+ErrUnauthorized. A zero idle timeout disables the idle check. Keep the locks
+until the profile transaction ends.
+
 In Wishlist, use the first release containing these methods. Embed
 `accounts.MobileStore` in the interface forwarded by ownerStore.
+Forward `accounts.MobileProfileStore` too for profile writes.
 In OwnerSessions.Authenticate call `service.AuthenticateMobile(r)` for a
 bearer and use the admitted account and session UUID. Reject failures
 without cookie fallback. Keep API keys restricted to MCP. Limit the outer
