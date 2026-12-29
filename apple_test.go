@@ -112,6 +112,36 @@ func (q *appleQueue) CompleteDeletion(_ context.Context, id uuid.UUID, _ time.Ti
 	return "", nil
 }
 
+func TestAppleRevocationCancellation(t *testing.T) {
+	t.Parallel()
+	q := &appleQueue{}
+	base, err := New(config(q))
+	must(t, err)
+	s, f := testProvider(t, base, appleIssuer)
+	s, err = s.WithAppleRevocation(appleKeys())
+	must(t, err)
+	s, err = s.WithDeletion(DeletionConfig{Cleanup: func(context.Context, uuid.UUID, time.Time) (bool, error) {
+		t.Fatal("cleanup ran after cancellation")
+		return false, nil
+	}})
+	must(t, err)
+	id := uuid.New()
+	q.requests = []DeletionRequest{{AccountID: id, RequestedAt: f.clock.Now()}}
+	token, err := s.sealApple(f.config.ClientID, "subject", "private refresh")
+	must(t, err)
+	q.tokens = map[uuid.UUID]AppleToken{id: *token}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.cancelRevoke = cancel
+	if err := s.RunPendingDeletions(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	if len(f.revoked) != 1 || len(q.requests) != 1 || q.requests[0].AccountID != id || q.tokens[id].ID != token.ID {
+		t.Fatal("expected one revocation attempt with request and token still pending")
+	}
+}
+
 func TestAppleOutage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

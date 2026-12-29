@@ -1236,7 +1236,22 @@ func TestReturnUpgrade(t *testing.T) {
 	ctx := t.Context()
 	pool := databaseAt(t, 20261228134532)
 	var err error
-	for _, kind := range []string{"TABLE apple_refresh_tokens", "TABLE apple_refresh_tokens_account_idx", "SCHEMA accounts_go_apple_tokens_rollback", "TABLE oidc_returns", "TABLE oidc_returns_expiry_idx", "SCHEMA accounts_go_oidc_returns_rollback", "TABLE microsoft_identity_imports", "TABLE microsoft_identity_imports_account_idx", "SCHEMA accounts_go_microsoft_identity_imports_rollback", "TABLE invitations", "TABLE invitation_acceptances", "TABLE invitation_flows_expiry_idx", "SCHEMA accounts_go_invitations_rollback"} {
+	// Goose commits each successful migration, so test collisions in migration order.
+	for _, kind := range []string{
+		"TABLE oidc_returns",
+		"TABLE oidc_returns_expiry_idx",
+		"SCHEMA accounts_go_oidc_returns_rollback",
+		"TABLE microsoft_identity_imports",
+		"TABLE microsoft_identity_imports_account_idx",
+		"SCHEMA accounts_go_microsoft_identity_imports_rollback",
+		"TABLE invitations",
+		"TABLE invitation_acceptances",
+		"TABLE invitation_flows_expiry_idx",
+		"SCHEMA accounts_go_invitations_rollback",
+		"TABLE apple_refresh_tokens",
+		"TABLE apple_refresh_tokens_account_idx",
+		"SCHEMA accounts_go_apple_tokens_rollback",
+	} {
 		create := "CREATE " + kind
 		if kind[0] == 'T' {
 			create += "(id int)"

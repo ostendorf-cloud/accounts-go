@@ -47,6 +47,7 @@ type testIssuer struct {
 	refresh      string
 	revokeStatus int
 	revokeErr    error
+	cancelRevoke context.CancelFunc
 	revokeMu     sync.Mutex
 	revoked      []string
 	trailingName bool
@@ -128,6 +129,10 @@ func (f *testIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 		f.revokeMu.Lock()
 		defer f.revokeMu.Unlock()
 		f.revoked = append(f.revoked, r.PostForm.Get("token"))
+		if f.cancelRevoke != nil {
+			f.cancelRevoke()
+			return nil, r.Context().Err()
+		}
 		if f.revokeErr != nil {
 			return nil, f.revokeErr
 		}
