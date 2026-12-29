@@ -34,7 +34,7 @@ attach an app-verified identity or start a sign-in with it. Provider sign-in cou
 as a first factor. People who confirm an authenticator need a fresh code
 or an unused recovery code unless the passkey verified the user both at
 registration and at this sign-in. Confirmation
-ends other sessions. People can replace the authenticator or its recovery codes. Sessions can expire after inactivity. Logout ends one session. Changing
+ends other sessions. People can replace the authenticator or its recovery codes. Sessions can expire after inactivity. People can list live sessions and end one or all local sessions. Changing
 the password ends all sessions. PostgreSQL stores credentials and session
 digests. People can confirm their mailbox by email. Apps can enable
 password recovery for confirmed addresses. A reset ends all sessions
@@ -46,10 +46,11 @@ ten minutes by default. Signup counts. Apps can set a different interval.
 After that interval, people prove an existing credential and meet the current
 factor policy for each change. A change to the authenticator ends the interval.
 
-Apps can enable display names and profile pictures. People can edit or
-clear either field. A new provider account can start with a name from
-the provider. The app decides who can see each picture and includes
-profile data in its own exports.
+Apps can enable independent first, last and display names and a private
+profile picture. People can edit or clear each field. Trusted adapters can
+supply initial names and a picture on verified signup. Later sign-ins leave
+edits intact. The app controls picture access, exports and the account
+links shown for linked providers.
 
 An app can register mobile clients for a user-selected HTTPS server.
 After full system-browser sign-in the person confirms the client and account.

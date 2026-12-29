@@ -42,6 +42,30 @@ expiry rules with a five-minute deadline. In direct mode only a match on provide
 and browser proof consumes the attempt and clears the cookie, even on
 denial or exchange failure.
 
+## List and end local sessions
+
+GET `/v1/sessions?limit=10` with the session cookie. ListSessions checks
+admission and reads the caller and live sessions in one snapshot. Polling
+leaves idle deadlines unchanged. Each item shows UTC creation, last use
+(creation until first recorded use), absolute expiry and whether it is the
+caller. The list excludes revoked, expired and idle sessions.
+
+Use 1 to 64 items per page (default 64). Send the opaque next_cursor as
+cursor until empty. Creation time and a stable tie breaker determine newest
+first order. Touching a session leaves its position unchanged. Each request
+gets a new snapshot. A malformed or foreign cursor returns 400 invalid.
+A missing or dead session returns 401 unauthorized. Admission or proof
+failure returns 403 forbidden.
+
+POST `/v1/sessions/logout-all` without a body. Send the trusted Origin,
+session and CSRF cookies and matching X-CSRF-Token. LogoutAll rechecks the
+caller under lock, then revokes all local sessions for that account.
+Access tokens, refresh tokens and pending mobile codes stop working. HTTP
+204 clears both cookies. API keys and provider sessions remain usable.
+DELETE `/v1/sessions/current` still ends one session. Neither operation
+accepts a bearer key as proof. Custom stores implement SessionManagementStore
+for listing and logout-all. Missing capabilities return ErrInvalid.
+
 ## Password sign-in on localhost
 
 For an app at `http://localhost:3000`, mount the handler returned by
@@ -147,7 +171,7 @@ grants. New tables need explicit grants. Avoid blanket default privileges.
    and check that you can restore it. Verify the migration owner, history
    and library tables against [move.sql](move.sql). An accounts table
    alone proves nothing. Run the package function Migrate in public to
-   restore any pending rollback and upgrade to version 20261229170005.
+   restore any pending rollback and upgrade to version 20261229174612.
 2. As the owner, run `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` from
    the repository root. The transaction requires a free destination.
    It checks owners, columns and history, moves the listed tables with
@@ -362,27 +386,32 @@ microsoft_identity_imports.
 
 | Step | Tables | Default rollback schema | Rollback for public |
 | --- | --- | --- | --- |
-| 1 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
-| 2 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
-| 3 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
-| 4 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 5 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 6 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 7 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 8 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 9 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 10 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 11 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 12 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 13 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 14 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 15 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 16 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 17 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 18 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 19 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | account_profiles (first_name, last_name), oidc_returns (seed fields) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
+| 2 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
+| 3 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
+| 4 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 5 | Deletion links in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 6 | Scoped and server rows of the invitation tables | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 7 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 8 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 9 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 10 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 11 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 12 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 13 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 14 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 15 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 16 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 17 | oidc_identities and oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 18 | Passkey tables | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 19 | TOTP tables | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 20 | Foundation tables | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
-Step 5 moves only invitations that have a scope or no issuer, with their
+Step 1 sets aside populated fields by row UUID. Migrate restores only
+surviving rows. It fails if the saved fields no longer satisfy the checks.
+Keep the backup intact while resolving a conflict.
+
+Step 6 moves only invitations that have a scope or no issuer, with their
 acceptances and flows. Your other invitations stay usable. Migrate restores
 the rows. If their issuer or recipient was erased in the meantime, that
 reference is empty afterwards.
@@ -721,7 +750,7 @@ Existing users still accept each invitation. With `invitation_only`, open
 an invitation before requesting the email link.
 
 Pause traffic and workers. Run Migrate and apply [the grants](serve.sql).
-Reserve the three tables and the rollback schemas in rows 4 and 5 of
+Reserve the three tables and the rollback schemas in rows 5 and 6 of
 the rollback table. Upgrade every replica before restricting signup or sending
 links. Older replicas can still create accounts or miss deletion cleanup.
 Stop traffic and workers before rollback. Restore with Migrate and apply
@@ -1243,7 +1272,7 @@ version. Older replicas disable the account without a link.
    account_mail_tokens, and reserve ag_rb_accounts_go_20261229002500.
 4. Upgrade every replica and worker, then allow deletion traffic again.
 
-To go back, stop traffic and workers and call Rollback through step 4. That step moves
+To go back, stop traffic and workers and call Rollback through step 5. That step moves
 live deletion links into the restricted schema, and the next Migrate makes
 them valid again with their old expiry. Keep traffic stopped from Rollback
 until Migrate. The old version cannot remove a link that is set aside, so the
@@ -1304,21 +1333,25 @@ remove the app in their Apple account settings.
 ## Enable profiles
 
 1. Reserve accounts_go.account_profiles and ag_rb_accounts_go_20261228134532.
-   Run Migrate before enabling profiles. Existing accounts keep their data.
+   Reserve ag_rb_accounts_go_20261229174612 for the new fields.
+   Run Migrate before deploying new writers. Existing profiles keep their data.
    Stop traffic and cleanup workers throughout rollback and restore.
 2. Keep the service returned by WithProfiles. Pass a policy that checks the
    viewer against the target UUID on every picture request. The
    [example](../examples/basic/main.go) allows only the owner.
-   Redirect login skips the profile scope and leaves the name unset.
+   Built-in redirect login skips the profile scope and leaves the name unset.
    Direct OIDC login requests the profile scope when discovery lists it,
    except for Apple. This can prompt for consent. Only a new account takes
    a valid name from the verified ID token. Later logins and links leave
-   the name alone. The library ignores provider pictures.
+   the name alone. The library never fetches provider pictures.
 3. Read `/v1/accounts/current/profile` under your mount point with the session
-   cookie. Render the name as text. For null, show the full email address,
-   including the domain. Profile.Label implements this fallback.
+   cookie. Render Profile.Label as text. It uses display_name, then the
+   available first_name and last_name joined with a space, then full email.
 4. Send `{"display_name":"Ada"}` as JSON by PUT to the same URL.
-   Send `{"display_name":null}` to clear it. For each write send the trusted
+   Send `{"display_name":null,"first_name":"Ada","last_name":"Lovelace"}`
+   to clear the display name and set both structured names. Supply at least
+   one field. Omission preserves a value. Duplicate and unknown keys fail
+   the whole update. For each write send the trusted
    Origin, both cookies and the CSRF cookie value in `X-CSRF-Token`.
 5. PUT raw image bytes to the profile URL plus `/picture` with the matching
    media type from the [contract](../api/openapi.yaml). DELETE there to clear
@@ -1330,11 +1363,15 @@ remove the app in their Apple account settings.
    Limit concurrent picture uploads in the app. Decoding one image can
    use more than 100 MiB of memory.
 6. Authorize the app's export before calling ExportProfile with the UUID.
-   Include DisplayName and JPEG from that single read. Disabled accounts
+   Include FirstName, LastName, DisplayName and JPEG from that single read. Disabled accounts
    disappear from reads immediately. Final cleanup deletes the profile.
 
-Implement ProfileStore for custom storage. Lock the active account and then
-the session. Check owner, expiry and revocation under lock. Update only the
+Implement ProfileStore for custom storage. SetDisplayName and display-only
+requests still call SaveDisplayName. For structured edits implement
+ProfileUpdateStore.SaveProfile. UpdateProfile uses a Set flag per field.
+A set flag with a nil pointer clears the value. Missing support returns
+ErrInvalid. Lock the active account and then
+the session. Check owner, absolute and idle expiry and revocation under lock. Update only the
 requested fields and return the resulting profile in the same transaction.
 Match the active target and current version before returning any bytes.
 With OIDC, implement ProfileIdentityStore to commit a new account, optional
@@ -1343,14 +1380,53 @@ name, identity and session together.
 For imports, leave absent names unset. Run ValidateDisplayName before
 inserting a supplied name. It rejects controls before trimming and accepts
 1 to 100 Unicode code points after trimming. Inside the account transaction,
-bind a new UUIDv7, the account UUID, the validated name and the import time
+bind a new UUIDv7, the account UUID, three nullable names and the import time
 to this statement. Abort the transaction on error.
 
 ```sql
 INSERT INTO accounts_go.account_profiles
-    (id, account_id, display_name, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $4);
+    (id, account_id, display_name, first_name, last_name, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $6);
 ```
+
+### Provision a profile from a trusted adapter
+
+1. Verify the provider, token, browser binding and address. Set EmailVerified
+   explicitly. FinishReturn stores ProfileSeed only for a ready login with
+   verified email. Keep these claims out of logs and client responses.
+   Each invalid optional field is dropped separately.
+2. Use FindReturn while live. Check browser, state and provider configuration.
+   Commit TakeReturn before account work, including any callback. A failure
+   requires a fresh login. Expired and spent results cannot be redeemed.
+3. Check identity ownership, signup policy and admission independently of
+   profile claims. For an existing identity, use normal login. Never seed on
+   linking, proof or a race fallback.
+4. Approve a non-secret picture source independently before fetching any
+   bytes. Restrict redirects and destinations, time and size in the adapter.
+   Pass optional image media type and reader to PrepareProfileSeed before
+   taking locks. It normalizes the picture like an upload and creates a
+   private UUIDv7 version. Missing or invalid images leave it unset. GivenName
+   and FamilyName fill the structured fields. Name stays unsplit.
+5. For a new account call SeedIdentityStore.CreateIdentityWithSeed with the
+   prepared profile. Its optional callback receives context, pgx.Tx and the
+   new Account. Use that transaction for database work only. Hook or uniqueness
+   failure rolls back account, identity, profile, full sign-in and session.
+   After a race recheck ownership and admission before any normal login.
+
+Configure WithProviderAccountURLs with exact issuer keys and static account
+destinations. It copies the map. ProviderAccountURL works without discovery.
+Only the concrete linked issuer supplies account_url, including for Microsoft
+tenants. An absent mapping omits the field. Picture references and account
+destinations require HTTPS and a host, at most 2048 bytes, without credentials,
+query or fragment. URL validation alone cannot establish trust.
+
+### Upgrade Go callers
+
+Use keyed literals for Profile, ProfileExport, OIDCReturn and generated
+profile and linked identity types. Their new fields change positional
+literals. Regenerate HTTP bindings and implement ListSessions and LogoutAll
+on generated servers. Existing store interfaces and display-only requests
+remain supported. No new provider scope is required.
 
 ## Mobile sessions
 
@@ -1362,7 +1438,7 @@ trusted certificate and refuse redirects on credential requests.
    Stop traffic and workers, run Migrate through 20261229170005 and apply
    [serve.sql](serve.sql). Upgrade all replicas before enabling the routes.
    Existing browser sessions remain usable. For rollback, stop traffic and
-   workers through the next Migrate. Step 1 moves both tables with their
+   workers through the next Migrate. Step 2 moves both tables with their
    indexes and foreign keys to the private schema in the rollback table.
    Check its ownership and grants. Recheck serving grants after restore.
 2. Keep the copy from `s.WithMobileClients(map[string][]string{"my-wishes": {callback}})`.
@@ -1417,6 +1493,7 @@ Keep only digests, including spent refresh digests through family expiry.
 For bearer profile writes, also implement MobileProfileStore. Without it,
 the service rejects these writes with 401. Return a separate ProfileWriter
 for each request. Keep the access digest and idle timeout with that writer.
+For structured names, the writer must also implement ProfileUpdateStore.
 After locking the account and session, lock the matching token generation
 in that session. Read the clock under lock. Reject a missing, rotated or
 expired token, an expired or revoked session and a reached idle limit with

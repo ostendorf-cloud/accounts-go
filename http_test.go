@@ -1709,6 +1709,7 @@ func TestHTTPRouteGuards(t *testing.T) {
 		"/v1/sign-in-methods":        `"passkey":true`,
 		account + "/sign-in-methods": `"totp_enabled":true`,
 		current:                      g.Account.ID.String(),
+		"/v1/sessions":               `"current":true`,
 		account + "/api-keys":        k.Key.ID.String(),
 		account + "/passkeys":        encodeID(f.id),
 		account + "/deletion":        `"pending":false`,
@@ -1804,7 +1805,7 @@ func TestHTTPRouteGuards(t *testing.T) {
 				for _, origins := range [][]string{nil, {origin, origin}, {"https://other.example.org"}} {
 					request(t, method, path, origins, g.Token, g.CSRF, g.CSRF, 403, `"code":"forbidden"`)
 				}
-				if path == "/v1/invitations" || path == "/v1/invitations/accept" || path == "/v1/invitations/{id}" || path == current || strings.HasPrefix(path, account+"/") {
+				if path == "/v1/invitations" || path == "/v1/invitations/accept" || path == "/v1/invitations/{id}" || path == current || path == "/v1/sessions/logout-all" || strings.HasPrefix(path, account+"/") {
 					wrong := session.New()
 					for _, proof := range [][2]string{{"", g.CSRF}, {g.CSRF, ""}, {g.CSRF, wrong}, {wrong, wrong}} {
 						request(t, method, path, []string{appOrigin}, g.Token, proof[0], proof[1], 403, `"code":"forbidden"`)
@@ -1872,7 +1873,7 @@ func (f *profileFixture) ReadPicture(_ context.Context, id, v uuid.UUID) ([]byte
 
 func (f *profileFixture) ExportProfile(ctx context.Context, id uuid.UUID) (ProfileExport, error) {
 	p, err := f.ReadProfile(ctx, id)
-	return ProfileExport{p.DisplayName, f.data}, err
+	return ProfileExport{DisplayName: p.DisplayName, JPEG: f.data}, err
 }
 
 func (f *profileFixture) SaveDisplayName(ctx context.Context, c Credential, _ [32]byte, _ Clock, n *string) (Profile, error) {
@@ -1951,7 +1952,7 @@ func TestProfileHTTP(t *testing.T) {
 	if !strings.Contains(first.Body.String(), `"display_name":null`) || !strings.Contains(first.Body.String(), `"picture_version":null`) {
 		t.Fatal("missing null fields")
 	}
-	for _, bad := range []string{"{}", `{"display_name":null,"display_name":"a"}`, `{"display_name":"\t "}`, `{"display_name":"\ud800"}`, "{\"display_name\":\"\xff\"}"} {
+	for _, bad := range []string{"{}", `{"first_name":"Ada"}`, `{"first_name":false}`, `{"LAST_NAME":null}`, `{"last_name":null,"last_name":"a"}`, `{"display_name":null,"display_name":"a"}`, `{"display_name":"\t "}`, `{"display_name":"\ud800"}`, "{\"display_name\":\"\xff\"}"} {
 		request(owner, "PUT", path, []byte(bad), 400)
 	}
 	request(owner, "PUT", path, []byte(`{"display_name":" Ada "}`), 200)
@@ -2761,6 +2762,42 @@ func TestMobileHTTP(t *testing.T) {
 	expectError(t, err, ErrUnauthorized)
 }
 
+func TestMobileNameRotation(t *testing.T) {
+	base, _, g, _ := passkeySetup(t)
+	s, err := mobileService(t, base).WithProfiles(selfOnly)
+	must(t, err)
+	pair := mobileIssue(t, s, g)
+	headers := bearerHeaders(pair.AccessToken)
+	var profile api.Profile
+	mobileCall(t, s, "PUT", mobileProfile, headers, map[string]string{"first_name": "Ada", "last_name": "Byron"}, 200, "", &profile)
+	if profile.FirstName == nil || *profile.FirstName != "Ada" || profile.LastName == nil || *profile.LastName != "Byron" {
+		t.Fatal("missing structured names")
+	}
+
+	// Rotate after admission but before the writer locks the session.
+	r := httptest.NewRequest("PUT", mobileProfile, nil)
+	r.Header = headers
+	hash, ok := bearerDigest(r)
+	if !ok {
+		t.Fatal("invalid access digest")
+	}
+	ctx := context.WithValue(t.Context(), mobileWriteKey{}, mobileWrite{hash, s.cfg.IdleTimeout})
+	auth := func(context.Context) (Credential, [32]byte, error) {
+		m, err := s.mobileAccess(r)
+		must(t, err)
+		mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}, 200, "", nil)
+		return m.Credential, m.SessionHash, nil
+	}
+	_, err = s.updateProfile(ctx, auth, ProfileUpdate{SetFirstName: true})
+	expectError(t, err, ErrUnauthorized)
+	mobileCall(t, s, "PUT", mobileProfile, headers, map[string]string{"first_name": "Grace"}, 401, "unauthorized", nil)
+	p, err := s.Profile(t.Context(), g.Token)
+	must(t, err)
+	if p.FirstName == nil || *p.FirstName != "Ada" {
+		t.Fatal("retired generation changed the name")
+	}
+}
+
 func TestMobilePictureRotation(t *testing.T) {
 	base, _, g, _ := passkeySetup(t)
 	s, err := mobileService(t, base).WithProfiles(selfOnly)
@@ -2814,4 +2851,150 @@ func TestMobileLogoutAfterAdmissionWithdrawal(t *testing.T) {
 	// Restore admission to distinguish revocation from a policy refusal.
 	mobileCall(t, s, "GET", mobileCurrent, access, nil, 401, "unauthorized", nil)
 	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
+}
+
+func TestSessionManagementHTTP(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := config(NewPostgres(database(t)))
+	cfg.IdleTimeout = 10 * time.Minute
+	s, err := New(cfg)
+	must(t, err)
+	s, err = s.WithAPIKeys(keyPolicy())
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	key, err := s.CreateAPIKey(ctx, g.Token, g.CSRF, "demo", "read", nil, CredentialProof{})
+	must(t, err)
+	second, err := s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
+	other, err := s.Signup(ctx, "other@example.org", factorPassword)
+	must(t, err)
+	s = mobileService(t, s)
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	const path = "/v1/sessions"
+	const logout = path + "/logout-all"
+	request := func(method, url, token, origin, csrf string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, url, nil)
+		if token == "" {
+			r.Header.Set("Authorization", "Bearer "+key.Secret())
+		}
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-CSRF-Token", csrf)
+		if token != "" {
+			r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: token})
+		}
+		r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: g.CSRF})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("%s got %d want %d", url, w.Code, status)
+		}
+		return w
+	}
+	request("GET", path, "", "", "", 401)
+	request("POST", logout, "", appOrigin, g.CSRF, 401)
+	request("POST", logout, g.Token, "https://other.example.org", g.CSRF, 403)
+	request("POST", logout, g.Token, appOrigin, "bad", 403)
+	for _, q := range []string{"limit=0", "limit=65", "cursor=bad", "limit=1&limit=2"} {
+		request("GET", path+"?"+q, g.Token, "", "", 400)
+	}
+	var page SessionPage
+	first := request("GET", path+"?limit=1", g.Token, "", "", 200)
+	must(t, json.Unmarshal(first.Body.Bytes(), &page))
+	if len(page.Items) != 1 || page.NextCursor == "" || !page.Items[0].CreatedAt.Equal(page.Items[0].LastUsedAt) {
+		t.Fatal("first page")
+	}
+	next := path + "?cursor=" + page.NextCursor
+	request("GET", next, other.Token, "", "", 400)
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(time.Minute)
+	_, err = s.Current(ctx, second.Token)
+	must(t, err)
+	var rest SessionPage
+	must(t, json.Unmarshal(request("GET", next, g.Token, "", "", 200).Body.Bytes(), &rest))
+	if len(rest.Items) != 1 || rest.NextCursor != "" || rest.Items[0].Current == page.Items[0].Current {
+		t.Fatal("unstable session page")
+	}
+	pair := mobileIssue(t, s, g)
+	pending := mobileCode(t, s, g)
+	access := bearerHeaders(pair.AccessToken)
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 200, "", nil)
+	mobileCall(t, s, "GET", path, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", logout, access, nil, 401, "unauthorized", nil)
+	cleared := request("POST", logout, g.Token, appOrigin, g.CSRF, 204)
+	if len(cleared.Header().Values("Set-Cookie")) != 2 {
+		t.Fatal("missing cookies")
+	}
+	for _, v := range cleared.Header().Values("Set-Cookie") {
+		if !strings.Contains(v, "Max-Age=0") {
+			t.Fatal("cookie retained")
+		}
+	}
+	for _, token := range []string{g.Token, second.Token} {
+		request("GET", path, token, "", "", 401)
+	}
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}, 400, "invalid_grant", nil)
+	mobileCall(t, s, "POST", mobileTokens, nil, pending, 400, "invalid_grant", nil)
+	request("GET", path, other.Token, "", "", 200)
+	_, err = s.VerifyAPIKey(ctx, key.Secret(), "mcp", "read")
+	must(t, err)
+}
+
+func TestProfileNamesHTTP(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, err := New(config(NewPostgres(database(t))))
+	must(t, err)
+	s, err = s.WithProfiles(selfOnly)
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	put := func(body string, status int) api.Profile {
+		t.Helper()
+		r := httptest.NewRequest("PUT", "/v1/accounts/current/profile", strings.NewReader(body))
+		r.Header.Set("Origin", appOrigin)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-CSRF-Token", g.CSRF)
+		r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: g.Token})
+		r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: g.CSRF})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("profile status %d want %d", w.Code, status)
+		}
+		var result api.Profile
+		if status == 200 {
+			must(t, json.Unmarshal(w.Body.Bytes(), &result))
+		}
+		return result
+	}
+	edge := put(`{"first_name":"-Ada","last_name":"Byron-"}`, 200)
+	if *edge.FirstName != "-Ada" || *edge.LastName != "Byron-" {
+		t.Fatal("lost boundary hyphens")
+	}
+	put(`{"first_name":" Ada ","last_name":"Lovelace"}`, 200)
+	for _, bad := range []string{`{"first_name":"lost","last_name":" "}`, `{"first_name":true}`, `{"last_name":[]}`, `{"first_name":null,"first_name":"A"}`, `{"display_name":null,"Name":"ignored"}`} {
+		put(bad, 400)
+	}
+	p := put(`{"display_name":"Countess"}`, 200)
+	if *p.FirstName != "Ada" || *p.LastName != "Lovelace" || *p.DisplayName != "Countess" {
+		t.Fatal("old client lost fields")
+	}
+	put(`{"display_name":null,"last_name":" Byron "}`, 200)
+	profile, err := s.Profile(ctx, g.Token)
+	must(t, err)
+	if profile.Label() != "Ada Byron" {
+		t.Fatal("structured fallback")
+	}
+	put(`{"first_name":null}`, 200)
+	export, err := s.ExportProfile(ctx, g.Account.ID)
+	must(t, err)
+	if export.FirstName != nil || export.DisplayName != nil || *export.LastName != "Byron" {
+		t.Fatal("wrong export")
+	}
 }

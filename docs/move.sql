@@ -18,7 +18,7 @@ DECLARE
         "mobile_authorizations": "challenge bytea!,client_id text!,code_hash bytea!,created_at timestamptz!,expires_at timestamptz!,id uuid!,redirect_uri text!,session_id uuid!,updated_at timestamptz!",
         "mobile_tokens": "access_expires_at timestamptz!,access_hash bytea!,client_id text!,created_at timestamptz!,expires_at timestamptz!,id uuid!,refresh_hash bytea!,rotated_at timestamptz,session_id uuid!,updated_at timestamptz!",
         "account_mail_tokens": "account_id uuid!,created_at timestamptz!,email_key text!,expires_at timestamptz!,purpose text!,token_hash bytea!",
-        "account_profiles": "account_id uuid!,created_at timestamptz!,display_name text,id uuid!,picture bytea,picture_version uuid,updated_at timestamptz!",
+        "account_profiles": "account_id uuid!,created_at timestamptz!,display_name text,first_name text,id uuid!,last_name text,picture bytea,picture_version uuid,updated_at timestamptz!",
         "accounts": "created_at timestamptz!,deleted_at timestamptz,email text!,email_key text!,email_verified_at timestamptz,id uuid!,password_hash text,updated_at timestamptz!",
         "accounts_go_version": "id int4!,is_applied bool!,tstamp timestamp!,version_id int8!",
         "api_keys": "account_id uuid!,created_at timestamptz!,expires_at timestamptz,id uuid!,last_used_at timestamptz,name text!,revoked_at timestamptz,scope text!,token_hash bytea!,updated_at timestamptz!",
@@ -32,7 +32,7 @@ DECLARE
         "oidc_attempts": "account_id uuid,browser_hash bytea!,client_id text!,config_hash bytea!,created_at timestamptz!,expires_at timestamptz!,issuer text!,kind text!,method text!,nonce_hash bytea!,provider_id text!,redirect_uri text!,session_id uuid,state_hash bytea!,verifier text",
         "oidc_identities": "account_id uuid!,created_at timestamptz!,issuer text!,subject text!",
         "oidc_identity_emails": "created_at timestamptz!,email text!,id uuid!,issuer text!,subject text!,updated_at timestamptz!",
-        "oidc_returns": "account_id uuid,browser_hash bytea!,config_hash bytea!,created_at timestamptz!,deadline timestamptz!,email text,email_verified bool!,expires_at timestamptz!,id uuid!,issuer text,kind text!,landing_path text!,operation text,phase text!,provider_id text!,refresh_ciphertext bytea,refresh_key_version text,session_hash bytea,session_id uuid,state_hash bytea!,subject text,updated_at timestamptz!",
+        "oidc_returns": "account_id uuid,browser_hash bytea!,config_hash bytea!,created_at timestamptz!,deadline timestamptz!,email text,email_verified bool!,expires_at timestamptz!,id uuid!,issuer text,kind text!,landing_path text!,operation text,phase text!,provider_id text!,refresh_ciphertext bytea,refresh_key_version text,seed_family_name text,seed_given_name text,seed_name text,seed_picture_url text,session_hash bytea,session_id uuid,state_hash bytea!,subject text,updated_at timestamptz!",
         "passkey_ceremonies": "account_id uuid,browser_hash bytea!,created_at timestamptz!,expires_at timestamptz!,kind text!,origin text!,rp_id text!,session_data jsonb!,session_id uuid",
         "passkey_credentials": "aaguid bytea!,account_id uuid!,attestation_type text!,backup_eligible bool!,backup_state bool!,created_at timestamptz!,credential_id bytea!,public_key bytea!,sign_count int8!,transports _text!,updated_at timestamptz!,uv_initialized bool!",
         "sessions": "account_id uuid!,created_at timestamptz!,csrf_hash bytea!,expires_at timestamptz!,id uuid!,last_used_at timestamptz,revoked_at timestamptz,token_hash bytea!,updated_at timestamptz!",
@@ -61,7 +61,7 @@ BEGIN
     END LOOP;
 
     IF (SELECT array_agg(version_id ORDER BY version_id) FROM public.accounts_go_version)
-       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228140000, 20261228154000, 20261228183904, 20261229000500, 20261229002500, 20261229011000, 20261229015000, 20261229170005]::bigint[]
+       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228140000, 20261228154000, 20261228183904, 20261229000500, 20261229002500, 20261229011000, 20261229015000, 20261229170005, 20261229174612]::bigint[]
        OR EXISTS (SELECT FROM public.accounts_go_version WHERE NOT is_applied) THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;

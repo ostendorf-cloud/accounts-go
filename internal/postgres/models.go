@@ -45,6 +45,8 @@ type AccountProfile struct {
 	PictureVersion pgtype.UUID
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	FirstName      *string
+	LastName       *string
 }
 
 type ApiKey struct {
@@ -245,6 +247,10 @@ type OidcReturn struct {
 	EmailVerified     bool
 	RefreshKeyVersion *string
 	RefreshCiphertext []byte
+	SeedGivenName     *string
+	SeedFamilyName    *string
+	SeedName          *string
+	SeedPictureUrl    *string
 }
 
 type PasskeyCeremony struct {

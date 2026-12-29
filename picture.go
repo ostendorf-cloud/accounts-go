@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 
+	"github.com/google/uuid"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/webp"
 )
@@ -183,4 +184,44 @@ func normalizePicture(b []byte, typ string, config func(io.Reader) (image.Config
 		return nil, ErrPictureLarge
 	}
 	return buf.Bytes(), nil
+}
+
+// PreparedProfile is the private initial profile for a new identity.
+type PreparedProfile struct {
+	ProfileExport  `json:"-"`
+	PictureVersion *uuid.UUID `json:"-"`
+}
+
+func (PreparedProfile) String() string { return "[prepared profile]" }
+
+func cleanSeed(seed ProfileSeed) ProfileSeed {
+	for _, field := range []**string{&seed.GivenName, &seed.FamilyName, &seed.Name} {
+		if *field != nil {
+			value, err := ValidateDisplayName(**field)
+			if err != nil {
+				*field = nil
+			} else {
+				*field = &value
+			}
+		}
+	}
+	if seed.PictureURL != nil && !validDestination(*seed.PictureURL) {
+		seed.PictureURL = nil
+	}
+	return seed
+}
+
+// PrepareProfileSeed normalizes optional claims and image bytes before creation.
+// The caller must approve the source and fetch the image. No URL is fetched here.
+func PrepareProfileSeed(seed ProfileSeed, media string, r io.Reader) PreparedProfile {
+	seed = cleanSeed(seed)
+	p := PreparedProfile{ProfileExport: ProfileExport{FirstName: seed.GivenName, LastName: seed.FamilyName, DisplayName: seed.Name}}
+	if r != nil {
+		if data, err := picture(media, r); err == nil {
+			if version, err := uuid.NewV7(); err == nil {
+				p.JPEG, p.PictureVersion = data, &version
+			}
+		}
+	}
+	return p
 }

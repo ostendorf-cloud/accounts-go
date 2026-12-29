@@ -17,7 +17,7 @@ func profileResult(w http.ResponseWriter, p Profile, err error) {
 		failure(w, err)
 		return
 	}
-	respond(w, 200, api.Profile{AccountId: p.ID, Email: p.Email, DisplayName: p.DisplayName, PictureVersion: p.PictureVersion})
+	respond(w, 200, api.Profile{AccountId: p.ID, Email: p.Email, DisplayName: p.DisplayName, FirstName: p.FirstName, LastName: p.LastName, PictureVersion: p.PictureVersion})
 }
 
 func (a *adapter) GetProfile(w http.ResponseWriter, r *http.Request) {
@@ -32,11 +32,18 @@ func (a *adapter) SetDisplayName(w http.ResponseWriter, r *http.Request, _ api.S
 	}
 	var body api.SetDisplayNameJSONBody
 	var fields map[string]json.RawMessage
-	if !jsontext.Value(raw).IsValid() || json.Unmarshal(raw, &fields) != nil || len(fields) != 1 || fields["display_name"] == nil || json.Unmarshal(raw, &body) != nil {
+	if !jsontext.Value(raw).IsValid() || json.Unmarshal(raw, &fields) != nil || len(fields) == 0 || json.Unmarshal(raw, &body) != nil {
 		failure(w, ErrInvalid)
 		return
 	}
-	p, err := a.service.setDisplayName(r.Context(), a.accountAuth(r), body.DisplayName)
+	for k := range fields {
+		if k != "display_name" && k != "first_name" && k != "last_name" {
+			failure(w, ErrInvalid)
+			return
+		}
+	}
+	u := ProfileUpdate{SetDisplayName: fields["display_name"] != nil, DisplayName: body.DisplayName, SetFirstName: fields["first_name"] != nil, FirstName: body.FirstName, SetLastName: fields["last_name"] != nil, LastName: body.LastName}
+	p, err := a.service.updateProfile(r.Context(), a.accountAuth(r), u)
 	profileResult(w, p, err)
 }
 

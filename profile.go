@@ -16,23 +16,34 @@ import (
 
 // Profile keeps presentation fields separate from authentication responses.
 type Profile struct {
+	FirstName, LastName *string
 	Account
 	DisplayName    *string
 	PictureVersion *uuid.UUID
 }
 
-// Label returns the display name or the entire email address.
+// Label returns the display name, joined structured name or entire email address.
 func (p Profile) Label() string {
 	if p.DisplayName != nil {
 		return *p.DisplayName
+	}
+	var parts []string
+	for _, n := range []*string{p.FirstName, p.LastName} {
+		if n != nil {
+			parts = append(parts, *n)
+		}
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, " ")
 	}
 	return p.Email
 }
 
 // ProfileExport contains the stored values from one snapshot.
 type ProfileExport struct {
-	DisplayName *string
-	JPEG        []byte
+	FirstName, LastName *string
+	DisplayName         *string
+	JPEG                []byte
 }
 
 // ErrPictureMissing hides the distinction between absent and denied pictures.
@@ -108,7 +119,7 @@ func (s *Service) authorizeProfileWrite(ctx context.Context, auth accountAuth) (
 	}
 	m, mobile := ctx.Value(mobileWriteKey{}).(mobileWrite)
 	if !mobile {
-		return c, h, s.profiles, nil
+		return c, h, s.profiles.ProfileStore, nil
 	}
 	if store, ok := s.profiles.ProfileStore.(MobileProfileStore); ok {
 		if writer := store.MobileProfileWriter(m.access, m.idle); writer != nil {
@@ -120,25 +131,52 @@ func (s *Service) authorizeProfileWrite(ctx context.Context, auth accountAuth) (
 
 // SetDisplayName updates the name. A nil name clears it.
 func (s *Service) SetDisplayName(ctx context.Context, token, csrf string, name *string) (Profile, error) {
-	return s.setDisplayName(ctx, s.browserAuth(token, &csrf), name)
+	return s.UpdateProfile(ctx, token, csrf, ProfileUpdate{SetDisplayName: true, DisplayName: name})
 }
 
-func (s *Service) setDisplayName(ctx context.Context, auth accountAuth, name *string) (Profile, error) {
-	if s.profiles == nil {
+// ProfileUpdate preserves absent names. A set flag with a nil value clears the field.
+type ProfileUpdate struct {
+	SetDisplayName, SetFirstName, SetLastName bool
+	DisplayName, FirstName, LastName          *string
+}
+
+// UpdateProfile validates all supplied names before applying any changes.
+func (s *Service) UpdateProfile(ctx context.Context, token, csrf string, u ProfileUpdate) (Profile, error) {
+	return s.updateProfile(ctx, s.browserAuth(token, &csrf), u)
+}
+
+func (s *Service) updateProfile(ctx context.Context, auth accountAuth, u ProfileUpdate) (Profile, error) {
+	if s.profiles == nil || !u.SetFirstName && !u.SetLastName && !u.SetDisplayName {
 		return Profile{}, ErrInvalid
 	}
 	c, h, writer, err := s.authorizeProfileWrite(ctx, auth)
 	if err != nil {
 		return Profile{}, err
 	}
-	if name != nil {
-		value, err := ValidateDisplayName(*name)
-		if err != nil {
-			return Profile{}, err
+	for _, f := range []struct {
+		set   bool
+		value **string
+	}{{u.SetDisplayName, &u.DisplayName}, {u.SetFirstName, &u.FirstName}, {u.SetLastName, &u.LastName}} {
+		if !f.set {
+			*f.value = nil
+			continue
 		}
-		name = &value
+		if *f.value != nil {
+			name, err := ValidateDisplayName(**f.value)
+			if err != nil {
+				return Profile{}, err
+			}
+			*f.value = &name
+		}
 	}
-	return writer.SaveDisplayName(ctx, c, h, s.cfg.Clock, name)
+	if !u.SetFirstName && !u.SetLastName {
+		return writer.SaveDisplayName(ctx, c, h, s.cfg.Clock, u.DisplayName)
+	}
+	store, ok := writer.(ProfileUpdateStore)
+	if !ok {
+		return Profile{}, ErrInvalid
+	}
+	return store.SaveProfile(ctx, c, h, s.cfg.Clock, s.cfg.IdleTimeout, u)
 }
 
 // PutPicture reads a bounded image after authorization and saves a fresh JPEG.
