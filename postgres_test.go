@@ -3098,6 +3098,13 @@ func TestMobileAdmissionRotation(t *testing.T) {
 		t.Fatal("admissions", calls)
 	}
 	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(winner.AccessToken), nil, 401, "unauthorized", nil)
+	pair = mobileIssue(t, s, g)
+	refresh.RefreshToken = pair.RefreshToken
+	denied.cfg.Admit = func(context.Context, Account) bool {
+		s.cfg.Clock.(*clock).now = pair.RefreshExpiresAt
+		return false
+	}
+	mobileCall(t, &denied, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
 }
 
 func TestMobilePruning(t *testing.T) {
