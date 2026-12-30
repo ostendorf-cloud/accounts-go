@@ -101,7 +101,11 @@ var escapeURL = regexp.MustCompile(`[^a-zA-Z0-9!#$%&*+,/:;=?@\[\]_.~-]`)
 
 func address(raw string, logo bool) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && (logo || u.Scheme != "http")) {
+	if err != nil || u.User != nil || (u.Scheme != "https" && (logo || u.Scheme != "http")) {
+		return "", false
+	}
+	// Hostname strips IPv6 brackets, so any remaining brackets are misplaced.
+	if host := u.Hostname(); host == "" || strings.ContainsAny(host, `[]<>"`) {
 		return "", false
 	}
 	if strings.HasSuffix(u.Host, ":") || strings.Contains(raw, "\\") || strings.IndexFunc(raw, unicode.IsSpace) >= 0 || !utf8.ValidString(raw) {

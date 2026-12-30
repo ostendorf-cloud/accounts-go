@@ -82,6 +82,7 @@ func TestActionAddress(t *testing.T) {
 	long := "https://example.com/" + strings.Repeat("abc", 500) + "%2f?a=1&a=2&b=%26#dummy%2B"
 	for _, tc := range []struct{ raw, want string }{
 		{long, long},
+		{"https://[2001:db8::1]:8443/share", "https://[2001:db8::1]:8443/share"},
 		{"http://example.com/ä(a)?b=ü&b='x'#日", "http://example.com/%C3%A4%28a%29?b=%C3%BC&b=%27x%27#%E6%97%A5"},
 	} {
 		b, m := fixture()
@@ -152,7 +153,25 @@ func checkFailure(t *testing.T, b mailrender.Brand, m mailrender.Message, field 
 }
 
 func TestInvalidAddresses(t *testing.T) {
-	for _, raw := range []string{"javascript:private", "/private", "https:///private", "https://:443/private", "https://private@example.com", "https://example.com:99999/private", "https://example.com/private\n", "https://example.com/private%0d", "https://example.com/?private=%00", "https://example.com/#private%7F", "https://example.com/?private=%zz", "https://[private"} {
+	for _, raw := range []string{
+		"javascript:private",
+		"/private",
+		"https:///private",
+		"https://:443/private",
+		"https://private@example.com",
+		"https://example.com:99999/private",
+		"https://example.com/private\n",
+		"https://example.com/private%0d",
+		"https://example.com/?private=%00",
+		"https://example.com/#private%7F",
+		"https://example.com/?private=%zz",
+		"https://[private",
+		"https://example.com]/private",
+		"https://exam[ple.com/private",
+		"https://exam<ple.com/private",
+		"https://exam>ple.com/private",
+		"https://exam\"ple.com/private",
+	} {
 		b, m := fixture()
 		m.Action.URL = raw
 		checkFailure(t, b, m, "action URL")
