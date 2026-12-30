@@ -6,6 +6,7 @@ package mailrender
 
 import (
 	"errors"
+	"fmt"
 	"html/template"
 	"math"
 	"net/url"
@@ -16,7 +17,7 @@ import (
 	"unicode/utf8"
 )
 
-// Brand identifies the sender. LogoURL must be a caller-trusted HTTPS asset.
+// Brand identifies the sender. LogoURL must be a caller-trusted white mark served over HTTPS.
 // Accent is a #RRGGBB color. Operator and LegalLinks are independently optional.
 type Brand struct {
 	Name, LogoURL, Accent, Operator string
@@ -26,12 +27,17 @@ type Brand struct {
 // Link pairs a plain text label with an absolute HTTP or HTTPS address.
 type Link struct{ Label, URL string }
 
+// Fact is one localized row of the optional details table.
+type Fact struct{ Label, Value string }
+
 // Message holds one localized email. Supply a language tag, a short heading,
-// at least one paragraph, one action and instructions for using the fallback
-// address. Notes can include expiry dates and safety advice in reading order.
+// at least one paragraph, one action and a short fallback link label.
+// Facts appear in order before the action. Notes can include expiry
+// dates and safety advice in reading order.
 type Message struct {
 	Language, Heading string
 	Paragraphs        []string
+	Facts             []Fact
 	Action            Link
 	Fallback          string
 	Notes             []string
@@ -60,6 +66,11 @@ func Render(brand Brand, message Message) (htmlBody, textBody string, err error)
 			return "", "", errors.New("mailrender: empty paragraph")
 		}
 	}
+	for _, fact := range message.Facts {
+		if strings.TrimSpace(fact.Label) == "" || strings.TrimSpace(fact.Value) == "" {
+			return "", "", errors.New("mailrender: missing fact label or value")
+		}
+	}
 	if !color.MatchString(brand.Accent) {
 		return "", "", errors.New("mailrender: invalid accent")
 	}
@@ -85,8 +96,8 @@ func Render(brand Brand, message Message) (htmlBody, textBody string, err error)
 	data := struct {
 		Brand
 		Message
-		Foreground string
-	}{brand, message, foreground(brand.Accent)}
+		Background, Tint string
+	}{brand, message, background(brand.Accent), tint(brand.Accent)}
 	if err := layout.Execute(&body, data); err != nil {
 		return "", "", errors.New("mailrender: cannot render email")
 	}
@@ -123,21 +134,30 @@ func address(raw string, logo bool) (string, bool) {
 	return escapeURL.ReplaceAllStringFunc(raw, url.QueryEscape), true
 }
 
-// Choose the larger WCAG contrast ratio using linearized sRGB channels.
-func foreground(accent string) string {
-	channel := func(start int) float64 {
-		n, _ := strconv.ParseUint(accent[start:start+2], 16, 8)
+// Reduce all channels together until white text reaches WCAG AA contrast.
+func background(accent string) string {
+	r, g, b := channels(accent)
+	linear := func(n int) float64 {
 		v := float64(n) / 255
 		if v <= 0.04045 {
 			return v / 12.92
 		}
 		return math.Pow((v+0.055)/1.055, 2.4)
 	}
-	luminance := 0.2126*channel(1) + 0.7152*channel(3) + 0.0722*channel(5)
-	if 1.05/(luminance+0.05) > (luminance+0.05)/0.05 {
-		return "#ffffff"
+	for 1.05/(0.05+0.2126*linear(r)+0.7152*linear(g)+0.0722*linear(b)) < 4.5 {
+		r, g, b = r*95/100, g*95/100, b*95/100
 	}
-	return "#000000"
+	return fmt.Sprintf("#%02x%02x%02x", r, g, b)
+}
+
+func channels(accent string) (int, int, int) {
+	n, _ := strconv.ParseUint(accent[1:], 16, 24)
+	return int(n >> 16), int(n >> 8 & 255), int(n & 255)
+}
+
+func tint(accent string) string {
+	r, g, b := channels(accent)
+	return fmt.Sprintf("#%02x%02x%02x", 160+r*95/255, 160+g*95/255, 160+b*95/255)
 }
 
 func plain(b Brand, m Message) string {
@@ -147,6 +167,12 @@ func plain(b Brand, m Message) string {
 	block(m.Heading)
 	for _, p := range m.Paragraphs {
 		block(p)
+	}
+	for _, fact := range m.Facts {
+		out.WriteString(fact.Label + ": " + fact.Value + "\n")
+	}
+	if len(m.Facts) > 0 {
+		out.WriteByte('\n')
 	}
 	block(m.Action.Label + "\n" + m.Fallback + "\n" + m.Action.URL)
 	for _, note := range m.Notes {
@@ -170,31 +196,42 @@ var layout = template.Must(template.New("mail").Parse(`<!doctype html>
 <title>{{.Heading}}</title>
 <style>
 @media (prefers-color-scheme: dark) {
-  .page { background:#10141c !important }
-  .card { background:#1c2330 !important; color:#f4f6fb !important }
-  .secondary { color:#c4cdda !important; border-color:#394456 !important }
-  .link { color:#a8cdff !important }
+  .page { background:#0e110a !important }
+  .card { background:#1a1f13 !important; color:#eff3e6 !important }
+  .facts { background:#242b19 !important; color:#eff3e6 !important }
+  .secondary { color:#a9b29b !important }
+  .rule { border-color:#323a26 !important }
+  .button { background-color:{{.Tint}} !important; color:#171c06 !important }
+  .link { color:{{.Tint}} !important }
 }
 </style>
 </head>
-<body class="page" style="margin:0;background:#f2f5f9">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="page" style="background:#f2f5f9;table-layout:fixed">
+<body class="page" style="margin:0;background:#eef1ea">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="page" style="background:#eef1ea;table-layout:fixed">
 <tr><td align="center" style="padding:28px 12px">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;table-layout:fixed">
-<tr><td class="card" style="padding:32px 7%;background:#ffffff;color:#192333;border-radius:16px;font:16px/1.6 system-ui,Arial,sans-serif;overflow-wrap:anywhere;word-wrap:break-word">
-<div style="font-size:18px;font-weight:700"><img src="{{.LogoURL}}" alt="" width="36" style="vertical-align:middle;margin-right:10px">{{.Name}}</div>
-<h1 style="font-size:26px;line-height:1.25;margin:28px 0 16px">{{.Heading}}</h1>
-{{range .Paragraphs}}<p style="margin:0 0 16px">{{.}}</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="card" style="max-width:560px;table-layout:fixed;background:#ffffff;color:#1b2114;border-radius:18px;font:16px/1.55 system-ui,Arial,sans-serif;overflow-wrap:anywhere;word-wrap:break-word">
+<tr><td bgcolor="{{.Background}}" style="padding:30px 6% 34px;border-radius:18px 18px 0 0;background-color:{{.Background}};color:#ffffff;background-image:linear-gradient(120deg,rgba(0,0,0,0),rgba(0,0,0,0.22))">
+<div style="font-size:18px;font-weight:700"><img src="{{.LogoURL}}" alt="{{.Name}}" width="34" aria-hidden="true" style="font-size:0;vertical-align:middle;margin-right:12px">{{.Name}}</div>
+<h1 style="font-size:30px;line-height:1.18;letter-spacing:-0.02em;margin:34px 0 0">{{.Heading}}</h1>
+</td></tr>
+<tr><td style="padding:28px 6%">
+{{range .Paragraphs}}<p style="margin:0 0 22px">{{.}}</p>
 {{end}}
-<a href="{{.Action.URL}}" style="display:inline-block;padding:13px 22px;margin:6px 0 20px;border-radius:8px;background-color:{{.Accent}};color:{{.Foreground}};font-weight:700;text-decoration:none">{{.Action.Label}}</a>
-<p class="secondary" style="margin:0 0 24px;font-size:14px;color:#48576c">{{.Fallback}}<br>
-<a class="link" style="color:#175ca5;word-break:break-all;overflow-wrap:anywhere" href="{{.Action.URL}}">{{.Action.URL}}</a></p>
-{{range .Notes}}<p class="secondary" style="margin:10px 0 0;font-size:14px;color:#48576c">{{.}}</p>
-{{end}}
-{{if or .Operator .LegalLinks}}<div class="secondary" style="border-top:1px solid #dce2eb;margin-top:24px;padding-top:16px;font-size:13px;color:#48576c">
+{{if .Facts}}<table width="100%" cellpadding="0" cellspacing="0" class="facts" style="table-layout:fixed;margin-bottom:22px;background:#f3f6ea;color:#1b2114;border-radius:12px;font:inherit">
+{{range $i, $fact := .Facts}}<tr>
+<th scope="row" align="left" width="38%" class="secondary rule" style="padding:11px 4%;font-weight:400;color:#5c6552;{{if $i}}border-top:1px solid #dfe4d6{{end}}">{{.Label}}</th>
+<td class="rule" style="padding:11px 4%;font-weight:600;{{if $i}}border-top:1px solid #dfe4d6{{end}}">{{.Value}}</td>
+</tr>{{end}}</table>{{end}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed;font:inherit">
+<tr><td class="button" align="center" bgcolor="{{.Background}}" style="background-color:{{.Background}};border-radius:12px;mso-padding-alt:15px 26px">
+<a href="{{.Action.URL}}" class="button" style="display:block;padding:15px 26px;border-radius:12px;background-color:{{.Background}};color:#ffffff;font-weight:700;text-decoration:none">{{.Action.Label}}</a>
+</td></tr></table>
+<p class="secondary" style="margin:18px 0 0;font-size:14.5px;color:#5c6552"><a class="link" style="color:{{.Background}};text-decoration:underline" href="{{.Action.URL}}">{{.Fallback}}</a></p>
+</td></tr>
+{{if or .Notes .Operator .LegalLinks}}<tr><td class="secondary rule" style="border-top:1px solid #dfe4d6;padding:22px 6%;font-size:13.5px;color:#5c6552">
+{{range .Notes}}<p style="margin:0">{{.}}</p>{{end}}
 {{if .Operator}}<div>{{.Operator}}</div>{{end}}
-{{range .LegalLinks}}<a class="link" style="color:#175ca5;margin-right:12px" href="{{.URL}}">{{.Label}}</a> {{end}}
-</div>{{end}}
-</td></tr></table>
-</td></tr></table>
+{{range .LegalLinks}}<a class="link" style="color:{{$.Background}};margin-right:12px;text-decoration:underline" href="{{.URL}}">{{.Label}}</a> {{end}}
+</td></tr>{{end}}
+</table></td></tr></table>
 </body></html>`))

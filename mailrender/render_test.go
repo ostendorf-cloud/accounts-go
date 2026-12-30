@@ -15,22 +15,22 @@ import (
 func fixture() (mailrender.Brand, mailrender.Message) {
 	return mailrender.Brand{Name: "Example", LogoURL: "https://example.com/logo.png", Accent: "#003366"}, mailrender.Message{
 		Language: "en", Heading: "Calendar invitation", Paragraphs: []string{"A calendar was shared.", "Sign in to accept."},
-		Action: mailrender.Link{Label: "View calendar", URL: "https://example.com/share#dummy"}, Fallback: "Or copy this address", Notes: []string{"Expires January 3.", "Ignore unexpected invitations."},
+		Action: mailrender.Link{Label: "View calendar", URL: "https://example.com/share#dummy"}, Fallback: "Open in browser", Notes: []string{"Expires January 3.", "Ignore unexpected invitations."},
 	}
 }
 
 func TestRender(t *testing.T) {
 	b, m := fixture()
-	de := mailrender.Message{Language: "de", Heading: "Einladung", Paragraphs: []string{"Ein Kalender für dich.", "Melde dich an."}, Action: mailrender.Link{Label: "Öffnen", URL: m.Action.URL}, Fallback: "Oder kopiere diesen Link", Notes: []string{"Gültig bis 3. Januar.", "Im Zweifel ignorieren."}}
+	de := mailrender.Message{Language: "de", Heading: "Einladung", Paragraphs: []string{"Ein Kalender für dich.", "Melde dich an."}, Action: mailrender.Link{Label: "Öffnen", URL: m.Action.URL}, Fallback: "Im Browser öffnen", Notes: []string{"Gültig bis 3. Januar.", "Im Zweifel ignorieren."}}
 	for _, tc := range []struct {
-		name, accent, fg, operator string
-		legal                      bool
-		msg                        mailrender.Message
+		name, accent, background, operator string
+		legal                              bool
+		msg                                mailrender.Message
 	}{
-		{"Example", b.Accent, "#ffffff", "", false, m},
-		{"Kalender & Co", "#ffdd00", "#000000", "Beispiel GmbH", true, de},
-		{"Other", "#757575", "#ffffff", "Example Ltd", false, m},
-		{"Test", "#767676", "#000000", "", true, de},
+		{"Example", b.Accent, b.Accent, "", false, m},
+		{"Kalender & Co", "#ffdd00", "#857300", "Beispiel GmbH", true, de},
+		{"Other", "#767676", "#767676", "", false, m},
+		{"Test", "#777777", "#717171", "", true, de},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			brand := b
@@ -46,17 +46,20 @@ func TestRender(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, part := range []string{`lang="` + msg.Language + `"`, `src="` + brand.LogoURL + `"`, `alt=""`, "background-color:" + brand.Accent + ";color:" + tc.fg, "word-break:break-all"} {
+			for _, part := range []string{`lang="` + msg.Language + `"`, `src="` + brand.LogoURL + `"`, `alt="` + html.EscapeString(brand.Name) + `"`, "background-color:" + tc.background + ";color:#ffffff", "display:block", "linear-gradient", "prefers-color-scheme: dark"} {
 				if !strings.Contains(h, part) {
 					t.Errorf("missing %q", part)
 				}
 			}
-			if strings.Contains(h, "border-top:") != (tc.operator != "" || tc.legal) {
+			if strings.Count(h, "background-color:"+tc.background+";color:#ffffff") != 2 || strings.Contains(h, "ZgotmplZ") {
+				t.Error("wrong header or action contrast")
+			}
+			if strings.Contains(h, "border-top:") != (brand.Operator != "" || tc.legal || len(msg.Notes) > 0) {
 				t.Error("wrong footer visibility")
 			}
 			copyParts := []string{brand.Name, msg.Heading}
 			copyParts = append(copyParts, msg.Paragraphs...)
-			copyParts = append(copyParts, msg.Action.Label, msg.Fallback, msg.Action.URL)
+			copyParts = append(copyParts, msg.Action.Label, msg.Fallback)
 			copyParts = append(copyParts, msg.Notes...)
 			copyParts = append(copyParts, brand.Operator)
 			for _, link := range brand.LegalLinks {
@@ -92,9 +95,33 @@ func TestActionAddress(t *testing.T) {
 			t.Fatal(err)
 		}
 		links := regexp.MustCompile(`href="([^"]+)"[^>]*>([^<]+)</a>`).FindAllStringSubmatch(h, -1)
-		if len(links) != 2 || html.UnescapeString(links[0][1]) != tc.want || html.UnescapeString(links[1][1]) != tc.want || html.UnescapeString(links[1][2]) != tc.want || !strings.Contains(p, "\n"+tc.want+"\n") {
+		if len(links) != 2 || html.UnescapeString(links[0][1]) != tc.want || html.UnescapeString(links[1][1]) != tc.want || html.UnescapeString(links[1][2]) != m.Fallback || strings.Count(html.UnescapeString(h), tc.want) != 2 || !strings.Contains(p, "\n"+tc.want+"\n") {
 			t.Errorf("address mismatch for %q", tc.raw)
 		}
+	}
+}
+
+func TestFacts(t *testing.T) {
+	b, m := fixture()
+	h, _, err := mailrender.Render(b, m)
+	if err != nil || strings.Contains(h, `scope="row"`) {
+		t.Fatal("unexpected facts", err)
+	}
+	m.Facts = []mailrender.Fact{{Label: "Calendar", Value: "<Team> & friends"}, {Label: "Expires", Value: "January 3"}}
+	h, p, err := mailrender.Render(b, m)
+	if err != nil || strings.Count(h, `scope="row"`) != 2 || strings.Contains(h, "<Team>") || !strings.Contains(p, "Calendar: <Team> & friends\nExpires: January 3\n\n"+m.Action.Label) {
+		t.Fatal("missing or unsafe facts", err)
+	}
+	for _, part := range []string{m.Paragraphs[0], "Calendar</th>", "&lt;Team&gt; &amp; friends", "Expires</th>", "January 3", m.Action.Label} {
+		_, rest, ok := strings.Cut(h, part)
+		if !ok {
+			t.Fatalf("missing or misplaced %q", part)
+		}
+		h = rest
+	}
+	for _, invalid := range []mailrender.Fact{{Label: " ", Value: "private"}, {Label: "private", Value: " "}} {
+		m.Facts[1] = invalid
+		checkFailure(t, b, m, "fact")
 	}
 }
 
@@ -105,7 +132,7 @@ func TestPlainCopy(t *testing.T) {
 	b.LegalLinks = []mailrender.Link{{Label: input, URL: m.Action.URL}}
 	m.Paragraphs, m.Notes = []string{input}, []string{input}
 	h, p, err := mailrender.Render(b, m)
-	if err != nil || strings.Contains(h, "<script") || strings.Count(html.UnescapeString(h), input) != 9 || strings.Count(p, input) != 8 {
+	if err != nil || strings.Contains(h, "<script") || strings.Count(html.UnescapeString(h), input) != 10 || strings.Count(p, input) != 8 {
 		t.Fatalf("unsafe or lost copy: %v", err)
 	}
 }
@@ -193,7 +220,7 @@ func TestIsolation(t *testing.T) {
 			b.LegalLinks = []mailrender.Link{{Label: "Terms", URL: "https://example.com/(terms)"}}
 			for range 4 {
 				h, p, err := mailrender.Render(b, m)
-				if err != nil || !strings.Contains(h, b.Name) || !strings.HasPrefix(p, b.Name) || strings.Count(h, "Brand-") != 1 || strings.Count(p, "Brand-") != 1 || b.LegalLinks[0].URL != "https://example.com/(terms)" {
+				if err != nil || !strings.Contains(h, b.Name) || !strings.HasPrefix(p, b.Name) || strings.Count(h, "Brand-") != 2 || strings.Count(p, "Brand-") != 1 || b.LegalLinks[0].URL != "https://example.com/(terms)" {
 					t.Fatal("render state leaked")
 				}
 			}
