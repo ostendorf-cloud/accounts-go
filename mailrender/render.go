@@ -93,11 +93,12 @@ func Render(brand Brand, message Message) (htmlBody, textBody string, err error)
 	}
 	brand.LegalLinks = links
 	var body strings.Builder
+	base, highlight := headerColors(brand.Accent)
 	data := struct {
 		Brand
 		Message
-		Background, Tint string
-	}{brand, message, background(brand.Accent), tint(brand.Accent)}
+		Background, Highlight, Tint string
+	}{brand, message, base, highlight, tint(brand.Accent)}
 	if err := layout.Execute(&body, data); err != nil {
 		return "", "", errors.New("mailrender: cannot render email")
 	}
@@ -135,7 +136,7 @@ func address(raw string, logo bool) (string, bool) {
 }
 
 // Reduce all channels together until white text reaches WCAG AA contrast.
-func background(accent string) string {
+func headerColors(accent string) (string, string) {
 	r, g, b := channels(accent)
 	linear := func(n int) float64 {
 		v := float64(n) / 255
@@ -144,10 +145,21 @@ func background(accent string) string {
 		}
 		return math.Pow((v+0.055)/1.055, 2.4)
 	}
-	for 1.05/(0.05+0.2126*linear(r)+0.7152*linear(g)+0.0722*linear(b)) < 4.5 {
+	readable := func(r, g, b int) bool {
+		return 1.05/(0.05+0.2126*linear(r)+0.7152*linear(g)+0.0722*linear(b)) >= 4.5
+	}
+	for !readable(r, g, b) {
 		r, g, b = r*95/100, g*95/100, b*95/100
 	}
-	return fmt.Sprintf("#%02x%02x%02x", r, g, b)
+	base := fmt.Sprintf("#%02x%02x%02x", r, g, b)
+	for scale := 150; scale > 100; scale -= 5 {
+		boost := func(n int) int { return min(255, n*scale/100) }
+		x, y, z := boost(r), boost(g), boost(b)
+		if readable(x, y, z) {
+			return base, fmt.Sprintf("#%02x%02x%02x", x, y, z)
+		}
+	}
+	return base, base
 }
 
 func channels(accent string) (int, int, int) {
@@ -210,7 +222,7 @@ var layout = template.Must(template.New("mail").Parse(`<!doctype html>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="page" style="background:#eef1ea;table-layout:fixed">
 <tr><td align="center" style="padding:28px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="card" style="max-width:560px;table-layout:fixed;background:#ffffff;color:#1b2114;border-radius:18px;font:16px/1.55 system-ui,Arial,sans-serif;overflow-wrap:anywhere;word-wrap:break-word">
-<tr><td bgcolor="{{.Background}}" style="padding:30px 6% 34px;border-radius:18px 18px 0 0;background-color:{{.Background}};color:#ffffff;background-image:linear-gradient(120deg,rgba(0,0,0,0),rgba(0,0,0,0.22))">
+<tr><td bgcolor="{{.Background}}" style="padding:30px 6% 34px;border-radius:18px 18px 0 0;background-color:{{.Background}};color:#ffffff;background-image:linear-gradient(120deg,{{.Background}},{{.Highlight}})">
 <div style="font-size:18px;font-weight:700"><img src="{{.LogoURL}}" alt="{{.Name}}" width="34" aria-hidden="true" style="font-size:0;vertical-align:middle;margin-right:12px">{{.Name}}</div>
 <h1 style="font-size:30px;line-height:1.18;letter-spacing:-0.02em;margin:34px 0 0">{{.Heading}}</h1>
 </td></tr>
@@ -219,7 +231,7 @@ var layout = template.Must(template.New("mail").Parse(`<!doctype html>
 {{end}}
 {{if .Facts}}<table width="100%" cellpadding="0" cellspacing="0" class="facts" style="table-layout:fixed;margin-bottom:22px;background:#f3f6ea;color:#1b2114;border-radius:12px;font:inherit">
 {{range $i, $fact := .Facts}}<tr>
-<th scope="row" align="left" width="38%" class="secondary rule" style="padding:11px 4%;font-weight:400;color:#5c6552;{{if $i}}border-top:1px solid #dfe4d6{{end}}">{{.Label}}</th>
+<th scope="row" align="left" width="38%" class="secondary rule" style="box-sizing:border-box;padding:11px 4%;font-weight:400;color:#5c6552;{{if $i}}border-top:1px solid #dfe4d6{{end}}">{{.Label}}</th>
 <td class="rule" style="padding:11px 4%;font-weight:600;{{if $i}}border-top:1px solid #dfe4d6{{end}}">{{.Value}}</td>
 </tr>{{end}}</table>{{end}}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed;font:inherit">

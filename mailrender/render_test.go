@@ -81,6 +81,21 @@ func TestRender(t *testing.T) {
 	}
 }
 
+func TestHeaderContrast(t *testing.T) {
+	b, m := fixture()
+	for _, tc := range []struct{ accent, start, end string }{
+		{"#003366", "#003366", "#004c99"},
+		{"#ffffff", "#717171", "#767676"},
+	} {
+		b.Accent = tc.accent
+		h, _, err := mailrender.Render(b, m)
+		want := "background-color:" + tc.start + ";color:#ffffff;background-image:linear-gradient(120deg," + tc.start + "," + tc.end + ")"
+		if err != nil || !strings.Contains(h, want) {
+			t.Errorf("missing readable gradient and solid fallback for %s: %v", tc.accent, err)
+		}
+	}
+}
+
 func TestActionAddress(t *testing.T) {
 	long := "https://example.com/" + strings.Repeat("abc", 500) + "%2f?a=1&a=2&b=%26#dummy%2B"
 	for _, tc := range []struct{ raw, want string }{
