@@ -465,6 +465,19 @@ func (s *Service) LogoutAll(ctx context.Context, token, csrf string) error {
 	return store.RevokeSessions(ctx, c, h, s.cfg.Clock, s.cfg.IdleTimeout)
 }
 
+// LogoutOthers ends other browser and phone sessions, keeping the caller and API keys.
+func (s *Service) LogoutOthers(ctx context.Context, token, csrf string) error {
+	store, ok := s.cfg.Store.(LogoutOthersStore)
+	if !ok {
+		return ErrInvalid
+	}
+	c, h, err := s.sessionAccount(ctx, token, &csrf, false)
+	if err != nil {
+		return err
+	}
+	return store.RevokeOtherSessions(ctx, c, h, s.cfg.Clock, s.cfg.IdleTimeout)
+}
+
 var staticDestination = regexp.MustCompile(`^https://([[:alnum:]._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?(/[^?#[:space:][:cntrl:]\\]*)?$`)
 
 func validDestination(raw string) bool {

@@ -193,6 +193,22 @@ Ein ungültiger oder fremder Cursor ergibt 400 invalid, eine fehlende oder
 ungültige Sitzung 401 unauthorized. Fehlt die Zulassung oder scheitert
 der Nachweis, erhältst du 403 forbidden.
 
+Damit dieser Browser angemeldet bleibt, sende POST
+`/v1/sessions/logout-others` ohne Inhalt mit zugelassenem Origin, beiden
+Cookies und dem Wert des CSRF-Cookies in X-CSRF-Token. LogoutOthers prüft
+die Sitzung unter Sperre und beendet alle anderen Browser- und
+Mobilgerätesitzungen des Kontos. Die leere Antwort 204 enthält
+Cache-Control `private, no-store` und kein Set-Cookie. Behalte beide
+Cookies. API-Schlüssel bleiben gültig. Mobile Zugriffs- und
+Aktualisierungstoken sowie offene Anmeldecodes aus abgemeldeten Browsern
+verlieren ihre Gültigkeit. Ein gültiger Code aus diesem Browser kann
+weiterhin eine neue Sitzung auf dem Mobilgerät starten.
+
+Eigene Speicher können LogoutOthersStore implementieren. Leite
+RevokeOtherSessions in einem Wrapper ausdrücklich weiter. Ohne diese
+Unterstützung liefert LogoutOthers den Fehler ErrInvalid. Für die Liste
+und LogoutAll genügt weiterhin SessionManagementStore.
+
 Sende POST `/v1/sessions/logout-all` ohne Inhalt mit zugelassenem Origin,
 beiden Cookies und dem Wert des CSRF-Cookies in X-CSRF-Token. LogoutAll
 prüft die Sitzung unter Sperre und widerruft alle lokalen Sitzungen des
@@ -1483,7 +1499,7 @@ Zugangsdaten, Abfrage oder Fragment. Prüfe das Vertrauen in das Ziel separat.
 Benenne bei Literalen für Profile, ProfileExport, OIDCReturn und die
 generierten Profil- und Identitätstypen alle verwendeten Felder. Die neuen
 Felder ändern die Positionen. Erzeuge die HTTP-Anbindung erneut und
-implementiere ListSessions und LogoutAll für generierte Server.
+implementiere ListSessions, LogoutAll und LogoutOthers für generierte Server.
 Bisherige Speicherschnittstellen und Änderungen nur am Anzeigenamen
 funktionieren weiter. Du brauchst keinen neuen Scope beim Anbieter.
 

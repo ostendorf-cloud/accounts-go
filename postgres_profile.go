@@ -50,7 +50,7 @@ type postgresProfileWriter struct {
 
 func (p postgresProfileWriter) manage(ctx context.Context, c Credential, h [32]byte, clock Clock, idle time.Duration, fn func(*db.Queries, time.Time) error) error {
 	if p.guard == nil {
-		return p.store.manageLive(ctx, c, h, clock, idle, fn)
+		return p.store.manageLive(ctx, c, h, clock, idle, func(q *db.Queries, _ uuid.UUID, now time.Time) error { return fn(q, now) })
 	}
 	return p.store.manage(ctx, c, h, clock, func(q *db.Queries, id uuid.UUID, now time.Time) error {
 		if err := p.guard.check(ctx, q, c.ID, id, clock); err != nil {

@@ -1844,6 +1844,32 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /v1/sessions/logout-others:
+    post:
+      tags: [Accounts]
+      operationId: logoutOthers
+      summary: End all other local sessions
+      description: For example, POST /v1/sessions/logout-others with no body, trusted Origin and matching CSRF cookie and header. Revoke the account's other browser and phone sessions. Keep the calling session, both cookies and API keys. Invalid body returns 400 invalid, missing session 401 unauthorized and failed proof 403 forbidden. Allow POST.
+      security:
+        - Session: []
+          CSRF: []
+          Proof: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '204':
+          description: Other sessions revoked. Empty response without Set-Cookie.
+          headers:
+            Cache-Control:
+              schema: {type: string, example: 'private, no-store'}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /v1/accounts/current/password:
     post:
       tags: [Accounts]

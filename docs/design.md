@@ -57,6 +57,20 @@ gets a new snapshot. A malformed or foreign cursor returns 400 invalid.
 A missing or dead session returns 401 unauthorized. Admission or proof
 failure returns 403 forbidden.
 
+To keep this browser signed in, POST `/v1/sessions/logout-others` without
+a body. Send the trusted Origin, session and CSRF cookies and matching
+X-CSRF-Token. LogoutOthers rechecks the caller under lock and ends every
+other browser and phone session of the account. The empty 204 response
+has Cache-Control `private, no-store` and no Set-Cookie. Keep both cookies.
+API keys remain valid. Phone access and refresh tokens stop working.
+Pending mobile codes from revoked browsers fail. A valid code from this
+browser can still start a new phone session.
+
+Custom stores can implement LogoutOthersStore. Wrappers must forward
+RevokeOtherSessions explicitly. Without this capability, LogoutOthers
+returns ErrInvalid. Listing sessions and LogoutAll still work with
+SessionManagementStore alone.
+
 POST `/v1/sessions/logout-all` without a body. Send the trusted Origin,
 session and CSRF cookies and matching X-CSRF-Token. LogoutAll rechecks the
 caller under lock, then revokes all local sessions for that account.
@@ -1430,7 +1444,7 @@ query or fragment. URL validation alone cannot establish trust.
 
 Use keyed literals for Profile, ProfileExport, OIDCReturn and generated
 profile and linked identity types. Their new fields change positional
-literals. Regenerate HTTP bindings and implement ListSessions and LogoutAll
+literals. Regenerate HTTP bindings and implement ListSessions, LogoutAll and LogoutOthers
 on generated servers. Existing store interfaces and display-only requests
 remain supported. No new provider scope is required.
 

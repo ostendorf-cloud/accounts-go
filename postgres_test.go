@@ -3161,3 +3161,106 @@ func TestMobilePruning(t *testing.T) {
 	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
 	mobileCall(t, s, "GET", mobileCurrent, bearerHeaders(pair.AccessToken), nil, 401, "unauthorized", nil)
 }
+
+func TestLogoutOthersExpiryUnderLock(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		idle, deadline time.Duration
+	}{
+		{"absolute", 0, time.Hour}, {"idle", 10 * time.Minute, 10 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			pool := database(t)
+			cfg := config(NewPostgres(pool))
+			cfg.IdleTimeout = tc.idle
+			start := cfg.Clock.Now()
+			var elapsed atomic.Int64
+			cfg.Clock = snapshotClock(func() time.Time { return start.Add(time.Duration(elapsed.Load())) })
+			s, err := New(cfg)
+			must(t, err)
+			caller, err := s.Signup(ctx, factorEmail, factorPassword)
+			must(t, err)
+			elapsed.Store(int64(time.Minute))
+			other, err := s.Login(ctx, factorEmail, factorPassword)
+			must(t, err)
+			tx, err := pool.Begin(ctx)
+			must(t, err)
+			defer func() { _ = tx.Rollback(ctx) }()
+			_, err = tx.Exec(ctx, "SELECT id FROM sessions FOR UPDATE")
+			must(t, err)
+			result := make(chan error, 1)
+			go func() { result <- s.LogoutOthers(ctx, caller.Token, caller.CSRF) }()
+			waitForSessionWriter(t, ctx, pool, tx)
+			elapsed.Store(int64(tc.deadline))
+			must(t, tx.Commit(ctx))
+			expectError(t, <-result, ErrUnauthorized)
+			_, err = s.Current(ctx, other.Token)
+			must(t, err)
+		})
+	}
+}
+
+func TestLogoutOthersConcurrent(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		name := "distinct"
+		if same {
+			name = "same"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			pool := database(t)
+			s, err := New(config(NewPostgres(pool)))
+			must(t, err)
+			first, err := s.Signup(ctx, factorEmail, factorPassword)
+			must(t, err)
+			second, err := s.Login(ctx, factorEmail, factorPassword)
+			must(t, err)
+			tx, err := pool.Begin(ctx)
+			must(t, err)
+			defer func() { _ = tx.Rollback(ctx) }()
+			_, err = tx.Exec(ctx, "SELECT id FROM accounts FOR UPDATE")
+			must(t, err)
+			start := func(g Grant) <-chan error {
+				result := make(chan error, 1)
+				go func() { result <- s.LogoutOthers(ctx, g.Token, g.CSRF) }()
+				return result
+			}
+			a := start(first)
+			caller := second
+			if same {
+				caller = first
+			}
+			b := start(caller)
+			for waiting := false; !waiting; {
+				must(t, pool.QueryRow(ctx, `SELECT count(*)=2 FROM pg_stat_activity
+ WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid))>0`).Scan(&waiting))
+			}
+			must(t, tx.Commit(ctx))
+			winner, loser := first, second
+			ea, eb := <-a, <-b
+			if same {
+				must(t, ea)
+				must(t, eb)
+			} else {
+				if ea != nil {
+					winner, loser = second, first
+					ea, eb = eb, ea
+				}
+				must(t, ea)
+				expectError(t, eb, ErrUnauthorized)
+			}
+			_, err = s.Current(ctx, loser.Token)
+			expectError(t, err, ErrUnauthorized)
+			page, err := s.ListSessions(ctx, winner.Token, 2, "")
+			must(t, err)
+			if len(page.Items) != 1 || !page.Items[0].Current {
+				t.Fatal("expected only the winner")
+			}
+		})
+	}
+}
