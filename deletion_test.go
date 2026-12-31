@@ -40,7 +40,7 @@ func silent(s *Service) *Service {
 
 func rollbackDeletions(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for range 15 {
+	for range 16 {
 		must(t, Rollback(t.Context(), pool))
 	}
 }
@@ -1176,5 +1176,27 @@ func TestOperatorConfirmationRace(t *testing.T) {
 	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM account_deletions").Scan(&n))
 	if n != 1 {
 		t.Fatal(n)
+	}
+}
+
+func TestEmailPasskeyErasure(t *testing.T) {
+	s, pool, g, f := passkeySetup(t)
+	b := new(mailbox)
+	s, err := verifiedEmailService(t, s, g, b).WithEmailPasskeyFactor()
+	must(t, err)
+	ctx := t.Context()
+	must(t, enrollKey(t, s, g, f))
+	selectForEmail(t, s, g, f)
+	pending := emailPending(t, s, b, g)
+	_, err = s.BeginEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin)
+	must(t, err)
+	s = deleting(t, silent(s))
+	must(t, accepted(s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{Password: factorPassword})))
+	must(t, s.RunPendingDeletions(ctx))
+	var cleared bool
+	must(t, pool.QueryRow(ctx, `SELECT NOT EXISTS(TABLE email_passkey_challenges) AND NOT EXISTS(TABLE email_passkey_policies)
+ AND NOT EXISTS(TABLE email_passkey_selections) AND NOT EXISTS(TABLE email_passkey_codes) AND NOT EXISTS(TABLE passkey_credentials)`).Scan(&cleared))
+	if !cleared {
+		t.Fatal("retained email passkey state")
 	}
 }

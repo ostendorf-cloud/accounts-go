@@ -571,3 +571,28 @@ func (ProfileSeed) String() string { return "[profile seed]" }
 type SeedIdentityStore interface {
 	CreateIdentityWithSeed(context.Context, Credential, Identity, string, Session, PreparedProfile, func(context.Context, pgx.Tx, Account) error) error
 }
+
+// EmailPasskeyStore enforces the email policy under the account lock, including
+// on transaction-bound stores. Redemption reports pending TOTP and passkey in
+// that order. Legacy redemption must refuse accounts that require a passkey.
+type EmailPasskeyStore interface {
+	RedeemEmailWithPasskeys(ctx context.Context, target EmailSignInTarget, link [32]byte, clock Clock, challenge [32]byte, totpAvailable, invited bool, g Session) (totpPending, passkeyPending bool, err error)
+	EmailPasskeyOwner(context.Context, [32]byte) (Credential, error)
+	EmailPasskeySnapshot(context.Context, uuid.UUID, [32]byte, Clock, FirstFactors, int32, []byte) (MethodSnapshot, bool, [][]byte, error)
+	ApplyEmailPasskey(context.Context, Credential, Clock, EmailPasskeyStep) error
+}
+
+// EmailPasskeyStep describes one atomic transition. A store calls Begin with
+// eligible IDs or Finish with persisted state after consuming the browser
+// digest. Publish staged credentials only with the final session.
+type EmailPasskeyStep struct {
+	Action                                             string
+	SessionHash, Challenge, Browser, NextBrowser, Code [32]byte
+	Target                                             []byte
+	MaxAge                                             time.Duration
+	Begin                                              func([][]byte) ([]byte, error)
+	Finish                                             func([]byte, time.Time) (PasskeyAttempt, *webauthn.Credential, []byte, error)
+	Factor                                             FactorVerifier
+	Grant                                              Session
+	Codes                                              func() [][32]byte
+}

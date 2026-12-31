@@ -756,7 +756,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountMethods'
+                $ref: '#/components/schemas/ExtendedAccountMethods'
               example:
                 password_set: false
                 totp_enabled: true
@@ -1490,6 +1490,363 @@ paths:
           $ref: '#/components/responses/Error'
         '429':
           $ref: '#/components/responses/Error'
+  /v1/accounts/current/email-passkeys/begin:
+    post:
+      tags: [Accounts]
+      operationId: BeginEmailPasskeySelection
+      summary: Verify a registered passkey for email
+      description: Requires a recent full browser sign-in.
+      security:
+        - Session: []
+          CSRF: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailKeyChoice'
+      responses:
+        '200':
+          description: Verify a registered passkey for email.
+          headers:
+            Set-Cookie:
+              description: Secure HttpOnly SameSite=Strict ceremony cookie. Keep it for the next finish.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestOptions'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/email-passkeys/finish:
+    post:
+      tags: [Accounts]
+      operationId: FinishEmailPasskeySelection
+      summary: Select a verified passkey and show codes on activation
+      description: Requires a recent full browser sign-in.
+      security:
+        - Session: []
+          CSRF: []
+          Ceremony: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assertion'
+      responses:
+        '200':
+          description: Select a verified passkey and show codes on activation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailKeyCodes'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/email-passkeys/{credentialId}:
+    delete:
+      tags: [Accounts]
+      operationId: DeselectEmailPasskey
+      summary: Deselect one of several email passkeys
+      description: Requires a recent full browser sign-in.
+      security:
+        - Session: []
+          CSRF: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - name: credentialId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/CredentialID'
+      responses:
+        '204':
+          description: Deselect one of several email passkeys.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/current/email-passkeys:
+    delete:
+      tags: [Accounts]
+      operationId: DisableEmailPasskeys
+      summary: Disable the email passkey requirement
+      description: Requires a recent full browser sign-in.
+      security:
+        - Session: []
+          CSRF: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      responses:
+        '204':
+          description: Disable the email passkey requirement.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/email-sign-ins/passkeys/begin:
+    post:
+      tags: [Accounts]
+      operationId: BeginEmailPasskeyLogin
+      summary: Request an assertion from a selected or staged passkey
+      description: Use the challenge within five minutes of email confirmation. Only login finish issues cookies for a session.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailKeyPending'
+      responses:
+        '200':
+          description: Request an assertion from a selected or staged passkey.
+          headers:
+            Set-Cookie:
+              description: Secure HttpOnly SameSite=Strict ceremony cookie. Keep it for the next finish.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestOptions'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/email-sign-ins/passkeys/finish:
+    post:
+      tags: [Accounts]
+      operationId: FinishEmailPasskeyLogin
+      summary: Sign in with a verified assertion and any required authenticator proof
+      description: Use the challenge within five minutes of email confirmation. Only login finish issues cookies for a session.
+      security:
+        - Ceremony: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailKeyAssertion'
+      responses:
+        '200':
+          description: Sign in with a verified assertion and any required authenticator proof.
+          headers:
+            Set-Cookie:
+              description: Fresh session and CSRF cookies after all required proofs.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailKeyGrant'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/email-sign-ins/passkeys/recovery/begin:
+    post:
+      tags: [Accounts]
+      operationId: BeginEmailPasskeyRecovery
+      summary: Spend a dedicated code to register a replacement
+      description: Use the challenge within five minutes of email confirmation. Only login finish issues cookies for a session.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailKeyRecovery'
+      responses:
+        '200':
+          description: Spend a dedicated code to register a replacement.
+          headers:
+            Set-Cookie:
+              description: Secure HttpOnly SameSite=Strict ceremony cookie. Keep it for the next finish.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreationOptions'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/email-sign-ins/passkeys/recovery/finish:
+    post:
+      tags: [Accounts]
+      operationId: FinishEmailPasskeyRecovery
+      summary: Stage a replacement and request its assertion
+      description: Use the challenge within five minutes of email confirmation. Only login finish issues cookies for a session.
+      security:
+        - Ceremony: []
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailKeyRegistration'
+      responses:
+        '200':
+          description: Stage a replacement and request its assertion.
+          headers:
+            Set-Cookie:
+              description: Secure HttpOnly SameSite=Strict ceremony cookie. Keep it for the next finish.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestOptions'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /v1/email-sign-ins:
     post:
       tags: [Accounts]
@@ -1524,7 +1881,7 @@ paths:
       tags: [Accounts]
       operationId: ConfirmEmailSignIn
       summary: Sign in with an email link
-      description: Post JSON with the exact app Origin after an explicit click. Links expire after 15 minutes. Unusable links return 400. Complete a pending challenge at /v1/sessions/complete.
+      description: Post JSON with the exact app Origin after an explicit click. Links expire after 15 minutes. Unusable links return 400. For next_step email_passkey use the passkey routes. Otherwise complete at /v1/sessions/complete.
       security: []
       parameters:
         - $ref: '#/components/parameters/Origin'
@@ -1552,7 +1909,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Challenge'
+                oneOf:
+                  - $ref: '#/components/schemas/Challenge'
+                  - $ref: '#/components/schemas/EmailPasskeyChallenge'
         '410':
           $ref: '#/components/responses/Error'
         '400':
@@ -2959,6 +3318,107 @@ components:
         removable:
           type: boolean
           example: true
+    ExtendedAccountMethods:
+      allOf:
+        - $ref: '#/components/schemas/AccountMethods'
+        - type: object
+          description: Both fields are present when the app offers explicit email passkey selection.
+          properties:
+            email_passkey_enabled:
+              type: boolean
+              example: true
+            email_passkey_ids:
+              type: array
+              items:
+                $ref: '#/components/schemas/CredentialID'
+    EmailPasskeyChallenge:
+      type: object
+      required: [challenge, expires_at, next_step, totp_required]
+      additionalProperties: false
+      properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        expires_at:
+          type: string
+          format: date-time
+          example: '2027-01-01T10:05:00Z'
+        next_step:
+          type: string
+          enum: [email_passkey]
+          example: email_passkey
+        totp_required:
+          type: boolean
+          example: true
+    EmailKeyChoice:
+      type: object
+      required: [credential_id]
+      additionalProperties: false
+      properties:
+        credential_id:
+          $ref: '#/components/schemas/CredentialID'
+    EmailKeyPending:
+      type: object
+      required: [challenge]
+      additionalProperties: false
+      properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+    EmailKeyRecovery:
+      type: object
+      required: [challenge, passkey_code]
+      additionalProperties: false
+      properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        passkey_code:
+          type: string
+          example: abcde-23456-789ab-cdef0
+    EmailKeyRegistration:
+      type: object
+      required: [challenge, credential]
+      additionalProperties: false
+      properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        credential:
+          allOf:
+            - $ref: '#/components/schemas/Attestation'
+          x-go-type: json.RawMessage
+    EmailKeyAssertion:
+      type: object
+      required: [challenge, credential]
+      additionalProperties: false
+      properties:
+        challenge:
+          $ref: '#/components/schemas/ChallengeValue'
+        credential:
+          allOf:
+            - $ref: '#/components/schemas/Assertion'
+          x-go-type: json.RawMessage
+        totp_code:
+          $ref: '#/components/schemas/AuthenticatorCode'
+        recovery_code:
+          type: string
+          example: abcde-23456-789ab-cdef0
+    EmailKeyCodes:
+      type: object
+      additionalProperties: false
+      properties:
+        passkey_codes:
+          type: array
+          items:
+            type: string
+            example: abcde-23456-789ab-cdef0
+    EmailKeyGrant:
+      allOf:
+        - $ref: '#/components/schemas/Account'
+        - type: object
+          properties:
+            passkey_codes:
+              type: array
+              items:
+                type: string
+                example: abcde-23456-789ab-cdef0
     AccountMethods:
       type: object
       required: [password_set, totp_enabled, recovery_codes_remaining, identities]

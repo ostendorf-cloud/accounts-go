@@ -124,7 +124,16 @@ func emailBinding(a Account, verified time.Time) [32]byte {
 }
 
 func (p postgresStore) RedeemEmailSignIn(ctx context.Context, t EmailSignInTarget, h [32]byte, clock Clock, challenge *[32]byte, s Session) (bool, error) {
-	pending := false
+	pending, _, err := p.redeemEmail(ctx, t, h, clock, challenge, false, challenge != nil, false, s)
+	return pending, err
+}
+
+func (p postgresStore) RedeemEmailWithPasskeys(ctx context.Context, t EmailSignInTarget, h [32]byte, clock Clock, challenge [32]byte, totp, invited bool, s Session) (bool, bool, error) {
+	return p.redeemEmail(ctx, t, h, clock, &challenge, true, totp, invited, s)
+}
+
+func (p postgresStore) redeemEmail(ctx context.Context, t EmailSignInTarget, h [32]byte, clock Clock, challenge *[32]byte, enabled, totp, invited bool, s Session) (bool, bool, error) {
+	pending, required := false, false
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		q := p.schema.Queries(tx)
 		verified, err := lockEmailTarget(ctx, q, t)
@@ -154,7 +163,14 @@ func (p postgresStore) RedeemEmailSignIn(ctx context.Context, t EmailSignInTarge
 		if !now.Before(expiry) || !now.Before(s.ExpiresAt) {
 			return ErrUnauthorized
 		}
-		if !e.ConfirmedAt.Valid {
+		required, err = q.EmailPolicy(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if required && !enabled || e.ConfirmedAt.Valid && !totp {
+			return ErrUnauthorized
+		}
+		if !required && !e.ConfirmedAt.Valid {
 			return insert(ctx, q, t.ID, s)
 		}
 		deadline := s.CreatedAt.Add(5 * time.Minute)
@@ -166,8 +182,11 @@ func (p postgresStore) RedeemEmailSignIn(ctx context.Context, t EmailSignInTarge
 			return err
 		}
 		binding := emailBinding(t.Account, verified)
-		pending = true
+		pending = e.ConfirmedAt.Valid
+		if required {
+			return startEmailLogin(ctx, q, db.StartEmailChallengeParams{ID: id, AccountID: t.ID, Stage: "login", ChallengeHash: challenge[:], EmailBinding: binding[:], CreatedAt: now, ExpiresAt: deadline, Invited: invited}, e)
+		}
 		return q.StartChallenge(ctx, db.StartChallengeParams{ID: id, EnrollmentID: e.ID, ChallengeHash: challenge[:], PasswordDigest: binding[:], CreatedAt: now, ExpiresAt: deadline})
 	})
-	return pending, err
+	return pending, required, err
 }

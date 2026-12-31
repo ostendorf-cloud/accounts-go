@@ -150,6 +150,9 @@ func (a *adapter) HandleFunc(pattern string, h func(http.ResponseWriter, *http.R
 	if a.service.oidc == nil && strings.Contains(path, "/oidc/") {
 		return
 	}
+	if a.service.emailKeys == nil && (strings.Contains(path, "/email-passkeys") || strings.Contains(path, "/email-sign-ins/passkeys")) {
+		return
+	}
 	if a.service.passkeys == nil && strings.Contains(path, "/passkeys") {
 		return
 	}
@@ -214,6 +217,10 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			routes = a.routes[route.prefix+"{"+route.param+"}"]
 			r.SetPathValue(route.param, id)
 		}
+	}
+	if id, ok := strings.CutPrefix(r.URL.Path, "/v1/accounts/current/email-passkeys/"); ok && id != "" && !strings.Contains(id, "/") && (routes == nil || r.Method == "DELETE") {
+		routes = a.routes["/v1/accounts/current/email-passkeys/{credentialId}"]
+		r.SetPathValue("credentialId", id)
 	}
 	if routes == nil {
 		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/invitations/"); ok && id != "" && !strings.Contains(id, "/") {
@@ -482,7 +489,7 @@ func validFields(body []byte, fields []string) bool {
 			return false
 		}
 		delete(allowed, name)
-		if name == "invited_signup" || name == "payload" {
+		if name == "credential" || name == "invited_signup" || name == "payload" {
 			var raw json.RawMessage
 			if d.Decode(&raw) != nil || name == "invited_signup" && !validFields(raw, []string{"token", "confirmation"}) {
 				return false
@@ -1129,6 +1136,15 @@ func (a *adapter) AccountSignInMethods(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	limit, cursor := pageValues(params.Limit, params.Cursor)
+	if a.service.emailKeys != nil {
+		result, err := a.service.extendedMethods(r.Context(), a.accountAuth(r), limit, cursor)
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		respond(w, 200, result)
+		return
+	}
 	result, err := a.service.accountSignInMethods(r.Context(), a.accountAuth(r), limit, cursor)
 	if err != nil {
 		failure(w, err)
@@ -1212,6 +1228,11 @@ func (a *adapter) ConfirmEmailSignIn(w http.ResponseWriter, r *http.Request, _ a
 	var v api.ConfirmEmailSignInJSONRequestBody
 	if readBody(w, r, &v, "token") {
 		g, err := a.service.ConfirmEmailSignIn(r.Context(), v.Token)
+		var key *EmailPasskeyRequired
+		if errors.As(err, &key) {
+			respond(w, 202, api.EmailPasskeyChallenge{Challenge: key.Challenge, ExpiresAt: key.ExpiresAt, NextStep: "email_passkey", TotpRequired: key.TOTPRequired})
+			return
+		}
 		a.loginResult(w, g, err, 200)
 	}
 }
@@ -1248,4 +1269,94 @@ func (a *adapter) LogoutAll(w http.ResponseWriter, r *http.Request, _ api.Logout
 		return
 	}
 	a.finish(w, a.service.LogoutAll(r.Context(), cookie(r, a.token), a.proof(r)))
+}
+
+func (a *adapter) BeginEmailPasskeySelection(w http.ResponseWriter, r *http.Request, _ api.BeginEmailPasskeySelectionParams) {
+	var v api.EmailKeyChoice
+	if readBody(w, r, &v, "credential_id") {
+		out, err := a.service.BeginEmailPasskeySelection(r.Context(), cookie(r, a.token), a.proof(r), a.origin, v.CredentialId)
+		a.options(w, out, err)
+	}
+}
+
+func (a *adapter) FinishEmailPasskeySelection(w http.ResponseWriter, r *http.Request, _ api.FinishEmailPasskeySelectionParams) {
+	browser, b, ok := a.credentialBody(w, r)
+	if !ok {
+		return
+	}
+	codes, err := a.service.FinishEmailPasskeySelection(r.Context(), cookie(r, a.token), a.proof(r), a.origin, browser, b)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	var out api.EmailKeyCodes
+	if len(codes.Codes) > 0 {
+		out.PasskeyCodes = &codes.Codes
+	}
+	respond(w, 200, out)
+}
+
+func (a *adapter) DeselectEmailPasskey(w http.ResponseWriter, r *http.Request, id api.CredentialID, _ api.DeselectEmailPasskeyParams) {
+	if emptyBody(w, r) {
+		mailResult(w, 204, a.service.DeselectEmailPasskey(r.Context(), cookie(r, a.token), a.proof(r), id))
+	}
+}
+
+func (a *adapter) DisableEmailPasskeys(w http.ResponseWriter, r *http.Request, _ api.DisableEmailPasskeysParams) {
+	if emptyBody(w, r) {
+		mailResult(w, 204, a.service.DisableEmailPasskeys(r.Context(), cookie(r, a.token), a.proof(r)))
+	}
+}
+
+func (a *adapter) BeginEmailPasskeyLogin(w http.ResponseWriter, r *http.Request, _ api.BeginEmailPasskeyLoginParams) {
+	var v api.EmailKeyPending
+	if readBody(w, r, &v, "challenge") {
+		out, err := a.service.BeginEmailPasskeyLogin(r.Context(), v.Challenge, a.origin)
+		a.options(w, out, err)
+	}
+}
+
+func (a *adapter) BeginEmailPasskeyRecovery(w http.ResponseWriter, r *http.Request, _ api.BeginEmailPasskeyRecoveryParams) {
+	var v api.EmailKeyRecovery
+	if readBody(w, r, &v, "challenge", "passkey_code") {
+		out, err := a.service.BeginEmailPasskeyRecovery(r.Context(), v.Challenge, a.origin, v.PasskeyCode)
+		a.options(w, out, err)
+	}
+}
+
+func (a *adapter) FinishEmailPasskeyRecovery(w http.ResponseWriter, r *http.Request, _ api.FinishEmailPasskeyRecoveryParams) {
+	browser, b, ok := a.credentialBody(w, r)
+	if !ok {
+		return
+	}
+	var v api.EmailKeyRegistration
+	if !validFields(b, []string{"challenge", "credential"}) || json.Unmarshal(b, &v) != nil {
+		failure(w, ErrInvalid)
+		return
+	}
+	out, err := a.service.FinishEmailPasskeyRecovery(r.Context(), v.Challenge, a.origin, browser, v.Credential)
+	a.options(w, out, err)
+}
+
+func (a *adapter) FinishEmailPasskeyLogin(w http.ResponseWriter, r *http.Request, _ api.FinishEmailPasskeyLoginParams) {
+	browser, b, ok := a.credentialBody(w, r)
+	if !ok {
+		return
+	}
+	var v api.EmailKeyAssertion
+	if !validFields(b, []string{"challenge", "credential", "totp_code", "recovery_code"}) || json.Unmarshal(b, &v) != nil || v.TotpCode != nil && v.RecoveryCode != nil {
+		failure(w, ErrInvalid)
+		return
+	}
+	g, codes, err := a.service.FinishEmailPasskeyLogin(r.Context(), v.Challenge, a.origin, browser, v.Credential, proofInput(v.TotpCode, v.RecoveryCode))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	a.cookies(w, g)
+	out := api.EmailKeyGrant{Id: g.Account.ID, Email: g.Account.Email}
+	if len(codes.Codes) > 0 {
+		out.PasskeyCodes = &codes.Codes
+	}
+	respond(w, 200, out)
 }

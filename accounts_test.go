@@ -193,7 +193,7 @@ func TestFactorConfig(t *testing.T) {
 		expectError(t, err, ErrInvalid)
 	}
 	const hidden = "private-value"
-	for _, v := range []any{&ChallengeRequired{Challenge: hidden}, Provisioning{URI: hidden}, RecoveryCodes{[]string{hidden}}, Proof{TOTPCode: hidden}, Grant{Token: hidden}} {
+	for _, v := range []any{&EmailPasskeyRequired{Challenge: hidden}, &ChallengeRequired{Challenge: hidden}, Provisioning{URI: hidden}, RecoveryCodes{[]string{hidden}}, Proof{TOTPCode: hidden}, Grant{Token: hidden}} {
 		b, err := json.Marshal(v)
 		must(t, err)
 		if strings.Contains(fmt.Sprintf("%+v %#v %s", v, v, b), hidden) {
@@ -1356,4 +1356,144 @@ func TestOptionalServerStores(t *testing.T) {
 	s, err = New(config(wrapped))
 	must(t, err)
 	expectError(t, deleting(t, s).DeleteAccountAsOperator(ctx, uuid.New()), ErrForbidden)
+}
+
+func emailPending(t *testing.T, s *Service, b *mailbox, g Grant) *EmailPasskeyRequired {
+	t.Helper()
+	ctx := t.Context()
+	must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+	link := b.take(t, EmailSignIn, g.Account.Email)
+	grant, err := s.ConfirmEmailSignIn(ctx, link.Token)
+	var pending *EmailPasskeyRequired
+	if !errors.As(err, &pending) || grant.Token != "" || len(b.messages) != 0 {
+		t.Fatal("expected passkey challenge", err)
+	}
+	return pending
+}
+
+func TestEmailPasskeyFinalGrant(t *testing.T) {
+	for _, test := range []string{"concurrent", "expiry", "mailbox", "admission", "TOTP", "changed factor", "wrong browser", "write failure"} {
+		t.Run(test, func(t *testing.T) {
+			s, pool, g, f := passkeySetup(t)
+			b := new(mailbox)
+			s, err := verifiedEmailService(t, s, g, b).WithEmailPasskeyFactor()
+			must(t, err)
+			ctx := t.Context()
+			must(t, enrollKey(t, s, g, f))
+			selectForEmail(t, s, g, f)
+			var proof Proof
+			enable := func() {
+				t.Helper()
+				setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+				must(t, err)
+				_, err = s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+				must(t, err)
+				s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(time.Minute)
+				proof.TOTPCode = authenticator(t, setup.URI, s.cfg.Clock.Now())
+			}
+			if test == "TOTP" {
+				enable()
+			}
+			pending := emailPending(t, s, b, g)
+			if pending.TOTPRequired != (test == "TOTP") {
+				t.Fatal("wrong TOTP state")
+			}
+			o, err := s.BeginEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin)
+			must(t, err)
+			body := f.ceremonyResponse(t, o.Options, 13, 2, true)
+			finish := func() error {
+				grant, codes, err := s.FinishEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin, o.Browser, body, proof)
+				if (err == nil) != (grant.Token != "") || len(codes.Codes) != 0 {
+					t.Error("wrong grant")
+				}
+				return err
+			}
+			expected := 1
+			switch test {
+			case "concurrent":
+				results := make(chan error, 2)
+				for range 2 {
+					go func() { results <- finish() }()
+				}
+				a, b := <-results, <-results
+				if a != nil {
+					a, b = b, a
+				}
+				must(t, a)
+				expectError(t, b, ErrUnauthorized)
+				expected++
+			case "TOTP":
+				must(t, finish())
+				expectError(t, finish(), ErrUnauthorized)
+				expected++
+			case "expiry":
+				s.cfg.Clock.(*clock).now = pending.ExpiresAt
+				expectError(t, finish(), ErrUnauthorized)
+			case "mailbox":
+				_, err = pool.Exec(ctx, "UPDATE accounts SET email_verified_at=email_verified_at+interval '1 second' WHERE id=$1", g.Account.ID)
+				must(t, err)
+				expectError(t, finish(), ErrUnauthorized)
+			case "changed factor":
+				enable()
+				expectError(t, finish(), ErrUnauthorized)
+			case "admission":
+				s.cfg.Admit = func(context.Context, Account) bool { return false }
+				expectError(t, finish(), ErrForbidden)
+			case "wrong browser":
+				o.Browser = g.Token
+				expectError(t, finish(), ErrUnauthorized)
+			case "write failure":
+				_, err = pool.Exec(ctx, "ALTER TABLE sessions ADD CONSTRAINT refuse_new CHECK (false) NOT VALID")
+				must(t, err)
+				if finish() == nil {
+					t.Fatal("unexpected success")
+				}
+				var count int
+				must(t, pool.QueryRow(ctx, "SELECT sign_count FROM passkey_credentials WHERE account_id=$1", g.Account.ID).Scan(&count))
+				if count != 1 {
+					t.Fatal("counter committed on failed grant")
+				}
+			}
+			var count int
+			must(t, pool.QueryRow(ctx, "SELECT count(*) FROM sessions").Scan(&count))
+			if count != expected || len(b.messages) != expected-1 {
+				t.Fatal("wrong number of sessions or notices")
+			}
+		})
+	}
+}
+
+func TestEmailPasskeyInvalidatesEarlierProofs(t *testing.T) {
+	s, _, g, f := passkeySetup(t)
+	b := new(mailbox)
+	s, err := verifiedEmailService(t, s, g, b).WithEmailPasskeyFactor()
+	must(t, err)
+	ctx := t.Context()
+	must(t, enrollKey(t, s, g, f))
+	setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+	must(t, err)
+	codes, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+	must(t, err)
+	must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+	link := b.take(t, EmailSignIn, g.Account.Email)
+	_, err = s.ConfirmEmailSignIn(ctx, link.Token)
+	var old *ChallengeRequired
+	if !errors.As(err, &old) {
+		t.Fatal("missing legacy challenge", err)
+	}
+	must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+	link = b.take(t, EmailSignIn, g.Account.Email)
+	other, err := assertion(t, s, f, 13, 0)()
+	must(t, err)
+	b.take(t, NewSignIn, g.Account.Email)
+	selectForEmail(t, s, other, f)
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
+	_, err = s.ConfirmEmailSignIn(ctx, link.Token)
+	expectError(t, err, ErrInvalid)
+	_, err = s.CompleteLogin(ctx, old.Challenge, Proof{RecoveryCode: codes.Codes[0]})
+	expectError(t, err, ErrUnauthorized)
+	if len(b.messages) != 0 {
+		t.Fatal("unexpected notice")
+	}
 }

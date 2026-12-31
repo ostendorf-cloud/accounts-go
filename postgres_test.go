@@ -3291,3 +3291,98 @@ func TestLogoutOthersConcurrent(t *testing.T) {
 		})
 	}
 }
+
+func TestEmailPasskeyUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := databaseAt(t, 20261229211020)
+	s, err := New(config(NewPostgres(pool)))
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	for _, object := range []string{"TABLE email_passkey_codes", "TABLE email_passkey_challenges_session_id_idx", "SCHEMA accounts_go_email_passkeys_rollback"} {
+		stmt := "CREATE " + object
+		if strings.HasPrefix(object, "TABLE") {
+			stmt += " (id int)"
+		}
+		_, err = pool.Exec(ctx, stmt)
+		must(t, err)
+		if err = Migrate(ctx, pool); err == nil || !strings.Contains(err.Error(), "email passkey") {
+			t.Fatal("expected collision", err)
+		}
+		_, err = pool.Exec(ctx, "DROP "+object)
+		must(t, err)
+	}
+	must(t, Migrate(ctx, pool))
+	app := servingPool(t, pool, "public")
+	s, err = New(config(NewPostgres(app)))
+	must(t, err)
+	b := new(mailbox)
+	s, err = verifiedEmailService(t, s, g, b).WithPasskeys(rpConfig())
+	must(t, err)
+	s, err = s.WithEmailPasskeyFactor()
+	must(t, err)
+	f := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, f))
+	codes := selectForEmail(t, s, g, f)
+	pending := emailPending(t, s, b, g)
+	options, err := s.BeginEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin)
+	must(t, err)
+	var data string
+	must(t, pool.QueryRow(ctx, `SELECT to_jsonb(c)::text||to_jsonb(k)::text FROM email_passkey_challenges c CROSS JOIN email_passkey_codes k ORDER BY k.id LIMIT 1`).Scan(&data))
+	for _, secret := range append(codes.Codes, pending.Challenge, options.Browser) {
+		if strings.Contains(data, secret) {
+			t.Fatal("stored bearer secret")
+		}
+	}
+	var count int
+	must(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename LIKE 'email_passkey_%' AND indexdef ~ ' USING btree [(](account_id|expires_at|enrollment_id|session_id)[)]$'`).Scan(&count))
+	if count != 7 {
+		t.Fatal("missing index", count)
+	}
+	must(t, Rollback(ctx, pool))
+	denied(t, app, "TABLE accounts_go_email_passkeys_rollback.email_passkey_codes")
+	must(t, Migrate(ctx, pool))
+	_, _, err = s.FinishEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin, options.Browser, f.ceremonyResponse(t, options.Options, 13, 2, true), Proof{})
+	must(t, err)
+}
+
+func TestEmailPasskeyExpiryUnderLock(t *testing.T) {
+	s, pool, g, f := passkeySetup(t)
+	b := new(mailbox)
+	s, err := verifiedEmailService(t, s, g, b).WithEmailPasskeyFactor()
+	must(t, err)
+	must(t, enrollKey(t, s, g, f))
+	selectForEmail(t, s, g, f)
+	pending := emailPending(t, s, b, g)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	o, err := s.BeginEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin)
+	must(t, err)
+	body := f.ceremonyResponse(t, o.Options, 13, 2, true)
+	start := s.cfg.Clock.Now()
+	var expired atomic.Bool
+	s.cfg.Clock = snapshotClock(func() time.Time {
+		if expired.Load() {
+			return pending.ExpiresAt
+		}
+		return start
+	})
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SELECT id FROM accounts WHERE id=$1 FOR UPDATE", g.Account.ID)
+	must(t, err)
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := s.FinishEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin, o.Browser, body, Proof{})
+		done <- err
+	}()
+	waitForSessionWriter(t, ctx, pool, tx)
+	expired.Store(true)
+	must(t, tx.Commit(ctx))
+	expectError(t, <-done, ErrUnauthorized)
+	if len(b.messages) != 0 {
+		t.Fatal("sent notice after expiry")
+	}
+}
