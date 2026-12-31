@@ -616,6 +616,7 @@ DELETE FROM public.invitation_flows WHERE invitation_flows.expires_at<=$1 OR
 -- name: EraseAccountBindings :exec
 DELETE FROM public.invitation_flows WHERE binding_hash IN (
  SELECT token_hash FROM public.sessions s WHERE s.account_id=$1
+ UNION ALL SELECT challenge_hash FROM public.email_passkey_challenges WHERE account_id=$1
  UNION ALL SELECT challenge_hash FROM public.totp_challenges c JOIN public.totp_enrollments e ON c.enrollment_id=e.id WHERE e.account_id=$1
  UNION ALL SELECT token_hash FROM public.email_sign_ins m WHERE m.account_id=$1)
  OR invitation_id IN (SELECT id FROM public.invitations WHERE issuer_id=$1 AND scope IS NULL);
@@ -746,3 +747,74 @@ ORDER BY created_at DESC,id DESC LIMIT sqlc.arg(page_size);
 -- name: InsertProfile :exec
 INSERT INTO public.account_profiles (id,account_id,display_name,first_name,last_name,picture,picture_version,created_at,updated_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8);
+
+-- name: EmailPolicy :one
+SELECT EXISTS(SELECT FROM public.email_passkey_policies WHERE account_id=$1);
+
+-- name: EmailSelections :many
+SELECT s.credential_id FROM public.email_passkey_selections s JOIN public.passkey_credentials k
+ON k.credential_id=s.credential_id AND k.account_id=s.account_id
+WHERE s.account_id=$1 ORDER BY s.credential_id LIMIT $2 OFFSET $3;
+
+-- name: ActivateEmailPolicy :exec
+INSERT INTO public.email_passkey_policies(id,account_id,created_at,updated_at) VALUES ($1,$2,$3,$3);
+
+-- name: DisableEmailPolicy :exec
+DELETE FROM public.email_passkey_policies WHERE account_id=$1;
+
+-- name: SelectEmailKey :execrows
+INSERT INTO public.email_passkey_selections(id,account_id,credential_id,created_at,updated_at)
+SELECT sqlc.arg(id)::uuid,k.account_id,k.credential_id,sqlc.arg(at_time)::timestamptz,sqlc.arg(at_time)
+FROM public.passkey_credentials k WHERE k.account_id=$1 AND k.credential_id=$2 ON CONFLICT DO NOTHING;
+
+-- name: DeselectEmailKey :execrows
+DELETE FROM public.email_passkey_selections WHERE account_id=$1 AND credential_id=$2;
+
+-- name: SaveEmailCodes :exec
+INSERT INTO public.email_passkey_codes(id,account_id,code_hash,created_at,updated_at)
+SELECT unnest(sqlc.arg(ids)::uuid[]),$1,unnest(sqlc.arg(hashes)::bytea[]),$2,$2;
+
+-- name: SpendEmailCode :execrows
+UPDATE public.email_passkey_codes SET consumed_at=$3::timestamptz,updated_at=$3
+WHERE account_id=$1 AND code_hash=$2 AND consumed_at IS NULL;
+
+-- name: StartEmailChallenge :exec
+INSERT INTO public.email_passkey_challenges(id,account_id,challenge_hash,stage,session_id,email_binding,enrollment_id,target,browser_hash,ceremony,created_at,updated_at,expires_at,invited)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13);
+
+-- name: EmailChallengeOwner :one
+SELECT a.id,a.email,a.email_key,a.password_hash FROM public.email_passkey_challenges c JOIN public.accounts a ON a.id=c.account_id
+WHERE c.challenge_hash=$1 AND a.deleted_at IS NULL;
+
+-- name: LockEmailChallenge :one
+SELECT id,account_id,challenge_hash,stage,session_id,email_binding,enrollment_id,target,browser_hash,ceremony,created_at,updated_at,expires_at,invited
+FROM public.email_passkey_challenges WHERE account_id=$1 AND challenge_hash=$2 FOR UPDATE;
+
+-- name: ChangeEmailChallenge :exec
+UPDATE public.email_passkey_challenges SET stage=$2,target=$3,browser_hash=$4,ceremony=$5,updated_at=$6 WHERE id=$1;
+
+-- name: DeleteEmailChallenge :exec
+DELETE FROM public.email_passkey_challenges WHERE id=$1;
+
+-- name: ClearEmailChallenges :exec
+DELETE FROM public.email_passkey_challenges WHERE account_id=$1;
+
+-- name: PruneEmailChallenges :exec
+DELETE FROM public.email_passkey_challenges WHERE expires_at<=$1;
+
+-- name: InvalidateEmailProofs :exec
+UPDATE public.email_sign_ins SET consumed_at=$2::timestamptz,updated_at=$2 WHERE account_id=$1 AND consumed_at IS NULL;
+
+-- name: InvalidateEmailTOTP :exec
+UPDATE public.totp_challenges SET consumed_at=$3::timestamptz,updated_at=$3
+WHERE enrollment_id IN (SELECT id FROM public.totp_enrollments WHERE account_id=$1)
+AND password_digest=$2 AND consumed_at IS NULL;
+
+
+-- name: TransferEmailInvitation :execrows
+UPDATE public.invitation_flows SET binding_hash=sqlc.arg(replacement),updated_at=sqlc.arg(at_time)
+WHERE binding_hash=sqlc.arg(previous) AND kind='session' AND expires_at>sqlc.arg(at_time)
+AND invitation_id=sqlc.arg(invitation_id);
+
+-- name: ClearEmailSelection :exec
+DELETE FROM public.email_passkey_challenges WHERE account_id=$1 AND stage='selection' AND target=$2;

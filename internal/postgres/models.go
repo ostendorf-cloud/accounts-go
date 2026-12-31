@@ -100,6 +100,47 @@ type DeletionChallenge struct {
 	ExpiresAt        time.Time
 }
 
+type EmailPasskeyChallenge struct {
+	ID            uuid.UUID
+	AccountID     uuid.UUID
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	ChallengeHash []byte
+	Stage         string
+	ExpiresAt     time.Time
+	SessionID     pgtype.UUID
+	EmailBinding  []byte
+	EnrollmentID  pgtype.UUID
+	Target        []byte
+	BrowserHash   []byte
+	Ceremony      []byte
+	Invited       bool
+}
+
+type EmailPasskeyCode struct {
+	ID         uuid.UUID
+	AccountID  uuid.UUID
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	CodeHash   []byte
+	ConsumedAt pgtype.Timestamptz
+}
+
+type EmailPasskeyPolicy struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type EmailPasskeySelection struct {
+	ID           uuid.UUID
+	AccountID    uuid.UUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	CredentialID []byte
+}
+
 type EmailSignIn struct {
 	ID         uuid.UUID
 	EmailKey   string
