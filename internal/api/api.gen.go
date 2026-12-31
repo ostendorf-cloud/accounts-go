@@ -1626,6 +1626,12 @@ type LogoutAllParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// LogoutOthersParams defines parameters for LogoutOthers.
+type LogoutOthersParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // StartOIDCParams defines parameters for StartOIDC.
 type StartOIDCParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
@@ -2089,6 +2095,9 @@ type ServerInterface interface {
 	// LogoutAll End all local sessions
 	// (POST /v1/sessions/logout-all)
 	LogoutAll(w http.ResponseWriter, r *http.Request, params LogoutAllParams)
+	// LogoutOthers End all other local sessions
+	// (POST /v1/sessions/logout-others)
+	LogoutOthers(w http.ResponseWriter, r *http.Request, params LogoutOthersParams)
 	// StartOIDC Start provider sign-in
 	// (POST /v1/sessions/oidc/start)
 	StartOIDC(w http.ResponseWriter, r *http.Request, params StartOIDCParams)
@@ -4596,6 +4605,51 @@ func (siw *ServerInterfaceWrapper) LogoutAll(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// LogoutOthers operation middleware
+func (siw *ServerInterfaceWrapper) LogoutOthers(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params LogoutOthersParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.LogoutOthers(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // StartOIDC operation middleware
 func (siw *ServerInterfaceWrapper) StartOIDC(w http.ResponseWriter, r *http.Request) {
 
@@ -4910,6 +4964,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/sessions/current", wrapper.Logout)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/sessions/current", wrapper.Current)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/logout-all", wrapper.LogoutAll)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/logout-others", wrapper.LogoutOthers)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/password", wrapper.ChangePassword)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/sessions/complete", wrapper.CompleteLogin)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/totp-enrollments", wrapper.BeginTOTP)

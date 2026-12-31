@@ -541,6 +541,12 @@ type SessionManagementStore interface {
 	RevokeSessions(context.Context, Credential, [32]byte, Clock, time.Duration) error
 }
 
+// LogoutOthersStore revokes the account's other sessions after rechecking
+// the caller under lock. The digest identifies the session to keep.
+type LogoutOthersStore interface {
+	RevokeOtherSessions(context.Context, Credential, [32]byte, Clock, time.Duration) error
+}
+
 // ProfileUpdateStore saves only present fields and reads back under the
 // same account and session locks as SaveDisplayName. Recheck the supplied
 // idle timeout under lock when it is positive.

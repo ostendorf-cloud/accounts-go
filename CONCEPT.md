@@ -34,7 +34,7 @@ attach an app-verified identity or start a sign-in with it. Provider sign-in cou
 as a first factor. People who confirm an authenticator need a fresh code
 or an unused recovery code unless the passkey verified the user both at
 registration and at this sign-in. Confirmation
-ends other sessions. People can replace the authenticator or its recovery codes. Sessions can expire after inactivity. People can list live sessions and end one or all local sessions. Changing
+ends other sessions. People can replace the authenticator or its recovery codes. Sessions can expire after inactivity. People can list live sessions and end one, all others or all sessions. Changing
 the password ends all sessions. PostgreSQL stores credentials and session
 digests. People can confirm their mailbox by email. Apps can enable
 password recovery for confirmed addresses. A reset ends all sessions

@@ -1805,7 +1805,7 @@ func TestHTTPRouteGuards(t *testing.T) {
 				for _, origins := range [][]string{nil, {origin, origin}, {"https://other.example.org"}} {
 					request(t, method, path, origins, g.Token, g.CSRF, g.CSRF, 403, `"code":"forbidden"`)
 				}
-				if path == "/v1/invitations" || path == "/v1/invitations/accept" || path == "/v1/invitations/{id}" || path == current || path == "/v1/sessions/logout-all" || strings.HasPrefix(path, account+"/") {
+				if path == "/v1/invitations" || path == "/v1/invitations/accept" || path == "/v1/invitations/{id}" || path == current || path == "/v1/sessions/logout-all" || path == logoutOthersPath || strings.HasPrefix(path, account+"/") {
 					wrong := session.New()
 					for _, proof := range [][2]string{{"", g.CSRF}, {g.CSRF, ""}, {g.CSRF, wrong}, {wrong, wrong}} {
 						request(t, method, path, []string{appOrigin}, g.Token, proof[0], proof[1], 403, `"code":"forbidden"`)
@@ -2853,6 +2853,85 @@ func TestMobileLogoutAfterAdmissionWithdrawal(t *testing.T) {
 	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, refresh, 400, "invalid_grant", nil)
 }
 
+const logoutOthersPath = "/v1/sessions/logout-others"
+
+type logoutFixture struct {
+	*profileFixture
+}
+
+func (f logoutFixture) RevokeOtherSessions(_ context.Context, c Credential, h [32]byte, _ Clock, _ time.Duration) error {
+	if a, ok := f.users[h]; !ok || a.ID != c.ID {
+		return ErrUnauthorized
+	}
+	for hash, a := range f.users {
+		if hash != h && a.ID == c.ID {
+			delete(f.users, hash)
+		}
+	}
+	return nil
+}
+
+func TestLogoutOthersHTTPContract(t *testing.T) {
+	t.Parallel()
+	token, csrf := session.New(), session.New()
+	hash, _ := session.Digest(token)
+	proof, _ := session.Digest(csrf)
+	second, _ := session.Digest(session.New())
+	store := logoutFixture{&profileFixture{users: map[[32]byte]Account{hash: {}, second: {}}, proof: proof}}
+	cfg := config(store)
+	admit := true
+	cfg.Admit = func(context.Context, Account) bool { return admit }
+	s, err := New(cfg)
+	must(t, err)
+	h, err := s.Handler(appOrigin, "__Host-sid", "__Host-proof")
+	must(t, err)
+	request := func(method, body, sid, origin, header string, status int, code api.ProblemCode) {
+		t.Helper()
+		r := httptest.NewRequest(method, logoutOthersPath, strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		if header != "" {
+			r.Header.Set("X-CSRF-Token", header)
+		}
+		if sid != "" {
+			r.AddCookie(&http.Cookie{Name: "__Host-sid", Value: sid})
+		}
+		r.AddCookie(&http.Cookie{Name: "__Host-proof", Value: csrf})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Cache-Control") != "private, no-store" || len(w.Header().Values("Set-Cookie")) != 0 {
+			t.Fatalf("unexpected response for %s, got %d want %d", method, w.Code, status)
+		}
+		if status == 204 {
+			if w.Body.Len() != 0 || len(store.users) != 1 {
+				t.Fatal("expected empty success and one session")
+			}
+			return
+		}
+		var problem api.Problem
+		must(t, json.Unmarshal(w.Body.Bytes(), &problem))
+		if problem.Code != code || len(store.users) != 2 {
+			t.Fatalf("unexpected refusal %s or session change", problem.Code)
+		}
+		if status == 405 && w.Header().Get("Allow") != "POST" {
+			t.Fatal("wrong Allow")
+		}
+	}
+	request("GET", "", token, appOrigin, csrf, 405, "method")
+	for _, body := range []string{"{}", `{"exclude_id":"00000000-0000-0000-0000-000000000001"}`} {
+		request("POST", body, token, appOrigin, csrf, 400, "invalid")
+	}
+	request("POST", "", "", appOrigin, csrf, 401, "unauthorized")
+	request("POST", "", token, "https://other.example.org", csrf, 403, "forbidden")
+	request("POST", "", token, appOrigin, "", 403, "forbidden")
+	request("POST", "", token, appOrigin, "bad", 403, "forbidden")
+	admit = false
+	request("POST", "", token, appOrigin, csrf, 403, "forbidden")
+	admit = true
+	for range 2 {
+		request("POST", "", token, appOrigin, csrf, 204, "")
+	}
+}
+
 func TestSessionManagementHTTP(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2923,6 +3002,37 @@ func TestSessionManagementHTTP(t *testing.T) {
 	mobileCall(t, s, "GET", mobileCurrent, access, nil, 200, "", nil)
 	mobileCall(t, s, "GET", path, access, nil, 401, "unauthorized", nil)
 	mobileCall(t, s, "POST", logout, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", logoutOthersPath, access, nil, 401, "unauthorized", nil)
+	request("POST", logoutOthersPath, "", appOrigin, g.CSRF, 401)
+	revokedCode := mobileCode(t, s, second)
+	cfg.Clock.(*clock).now = cfg.Clock.Now().Add(10 * time.Second)
+	for range 2 {
+		w := request("POST", logoutOthersPath, g.Token, appOrigin, g.CSRF, 204)
+		if w.Body.Len() != 0 || len(w.Header().Values("Set-Cookie")) != 0 {
+			t.Fatal("unexpected body or cookie")
+		}
+	}
+	var remaining SessionPage
+	must(t, json.Unmarshal(request("GET", path, g.Token, "", "", 200).Body.Bytes(), &remaining))
+	if len(remaining.Items) != 1 || !remaining.Items[0].Current || remaining.NextCursor != "" {
+		t.Fatal("expected only caller")
+	}
+	if !remaining.Items[0].LastUsedAt.Before(cfg.Clock.Now()) {
+		t.Fatal("logout extended the caller's idle deadline")
+	}
+	request("GET", path, second.Token, "", "", 401)
+	request("GET", path, other.Token, "", "", 200)
+	_, err = s.VerifyAPIKey(ctx, key.Secret(), "mcp", "read")
+	must(t, err)
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 401, "unauthorized", nil)
+	mobileCall(t, s, "POST", mobileTokens+"/refresh", nil, api.MobileRefresh{ClientId: "phone", RefreshToken: pair.RefreshToken}, 400, "invalid_grant", nil)
+	mobileCall(t, s, "POST", mobileTokens, nil, revokedCode, 400, "invalid_grant", nil)
+	mobileCall(t, s, "POST", mobileTokens, nil, pending, 200, "", &pair)
+	access = bearerHeaders(pair.AccessToken)
+	mobileCall(t, s, "GET", mobileCurrent, access, nil, 200, "", nil)
+	pending = mobileCode(t, s, g)
+	second, err = s.Login(ctx, factorEmail, factorPassword)
+	must(t, err)
 	cleared := request("POST", logout, g.Token, appOrigin, g.CSRF, 204)
 	if len(cleared.Header().Values("Set-Cookie")) != 2 {
 		t.Fatal("missing cookies")
@@ -3036,4 +3146,27 @@ func TestMobileFreshSignIn(t *testing.T) {
 	g, err = s.Login(ctx, factorEmail, factorPassword)
 	must(t, err)
 	mobileCode(t, s, g)
+}
+
+func TestLegacySessionManagement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := NewPostgres(database(t))
+	legacy := struct {
+		Store
+		SessionManagementStore
+	}{store, store.(SessionManagementStore)}
+	s, err := New(config(legacy))
+	must(t, err)
+	g, err := s.Signup(ctx, factorEmail, factorPassword)
+	must(t, err)
+	expectError(t, s.LogoutOthers(ctx, g.Token, g.CSRF), ErrInvalid)
+	page, err := s.ListSessions(ctx, g.Token, 2, "")
+	must(t, err)
+	if len(page.Items) != 1 || !page.Items[0].Current {
+		t.Fatal("missing caller")
+	}
+	must(t, s.LogoutAll(ctx, g.Token, g.CSRF))
+	_, err = s.Current(ctx, g.Token)
+	expectError(t, err, ErrUnauthorized)
 }

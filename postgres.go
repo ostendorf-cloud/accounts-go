@@ -913,18 +913,24 @@ func (p postgresStore) SessionSnapshot(ctx context.Context, id uuid.UUID, h [32]
 }
 
 func (p postgresStore) RevokeSessions(ctx context.Context, c Credential, h [32]byte, clock Clock, idle time.Duration) error {
-	return p.manageLive(ctx, c, h, clock, idle, func(q *db.Queries, now time.Time) error {
+	return p.manageLive(ctx, c, h, clock, idle, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
 		return q.RevokeAll(ctx, db.RevokeAllParams{AccountID: c.ID, AtTime: now})
 	})
 }
 
-func (p postgresStore) manageLive(ctx context.Context, c Credential, h [32]byte, clock Clock, idle time.Duration, fn func(*db.Queries, time.Time) error) error {
-	return p.manage(ctx, c, h, clock, func(q *db.Queries, _ uuid.UUID, now time.Time) error {
+func (p postgresStore) RevokeOtherSessions(ctx context.Context, c Credential, h [32]byte, clock Clock, idle time.Duration) error {
+	return p.manageLive(ctx, c, h, clock, idle, func(q *db.Queries, sid uuid.UUID, now time.Time) error {
+		return q.RevokeOthers(ctx, db.RevokeOthersParams{AccountID: c.ID, ID: sid, AtTime: now})
+	})
+}
+
+func (p postgresStore) manageLive(ctx context.Context, c Credential, h [32]byte, clock Clock, idle time.Duration, fn func(*db.Queries, uuid.UUID, time.Time) error) error {
+	return p.manage(ctx, c, h, clock, func(q *db.Queries, sid uuid.UUID, now time.Time) error {
 		if idle > 0 {
 			if _, err := q.ActiveSession(ctx, db.ActiveSessionParams{TokenHash: h[:], ExpiresAt: now, IdleAfter: now.Add(-idle)}); err != nil {
 				return lookupError(err)
 			}
 		}
-		return fn(q, now)
+		return fn(q, sid, now)
 	})
 }

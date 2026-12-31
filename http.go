@@ -165,7 +165,7 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if mobile {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 	}
-	if r.URL.Path == "/v1/sessions" && r.Method == "GET" || r.URL.Path == "/v1/sessions/logout-all" {
+	if r.URL.Path == "/v1/sessions" && r.Method == "GET" || r.URL.Path == "/v1/sessions/logout-all" || r.URL.Path == "/v1/sessions/logout-others" {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
 	routes := a.routes[r.URL.Path]
@@ -1228,6 +1228,18 @@ func (a *adapter) ListSessions(w http.ResponseWriter, r *http.Request, params ap
 		return
 	}
 	respond(w, 200, page)
+}
+
+func (a *adapter) LogoutOthers(w http.ResponseWriter, r *http.Request, _ api.LogoutOthersParams) {
+	if r.ContentLength != 0 {
+		failure(w, ErrInvalid)
+		return
+	}
+	if err := a.service.LogoutOthers(r.Context(), cookie(r, a.token), a.proof(r)); err != nil {
+		failure(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *adapter) LogoutAll(w http.ResponseWriter, r *http.Request, _ api.LogoutAllParams) {
