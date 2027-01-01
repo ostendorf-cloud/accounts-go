@@ -982,6 +982,18 @@ and deletion. See [the adapter example](../example_test.go) for both locales.
 
 ## Account mail
 
+For messages with one action, the app can call
+[mailrender.Render](../mailrender/example_test.go) to get HTML and plain text
+bodies. Supply the brand, a trusted white logo over HTTPS, the language and all localized
+copy, including readable dates. Use a short link label for Fallback. Both
+HTML links open the same address. Only plain text displays the full address.
+Optional Facts pair labels with values in reading order before the button.
+The header and button use the app color, darkened when white text would
+have less than 4.5:1 contrast in light mode. The renderer checks
+URL syntax without fetching assets. The app decides which destinations to
+trust, when to send, which subject to use and how to deliver both parts.
+On error both bodies are empty. Stop delivery for that message.
+
 1. Run Migrate and reserve accounts_go.account_mail_tokens and
    ag_rb_accounts_go_20261227114539. Configure the same policy on every replica.
    Use NewWithMail or keep the copy returned by WithMail after NewWithTOTP.

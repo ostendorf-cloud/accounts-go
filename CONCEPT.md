@@ -81,6 +81,9 @@ language, retention and deployment. A password or provider claim alone proves no
 Apps can trust a provider for matching invitations at signup.
 The app supplies encryption keys and displays recovery codes.
 The app delivers email, schedules cleanup and handles other external revocations.
+Apps can use [mailrender](mailrender) for matching HTML and plain text
+account and product emails. Each app chooses the brand, trusted logo,
+language, wording, date formats, subject and sending policy.
 Optionally the library encrypts Apple refresh tokens and retries revocation
 for seven days after accepting deletion.
 
