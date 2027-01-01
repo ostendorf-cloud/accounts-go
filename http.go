@@ -639,13 +639,7 @@ func (a *adapter) BeginPasskeyLogin(w http.ResponseWriter, r *http.Request, _ ap
 }
 
 func (a *adapter) discardEmailCeremony(w http.ResponseWriter, r *http.Request, browser string) bool {
-	h, ok := session.Digest(browser)
-	if !ok || a.service.emailKeys == nil {
-		return true
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-	defer cancel()
-	if err := a.service.emailKeys.DiscardEmailCeremony(ctx, h, a.service.cfg.Clock); err != nil {
+	if err := a.service.discardEmailCeremony(r.Context(), browser); err != nil {
 		failure(w, err)
 		return false
 	}
@@ -1306,7 +1300,7 @@ func (a *adapter) FinishEmailPasskeySelection(w http.ResponseWriter, r *http.Req
 	}
 	codes, err := a.service.FinishEmailPasskeySelection(r.Context(), cookie(r, a.token), a.proof(r), a.origin, browser, b)
 	if err != nil {
-		a.rejectEmailFinish(w, r, browser, err)
+		failure(w, err)
 		return
 	}
 	var out api.EmailKeyCodes
@@ -1356,7 +1350,7 @@ func (a *adapter) FinishEmailPasskeyRecovery(w http.ResponseWriter, r *http.Requ
 	}
 	out, err := a.service.FinishEmailPasskeyRecovery(r.Context(), v.Challenge, a.origin, browser, v.Credential)
 	if err != nil {
-		a.rejectEmailFinish(w, r, browser, err)
+		failure(w, err)
 		return
 	}
 	a.options(w, out, nil)
@@ -1374,7 +1368,7 @@ func (a *adapter) FinishEmailPasskeyLogin(w http.ResponseWriter, r *http.Request
 	}
 	g, codes, err := a.service.FinishEmailPasskeyLogin(r.Context(), v.Challenge, a.origin, browser, v.Credential, proofInput(v.TotpCode, v.RecoveryCode))
 	if err != nil {
-		a.rejectEmailFinish(w, r, browser, err)
+		failure(w, err)
 		return
 	}
 	a.cookies(w, g)

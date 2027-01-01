@@ -762,3 +762,60 @@ func TestEmailPasskeyConcurrentRemoval(t *testing.T) {
 		t.Fatal("lost the final selection")
 	}
 }
+
+func TestEmailPasskeyRejectedFinishes(t *testing.T) {
+	s, _, g, f := passkeySetup(t)
+	b := new(mailbox)
+	s, err := verifiedEmailService(t, s, g, b).WithEmailPasskeyFactor()
+	must(t, err)
+	ctx := t.Context()
+	must(t, enrollKey(t, s, g, f))
+	o, err := s.BeginEmailPasskeySelection(ctx, g.Token, g.CSRF, rpOrigin, encodeID(f.id))
+	must(t, err)
+	selection := f.ceremonyResponse(t, o.Options, 13, 1, true)
+	_, err = s.FinishEmailPasskeySelection(ctx, g.Token, "", rpOrigin, o.Browser, selection)
+	expectError(t, err, ErrForbidden)
+	_, err = s.FinishEmailPasskeySelection(ctx, g.Token, g.CSRF, rpOrigin, o.Browser, selection)
+	expectError(t, err, ErrUnauthorized)
+	codes := selectForEmail(t, s, g, f)
+
+	pending := func() string {
+		t.Helper()
+		must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+		_, err := s.ConfirmEmailSignIn(ctx, b.take(t, EmailSignIn, g.Account.Email).Token)
+		var required *EmailPasskeyRequired
+		if !errors.As(err, &required) {
+			t.Fatal("missing email challenge", err)
+		}
+		return required.Challenge
+	}
+	f.id = []byte("replacement")
+	challenge := pending()
+	o, err = s.BeginEmailPasskeyRecovery(ctx, challenge, rpOrigin, codes.Codes[0])
+	must(t, err)
+	registration := f.response(t, o.Options, 77, 0)
+	limited := *s
+	limited.cfg.Allow = func(context.Context, string) bool { return false }
+	_, err = limited.FinishEmailPasskeyRecovery(ctx, challenge, rpOrigin, o.Browser, registration)
+	expectError(t, err, ErrLimited)
+	_, err = s.FinishEmailPasskeyRecovery(ctx, challenge, rpOrigin, o.Browser, registration)
+	expectError(t, err, ErrUnauthorized)
+
+	challenge = pending()
+	o, err = s.BeginEmailPasskeyRecovery(ctx, challenge, rpOrigin, codes.Codes[1])
+	must(t, err)
+	o, err = s.FinishEmailPasskeyRecovery(ctx, challenge, rpOrigin, o.Browser, f.response(t, o.Options, 77, 0))
+	must(t, err)
+	assertion := f.ceremonyResponse(t, o.Options, 13, 2, true)
+	denied := *s
+	denied.cfg.Admit = func(context.Context, Account) bool { return false }
+	_, _, err = denied.FinishEmailPasskeyLogin(ctx, challenge, rpOrigin, o.Browser, assertion, Proof{})
+	expectError(t, err, ErrForbidden)
+	_, _, err = s.FinishEmailPasskeyLogin(ctx, challenge, rpOrigin, o.Browser, assertion, Proof{})
+	expectError(t, err, ErrUnauthorized)
+	o, err = s.BeginEmailPasskeyLogin(ctx, challenge, rpOrigin)
+	must(t, err)
+	assertion = f.ceremonyResponse(t, o.Options, 13, 3, true)
+	_, _, err = s.FinishEmailPasskeyLogin(ctx, challenge, rpOrigin, o.Browser, assertion, Proof{})
+	must(t, err)
+}

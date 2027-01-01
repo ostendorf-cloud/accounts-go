@@ -64,6 +64,26 @@ type emailCeremony struct {
 
 func emailCode(h [32]byte) [32]byte { return sha256.Sum256(append([]byte("email-passkey:"), h[:]...)) }
 
+func (s *Service) discardEmailCeremony(ctx context.Context, browser string) error {
+	h, ok := session.Digest(browser)
+	if !ok || s.emailKeys == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.emailKeys.DiscardEmailCeremony(ctx, h, s.cfg.Clock)
+}
+
+func (s *Service) finishEmailStep(ctx context.Context, action, token, csrf, challenge, origin, browser string, body []byte, proof Proof) (PasskeyOptions, Grant, RecoveryCodes, error) {
+	options, grant, codes, err := s.emailStep(ctx, EmailPasskeyStep{Action: action}, token, csrf, challenge, origin, browser, body, proof)
+	if err != nil && s.supports(origin) {
+		if discardErr := s.discardEmailCeremony(ctx, browser); discardErr != nil {
+			return PasskeyOptions{}, Grant{}, RecoveryCodes{}, discardErr
+		}
+	}
+	return options, grant, codes, err
+}
+
 func (s *Service) emailStep(ctx context.Context, step EmailPasskeyStep, token, csrf, challenge, origin, browser string, body []byte, proof Proof) (PasskeyOptions, Grant, RecoveryCodes, error) {
 	var options PasskeyOptions
 	var grant Grant
@@ -208,7 +228,7 @@ func (s *Service) BeginEmailPasskeySelection(ctx context.Context, token, csrf, o
 
 // FinishEmailPasskeySelection returns codes only on first activation.
 func (s *Service) FinishEmailPasskeySelection(ctx context.Context, token, csrf, origin, browser string, body []byte) (RecoveryCodes, error) {
-	_, _, codes, err := s.emailStep(ctx, EmailPasskeyStep{Action: "confirm"}, token, csrf, "", origin, browser, body, Proof{})
+	_, _, codes, err := s.finishEmailStep(ctx, "confirm", token, csrf, "", origin, browser, body, Proof{})
 	return codes, err
 }
 
@@ -246,12 +266,12 @@ func (s *Service) BeginEmailPasskeyRecovery(ctx context.Context, challenge, orig
 
 // FinishEmailPasskeyRecovery stages a new credential and requests its assertion.
 func (s *Service) FinishEmailPasskeyRecovery(ctx context.Context, challenge, origin, browser string, body []byte) (PasskeyOptions, error) {
-	v, _, _, err := s.emailStep(ctx, EmailPasskeyStep{Action: "stage"}, "", "", challenge, origin, browser, body, Proof{})
+	v, _, _, err := s.finishEmailStep(ctx, "stage", "", "", challenge, origin, browser, body, Proof{})
 	return v, err
 }
 
 // FinishEmailPasskeyLogin issues a session and returns new codes only after replacement.
 func (s *Service) FinishEmailPasskeyLogin(ctx context.Context, challenge, origin, browser string, body []byte, proof Proof) (Grant, RecoveryCodes, error) {
-	_, g, codes, err := s.emailStep(ctx, EmailPasskeyStep{Action: "finish"}, "", "", challenge, origin, browser, body, proof)
+	_, g, codes, err := s.finishEmailStep(ctx, "finish", "", "", challenge, origin, browser, body, proof)
 	return g, codes, err
 }
