@@ -100,6 +100,7 @@ func (s *Service) emailStep(ctx context.Context, step EmailPasskeyStep, token, c
 	if settings {
 		c, step.SessionHash, err = s.authorize(ctx, token, &csrf)
 		step.MaxAge = s.cfg.FreshAuthMaxAge
+		step.IdleTimeout = s.cfg.IdleTimeout
 	} else {
 		var ok bool
 		step.Challenge, ok = session.Digest(challenge)

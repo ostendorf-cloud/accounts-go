@@ -3386,3 +3386,42 @@ func TestEmailPasskeyExpiryUnderLock(t *testing.T) {
 		t.Fatal("sent notice after expiry")
 	}
 }
+
+func TestDisableEmailPasskeysIdleExpiryUnderLock(t *testing.T) {
+	t.Parallel()
+	s, pool, g, f := passkeySetup(t)
+	s, err := verifiedEmailService(t, s, g, new(mailbox)).WithEmailPasskeyFactor()
+	must(t, err)
+	s.cfg.IdleTimeout = 10 * time.Minute
+	s.cfg.FreshAuthMaxAge = 15 * time.Minute
+	must(t, enrollKey(t, s, g, f))
+	selectForEmail(t, s, g, f)
+
+	start := s.cfg.Clock.Now()
+	var expired atomic.Bool
+	s.cfg.Clock = snapshotClock(func() time.Time {
+		if expired.Load() {
+			return start.Add(s.cfg.IdleTimeout)
+		}
+		return start
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SELECT id FROM accounts WHERE id=$1 FOR UPDATE", g.Account.ID)
+	must(t, err)
+	done := make(chan error, 1)
+	go func() { done <- s.DisableEmailPasskeys(ctx, g.Token, g.CSRF) }()
+	waitForSessionWriter(t, ctx, pool, tx)
+	expired.Store(true)
+	must(t, tx.Commit(ctx))
+	expectError(t, <-done, ErrUnauthorized)
+
+	var remaining int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM email_passkey_codes WHERE account_id=$1", g.Account.ID).Scan(&remaining))
+	if remaining != 10 {
+		t.Fatal("recovery codes changed after idle expiry")
+	}
+}

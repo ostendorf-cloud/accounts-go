@@ -588,11 +588,12 @@ type EmailPasskeyStore interface {
 // EmailPasskeyStep describes one atomic transition. A store calls Begin with
 // eligible IDs or Finish with persisted state after consuming the browser
 // digest. Publish staged credentials only with the final session.
+// For settings, check IdleTimeout under lock. Zero disables idle expiry.
 type EmailPasskeyStep struct {
 	Action                                             string
 	SessionHash, Challenge, Browser, NextBrowser, Code [32]byte
 	Target                                             []byte
-	MaxAge                                             time.Duration
+	MaxAge, IdleTimeout                                time.Duration
 	Begin                                              func([][]byte) ([]byte, error)
 	Finish                                             func([]byte, time.Time) (PasskeyAttempt, *webauthn.Credential, []byte, error)
 	Factor                                             FactorVerifier

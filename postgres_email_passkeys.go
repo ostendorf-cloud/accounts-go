@@ -134,7 +134,7 @@ func (p postgresStore) ApplyEmailPasskey(ctx context.Context, c Credential, cloc
 	}
 	switch step.Action {
 	case "select", "confirm", "disable", "deselect":
-		err := p.manage(ctx, c, step.SessionHash, clock, func(q *db.Queries, sid uuid.UUID, now time.Time) error {
+		err := p.manageLive(ctx, c, step.SessionHash, clock, step.IdleTimeout, func(q *db.Queries, sid uuid.UUID, now time.Time) error {
 			if err := requireRecentSignIn(ctx, q, c.ID, sid, now, step.MaxAge); err != nil {
 				return err
 			}
