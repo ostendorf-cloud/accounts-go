@@ -579,6 +579,9 @@ type EmailPasskeyStore interface {
 	RedeemEmailWithPasskeys(ctx context.Context, target EmailSignInTarget, link [32]byte, clock Clock, challenge [32]byte, totpAvailable, invited bool, g Session) (totpPending, passkeyPending bool, err error)
 	EmailPasskeyOwner(context.Context, [32]byte) (Credential, error)
 	EmailPasskeySnapshot(context.Context, uuid.UUID, [32]byte, Clock, FirstFactors, int32, []byte) (MethodSnapshot, bool, [][]byte, error)
+	// DiscardEmailCeremony clears only the matching browser digest on refusal.
+	// An absent digest is a no-op. Keep the pending login and staged key.
+	DiscardEmailCeremony(context.Context, [32]byte, Clock) error
 	ApplyEmailPasskey(context.Context, Credential, Clock, EmailPasskeyStep) error
 }
 

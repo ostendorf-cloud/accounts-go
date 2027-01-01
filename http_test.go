@@ -3191,12 +3191,13 @@ func TestEmailPasskeyHTTP(t *testing.T) {
 			origin, csrf := rpOrigin, g.CSRF
 			const settings = "/v1/accounts/current/email-passkeys/"
 			const login = "/v1/email-sign-ins/passkeys/"
+			media := "application/json"
 			post := func(path string, data any, status int) []byte {
 				t.Helper()
 				raw, err := json.Marshal(data)
 				must(t, err)
 				req := httptest.NewRequest("POST", path, bytes.NewReader(raw))
-				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Content-Type", media)
 				req.Header.Set("Origin", origin)
 				req.Header.Set("X-CSRF-Token", csrf)
 				for name, value := range map[string]string{"__Host-sid": g.Token, "__Host-proof": csrf, "__Host-passkey": browser} {
@@ -3254,6 +3255,14 @@ func TestEmailPasskeyHTTP(t *testing.T) {
 			csrf = g.CSRF
 			options := post(settings+"begin", choice, 200)
 			checkOptions(options)
+			saved := browser
+			assertion := json.RawMessage(f.ceremonyResponse(t, options, 13, 1, true))
+			media = "text/plain"
+			post(settings+"finish", assertion, 415)
+			media = "application/json"
+			browser = saved
+			post(settings+"finish", assertion, 401)
+			options = post(settings+"begin", choice, 200)
 			var codes api.EmailKeyCodes
 			must(t, json.Unmarshal(post(settings+"finish", json.RawMessage(f.ceremonyResponse(t, options, 13, 1, true)), 200), &codes))
 			if codes.PasskeyCodes == nil {
@@ -3286,13 +3295,34 @@ func TestEmailPasskeyHTTP(t *testing.T) {
 				recoverInput := api.EmailKeyRecovery{Challenge: challenge, PasskeyCode: (*codes.PasskeyCodes)[0]}
 				options = post(login+"recovery/begin", recoverInput, 200)
 				post(login+"recovery/begin", recoverInput, 401)
+				saved = browser
+				registration := api.EmailKeyRegistration{Challenge: challenge, Credential: f.response(t, options, 77, 0)}
+				post(login+"recovery/finish", map[string]string{"unexpected": "field"}, 400)
+				browser = saved
+				post(login+"recovery/finish", registration, 401)
+
+				must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+				link = b.take(t, EmailSignIn, g.Account.Email)
+				must(t, json.Unmarshal(post("/v1/email-sign-ins/confirm", map[string]string{"token": link.Token}, 202), &pending))
+				challenge = pending.Challenge
+				options = post(login+"recovery/begin", api.EmailKeyRecovery{Challenge: challenge, PasskeyCode: (*codes.PasskeyCodes)[1]}, 200)
 				options = post(login+"recovery/finish", api.EmailKeyRegistration{Challenge: challenge, Credential: f.response(t, options, 77, 0)}, 200)
 				_, err = s.passkeys.PasskeyOwner(ctx, f.id)
 				expectError(t, err, ErrUnauthorized)
 			}
 			checkOptions(options)
 			attempt := api.EmailKeyAssertion{Challenge: challenge, Credential: f.ceremonyResponse(t, options, 13, 2, true)}
+			saved = browser
+			post(login+"finish", map[string]string{"unexpected": "field"}, 400)
+			browser = saved
 			if invited {
+				attempt.RecoveryCode = &proof
+			}
+			post(login+"finish", attempt, 401)
+			options = post(login+"begin", api.EmailKeyPending{Challenge: challenge}, 200)
+			attempt.Credential = f.ceremonyResponse(t, options, 13, 2, true)
+			if invited {
+				attempt.RecoveryCode = nil
 				post(login+"finish", attempt, 401)
 				options = post(login+"begin", api.EmailKeyPending{Challenge: challenge}, 200)
 				attempt.Credential = f.ceremonyResponse(t, options, 13, 3, true)

@@ -818,6 +818,20 @@ func (q *Queries) DisableEmailPolicy(ctx context.Context, accountID uuid.UUID) e
 	return err
 }
 
+const discardEmailCeremony = `-- name: DiscardEmailCeremony :exec
+UPDATE public.email_passkey_challenges SET browser_hash=NULL,updated_at=$2 WHERE browser_hash=$1
+`
+
+type DiscardEmailCeremonyParams struct {
+	BrowserHash []byte
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) DiscardEmailCeremony(ctx context.Context, arg DiscardEmailCeremonyParams) error {
+	_, err := q.db.Exec(ctx, discardEmailCeremony, arg.BrowserHash, arg.UpdatedAt)
+	return err
+}
+
 const emailChallengeOwner = `-- name: EmailChallengeOwner :one
 SELECT a.id,a.email,a.email_key,a.password_hash FROM public.email_passkey_challenges c JOIN public.accounts a ON a.id=c.account_id
 WHERE c.challenge_hash=$1 AND a.deleted_at IS NULL

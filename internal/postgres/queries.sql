@@ -793,6 +793,9 @@ FROM public.email_passkey_challenges WHERE account_id=$1 AND challenge_hash=$2 F
 -- name: ChangeEmailChallenge :exec
 UPDATE public.email_passkey_challenges SET stage=$2,target=$3,browser_hash=$4,ceremony=$5,updated_at=$6 WHERE id=$1;
 
+-- name: DiscardEmailCeremony :exec
+UPDATE public.email_passkey_challenges SET browser_hash=NULL,updated_at=$2 WHERE browser_hash=$1;
+
 -- name: DeleteEmailChallenge :exec
 DELETE FROM public.email_passkey_challenges WHERE id=$1;
 

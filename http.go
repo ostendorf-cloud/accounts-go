@@ -638,6 +638,26 @@ func (a *adapter) BeginPasskeyLogin(w http.ResponseWriter, r *http.Request, _ ap
 	a.options(w, v, err)
 }
 
+func (a *adapter) discardEmailCeremony(w http.ResponseWriter, r *http.Request, browser string) bool {
+	h, ok := session.Digest(browser)
+	if !ok || a.service.emailKeys == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if err := a.service.emailKeys.DiscardEmailCeremony(ctx, h, a.service.cfg.Clock); err != nil {
+		failure(w, err)
+		return false
+	}
+	return true
+}
+
+func (a *adapter) rejectEmailFinish(w http.ResponseWriter, r *http.Request, browser string, err error) {
+	if a.discardEmailCeremony(w, r, browser) {
+		failure(w, err)
+	}
+}
+
 func (a *adapter) discardCeremony(w http.ResponseWriter, r *http.Request, browser string) bool {
 	// A transport error still spends the browser's ceremony.
 	if h, ok := session.Digest(browser); ok {
@@ -657,7 +677,7 @@ func (a *adapter) credentialBody(w http.ResponseWriter, r *http.Request) (string
 	if err == nil && parseErr == nil && media == "application/json" {
 		return browser, b, true
 	}
-	if !a.discardCeremony(w, r, browser) {
+	if !a.discardEmailCeremony(w, r, browser) || !a.discardCeremony(w, r, browser) {
 		return "", nil, false
 	}
 	var large *http.MaxBytesError
@@ -1286,7 +1306,7 @@ func (a *adapter) FinishEmailPasskeySelection(w http.ResponseWriter, r *http.Req
 	}
 	codes, err := a.service.FinishEmailPasskeySelection(r.Context(), cookie(r, a.token), a.proof(r), a.origin, browser, b)
 	if err != nil {
-		failure(w, err)
+		a.rejectEmailFinish(w, r, browser, err)
 		return
 	}
 	var out api.EmailKeyCodes
@@ -1331,11 +1351,15 @@ func (a *adapter) FinishEmailPasskeyRecovery(w http.ResponseWriter, r *http.Requ
 	}
 	var v api.EmailKeyRegistration
 	if !validFields(b, []string{"challenge", "credential"}) || json.Unmarshal(b, &v) != nil {
-		failure(w, ErrInvalid)
+		a.rejectEmailFinish(w, r, browser, ErrInvalid)
 		return
 	}
 	out, err := a.service.FinishEmailPasskeyRecovery(r.Context(), v.Challenge, a.origin, browser, v.Credential)
-	a.options(w, out, err)
+	if err != nil {
+		a.rejectEmailFinish(w, r, browser, err)
+		return
+	}
+	a.options(w, out, nil)
 }
 
 func (a *adapter) FinishEmailPasskeyLogin(w http.ResponseWriter, r *http.Request, _ api.FinishEmailPasskeyLoginParams) {
@@ -1345,12 +1369,12 @@ func (a *adapter) FinishEmailPasskeyLogin(w http.ResponseWriter, r *http.Request
 	}
 	var v api.EmailKeyAssertion
 	if !validFields(b, []string{"challenge", "credential", "totp_code", "recovery_code"}) || json.Unmarshal(b, &v) != nil || v.TotpCode != nil && v.RecoveryCode != nil {
-		failure(w, ErrInvalid)
+		a.rejectEmailFinish(w, r, browser, ErrInvalid)
 		return
 	}
 	g, codes, err := a.service.FinishEmailPasskeyLogin(r.Context(), v.Challenge, a.origin, browser, v.Credential, proofInput(v.TotpCode, v.RecoveryCode))
 	if err != nil {
-		failure(w, err)
+		a.rejectEmailFinish(w, r, browser, err)
 		return
 	}
 	a.cookies(w, g)

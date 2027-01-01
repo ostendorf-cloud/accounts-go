@@ -29,6 +29,10 @@ func (p postgresStore) EmailPasskeyOwner(ctx context.Context, h [32]byte) (Crede
 	return Credential{Account{a.ID, a.Email}, a.EmailKey, a.PasswordHash}, lookupError(err)
 }
 
+func (p postgresStore) DiscardEmailCeremony(ctx context.Context, h [32]byte, clock Clock) error {
+	return p.schema.Queries(p.pool).DiscardEmailCeremony(ctx, db.DiscardEmailCeremonyParams{BrowserHash: h[:], UpdatedAt: clock.Now().UTC()})
+}
+
 func emailSelections(ctx context.Context, q *db.Queries, id uuid.UUID) ([][]byte, error) {
 	var keys [][]byte
 	for offset := int32(0); ; offset += keyBatchSize {
