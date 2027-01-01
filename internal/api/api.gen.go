@@ -118,6 +118,36 @@ func (e EmailPasskeyChallengeNextStep) Valid() bool {
 	}
 }
 
+// Defines values for EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType.
+const (
+	EmailPasskeyRequestOptionsPublicKeyAllowCredentialsTypePublicKey EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType = "public-key"
+)
+
+// Valid indicates whether the value is a known member of the EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType enum.
+func (e EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType) Valid() bool {
+	switch e {
+	case EmailPasskeyRequestOptionsPublicKeyAllowCredentialsTypePublicKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailPasskeyRequestOptionsPublicKeyUserVerification.
+const (
+	Required EmailPasskeyRequestOptionsPublicKeyUserVerification = "required"
+)
+
+// Valid indicates whether the value is a known member of the EmailPasskeyRequestOptionsPublicKeyUserVerification enum.
+func (e EmailPasskeyRequestOptionsPublicKeyUserVerification) Valid() bool {
+	switch e {
+	case Required:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for InvitationConfirmationInputLocale.
 const (
 	InvitationConfirmationInputLocaleDe InvitationConfirmationInputLocale = "de"
@@ -866,6 +896,30 @@ type EmailPasskeyChallenge struct {
 
 // EmailPasskeyChallengeNextStep Example: email_passkey
 type EmailPasskeyChallengeNextStep string
+
+// EmailPasskeyRequestOptions Verify the selected key, an eligible sign-in key or the staged replacement.
+//
+// Example: {"publicKey":{"allowCredentials":[{"id":"BAUG","type":"public-key"}],"challenge":"AQID","rpId":"example.org","userVerification":"required"}}
+type EmailPasskeyRequestOptions struct {
+	PublicKey struct {
+		AllowCredentials []struct {
+			// Id Unpadded base64url credential ID.
+			//
+			// Example: AQID
+			Id   CredentialID                                            `json:"id"`
+			Type EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType `json:"type"`
+		} `json:"allowCredentials"`
+		Challenge        string                                              `json:"challenge"`
+		RpId             string                                              `json:"rpId"`
+		UserVerification EmailPasskeyRequestOptionsPublicKeyUserVerification `json:"userVerification"`
+	} `json:"publicKey"`
+}
+
+// EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType defines model for EmailPasskeyRequestOptions.PublicKey.AllowCredentials.Type.
+type EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType string
+
+// EmailPasskeyRequestOptionsPublicKeyUserVerification defines model for EmailPasskeyRequestOptions.PublicKey.UserVerification.
+type EmailPasskeyRequestOptionsPublicKeyUserVerification string
 
 // ExtendedAccountMethods defines model for ExtendedAccountMethods.
 type ExtendedAccountMethods struct {

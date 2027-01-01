@@ -3236,6 +3236,15 @@ func TestEmailPasskeyHTTP(t *testing.T) {
 				}
 				return w.Body.Bytes()
 			}
+			checkOptions := func(raw []byte) {
+				t.Helper()
+				var options api.EmailPasskeyRequestOptions
+				must(t, json.Unmarshal(raw, &options))
+				keys := options.PublicKey.AllowCredentials
+				if options.PublicKey.UserVerification != "required" || len(keys) != 1 || keys[0].Type != "public-key" || keys[0].Id != encodeID(f.id) {
+					t.Fatal("expected user verification with only the eligible credential")
+				}
+			}
 			choice := api.EmailKeyChoice{CredentialId: encodeID(f.id)}
 			origin = "https://other.example.org"
 			post(settings+"begin", choice, 403)
@@ -3244,6 +3253,7 @@ func TestEmailPasskeyHTTP(t *testing.T) {
 			post(settings+"begin", choice, 403)
 			csrf = g.CSRF
 			options := post(settings+"begin", choice, 200)
+			checkOptions(options)
 			var codes api.EmailKeyCodes
 			must(t, json.Unmarshal(post(settings+"finish", json.RawMessage(f.ceremonyResponse(t, options, 13, 1, true)), 200), &codes))
 			if codes.PasskeyCodes == nil {
@@ -3280,6 +3290,7 @@ func TestEmailPasskeyHTTP(t *testing.T) {
 				_, err = s.passkeys.PasskeyOwner(ctx, f.id)
 				expectError(t, err, ErrUnauthorized)
 			}
+			checkOptions(options)
 			attempt := api.EmailKeyAssertion{Challenge: challenge, Credential: f.ceremonyResponse(t, options, 13, 2, true)}
 			if invited {
 				post(login+"finish", attempt, 401)

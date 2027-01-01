@@ -1518,7 +1518,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RequestOptions'
+                $ref: '#/components/schemas/EmailPasskeyRequestOptions'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -1683,7 +1683,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RequestOptions'
+                $ref: '#/components/schemas/EmailPasskeyRequestOptions'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -1826,7 +1826,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RequestOptions'
+                $ref: '#/components/schemas/EmailPasskeyRequestOptions'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -3681,6 +3681,40 @@ components:
               type: object
             attestation:
               type: string
+    EmailPasskeyRequestOptions:
+      description: Verify the selected key, an eligible sign-in key or the staged replacement.
+      example:
+        publicKey:
+          challenge: AQID
+          rpId: example.org
+          userVerification: required
+          allowCredentials: [{type: public-key, id: BAUG}]
+      type: object
+      required: [publicKey]
+      properties:
+        publicKey:
+          type: object
+          required: [challenge, rpId, userVerification, allowCredentials]
+          properties:
+            challenge:
+              type: string
+            rpId:
+              type: string
+            userVerification:
+              type: string
+              enum: [required]
+            allowCredentials:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [type, id]
+                properties:
+                  type:
+                    type: string
+                    enum: [public-key]
+                  id:
+                    $ref: '#/components/schemas/CredentialID'
     RequestOptions:
       description: Discoverable sign-in has no allowCredentials list.
       example:
