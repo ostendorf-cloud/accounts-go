@@ -197,14 +197,11 @@ func (s *Service) emailOptions(c Credential, origin string, ids [][]byte, regist
 		if len(ids) == 0 {
 			return nil, ErrUnauthorized
 		}
-		var request *protocol.CredentialAssertion
-		request, data, err = s.passkeys.BeginDiscoverableLogin(webauthn.WithLoginOrigin(origin), webauthn.WithUserVerification(protocol.VerificationRequired))
-		if err == nil {
-			for _, id := range ids {
-				request.Response.AllowedCredentials = append(request.Response.AllowedCredentials, protocol.CredentialDescriptor{Type: protocol.PublicKeyCredentialType, CredentialID: id})
-			}
-			options = request
+		user := passkeyUser{Account: c.Account, keys: make([]webauthn.Credential, len(ids))}
+		for i, id := range ids {
+			user.keys[i].ID = id
 		}
+		options, data, err = s.passkeys.BeginLogin(user, webauthn.WithLoginOrigin(origin), webauthn.WithUserVerification(protocol.VerificationRequired))
 	}
 	if err != nil {
 		return nil, err

@@ -92,7 +92,9 @@ func (f authenticatorFixture) ceremonyResponse(t *testing.T, options []byte, fla
 		}
 		fields["signature"] = encodeID(signature)
 		fields["authenticatorData"] = encodeID(auth)
-		fields["userHandle"] = encodeID(f.handle)
+		if f.handle != nil {
+			fields["userHandle"] = encodeID(f.handle)
+		}
 	}
 	raw, err := json.Marshal(map[string]any{"id": encodeID(f.id), "rawId": encodeID(f.id), "type": "public-key", "response": fields, "clientExtensionResults": map[string]any{}})
 	must(t, err)
@@ -178,6 +180,7 @@ func TestPasskeyRefusals(t *testing.T) {
 	must(t, enrollKey(t, s, g, f))
 	for name, change := range map[string]func(*authenticatorFixture){
 		"unknown":   func(x *authenticatorFixture) { x.id = []byte("unknown") },
+		"omitted":   func(x *authenticatorFixture) { x.handle = nil },
 		"handle":    func(x *authenticatorFixture) { x.handle = []byte("wrong") },
 		"signature": func(x *authenticatorFixture) { x.badSignature = true },
 		"RP":        func(x *authenticatorFixture) { x.rp = "other.example.org" },
@@ -633,11 +636,21 @@ func TestEmailPasskeyCeremony(t *testing.T) {
 	must(t, err)
 	var staged emailCeremony
 	must(t, json.Unmarshal(raw, &staged))
-	for _, test := range []string{"valid", "no UV", "other user", "other RP", "bad signature"} {
+	for _, test := range []string{"valid", "omitted", "null", "backup", "unlisted", "empty", "no UV", "other user", "other RP", "bad signature"} {
 		t.Run(test, func(t *testing.T) {
 			other := f
+			data := staged.Data
 			flags := byte(13)
 			switch test {
+			case "backup":
+				data.AllowedCredentialIDs = [][]byte{[]byte("another"), k.ID}
+				other.handle = nil
+			case "unlisted":
+				data.AllowedCredentialIDs = [][]byte{[]byte("another")}
+			case "omitted":
+				other.handle = nil
+			case "empty":
+				other.handle = []byte{}
 			case "no UV":
 				flags = 9
 			case "other user":
@@ -647,11 +660,15 @@ func TestEmailPasskeyCeremony(t *testing.T) {
 			case "bad signature":
 				other.badSignature = true
 			}
-			_, a, err := s.parseAssertion(ctx, rpOrigin, Ceremony{}, staged.Data, other.ceremonyResponse(t, o.Options, flags, 1, true), &c)
+			body := other.ceremonyResponse(t, o.Options, flags, 1, true)
+			if test == "null" {
+				body = bytes.Replace(body, []byte(`"userHandle":"`+encodeID(f.handle)+`"`), []byte(`"userHandle":null`), 1)
+			}
+			_, a, err := s.parseAssertion(ctx, rpOrigin, Ceremony{}, data, body, &c)
 			if err == nil {
 				err = a.Verify(*staged.Staged)
 			}
-			if test == "valid" {
+			if test == "valid" || test == "omitted" || test == "null" || test == "backup" {
 				must(t, err)
 			} else {
 				expectError(t, err, ErrUnauthorized)

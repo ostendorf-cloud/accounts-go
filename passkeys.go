@@ -407,7 +407,10 @@ func (s *Service) parseAssertion(ctx context.Context, origin string, state Cerem
 		return Credential{}, PasskeyAttempt{}, err
 	}
 	auth := parsed.Response.AuthenticatorData
-	if !bytes.Equal(parsed.Response.UserHandle, c.ID[:]) || !auth.Flags.UserPresent() || (owner != nil || s.passkeys.required) && !auth.Flags.UserVerified() {
+	if handle := parsed.Response.UserHandle; (owner == nil || handle != nil) && !bytes.Equal(handle, c.ID[:]) {
+		return Credential{}, PasskeyAttempt{}, ErrUnauthorized
+	}
+	if !auth.Flags.UserPresent() || (owner != nil || s.passkeys.required) && !auth.Flags.UserVerified() {
 		return Credential{}, PasskeyAttempt{}, ErrUnauthorized
 	}
 	if owner == nil && !s.cfg.Admit(ctx, c.Account) {
@@ -415,12 +418,25 @@ func (s *Service) parseAssertion(ctx context.Context, origin string, state Cerem
 	}
 	attempt := PasskeyAttempt{ID: parsed.RawID, Count: auth.Counter, Verified: auth.Flags.UserVerified(), BackupState: auth.Flags.HasBackupState(), ExpiresAt: state.ExpiresAt}
 	attempt.Verify = func(key webauthn.Credential) error {
-		_, credential, err := s.passkeys.ValidatePasskeyLogin(func(rawID, handle []byte) (webauthn.User, error) {
-			if !bytes.Equal(rawID, key.ID) || !bytes.Equal(handle, c.ID[:]) {
-				return nil, ErrUnauthorized
+		if !bytes.Equal(parsed.RawID, key.ID) {
+			return ErrUnauthorized
+		}
+		user := passkeyUser{c.Account, []webauthn.Credential{key}}
+		var credential *webauthn.Credential
+		var err error
+		if owner != nil {
+			if !selected(data.AllowedCredentialIDs, key.ID) {
+				return ErrUnauthorized
 			}
-			return passkeyUser{c.Account, []webauthn.Credential{key}}, nil
-		}, data, parsed)
+			// Validate only the locked credential from the original allow list.
+			sessionData := data
+			sessionData.AllowedCredentialIDs = [][]byte{key.ID}
+			credential, err = s.passkeys.ValidateLogin(user, sessionData, parsed)
+		} else {
+			_, credential, err = s.passkeys.ValidatePasskeyLogin(func(_, _ []byte) (webauthn.User, error) {
+				return user, nil
+			}, data, parsed)
+		}
 		if err != nil {
 			return ErrUnauthorized
 		}

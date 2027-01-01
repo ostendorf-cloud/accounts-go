@@ -1556,7 +1556,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Assertion'
+              $ref: '#/components/schemas/EmailPasskeyAssertion'
       responses:
         '200':
           description: Select a verified passkey and show codes on activation.
@@ -3393,7 +3393,7 @@ components:
           $ref: '#/components/schemas/ChallengeValue'
         credential:
           allOf:
-            - $ref: '#/components/schemas/Assertion'
+            - $ref: '#/components/schemas/EmailPasskeyAssertion'
           x-go-type: json.RawMessage
         totp_code:
           $ref: '#/components/schemas/AuthenticatorCode'
@@ -3734,6 +3734,37 @@ components:
             userVerification:
               type: string
               description: The server requests preferred or required user verification.
+    EmailPasskeyAssertion:
+      description: Account-bound assertion. If supplied, the user handle must match the 16-byte account UUID.
+      example:
+        id: AQID
+        rawId: AQID
+        type: public-key
+        response: {clientDataJSON: e30, authenticatorData: AQID, signature: AQID}
+      type: object
+      required: [id, rawId, type, response]
+      properties:
+        id:
+          $ref: '#/components/schemas/CredentialID'
+        rawId:
+          $ref: '#/components/schemas/CredentialID'
+        type:
+          type: string
+          enum: [public-key]
+        response:
+          type: object
+          description: Authenticator response with unpadded base64url binary fields.
+          required: [clientDataJSON, authenticatorData, signature]
+          properties:
+            clientDataJSON:
+              type: string
+            authenticatorData:
+              type: string
+            signature:
+              type: string
+            userHandle:
+              type: string
+              nullable: true
     Assertion:
       description: Browser assertion with a 16-byte account UUID handle.
       example:

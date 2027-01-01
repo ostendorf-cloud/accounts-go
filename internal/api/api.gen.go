@@ -103,6 +103,21 @@ func (e DeletionResultStatus) Valid() bool {
 	}
 }
 
+// Defines values for EmailPasskeyAssertionType.
+const (
+	EmailPasskeyAssertionTypePublicKey EmailPasskeyAssertionType = "public-key"
+)
+
+// Valid indicates whether the value is a known member of the EmailPasskeyAssertionType enum.
+func (e EmailPasskeyAssertionType) Valid() bool {
+	switch e {
+	case EmailPasskeyAssertionTypePublicKey:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EmailPasskeyChallengeNextStep.
 const (
 	EmailPasskey EmailPasskeyChallengeNextStep = "email_passkey"
@@ -876,6 +891,33 @@ type EmailLoginInput struct {
 	// InvitedSignup After preview and an explicit click, submit the fragment token and any independent confirmation. For existing identities finish login and any challenge, then preview and accept with an empty object in the new session.
 	InvitedSignup *InvitedSignup `json:"invited_signup,omitempty"`
 }
+
+// EmailPasskeyAssertion Account-bound assertion. If supplied, the user handle must match the 16-byte account UUID.
+//
+// Example: {"id":"AQID","rawId":"AQID","response":{"authenticatorData":"AQID","clientDataJSON":"e30","signature":"AQID"},"type":"public-key"}
+type EmailPasskeyAssertion struct {
+	// Id Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	Id CredentialID `json:"id"`
+
+	// RawId Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	RawId CredentialID `json:"rawId"`
+
+	// Response Authenticator response with unpadded base64url binary fields.
+	Response struct {
+		AuthenticatorData string  `json:"authenticatorData"`
+		ClientDataJSON    string  `json:"clientDataJSON"`
+		Signature         string  `json:"signature"`
+		UserHandle        *string `json:"userHandle"`
+	} `json:"response"`
+	Type EmailPasskeyAssertionType `json:"type"`
+}
+
+// EmailPasskeyAssertionType defines model for EmailPasskeyAssertion.Type.
+type EmailPasskeyAssertionType string
 
 // EmailPasskeyChallenge defines model for EmailPasskeyChallenge.
 type EmailPasskeyChallenge struct {
@@ -1916,7 +1958,7 @@ type FinishDeletionPasskeyJSONRequestBody = Assertion
 type BeginEmailPasskeySelectionJSONRequestBody = EmailKeyChoice
 
 // FinishEmailPasskeySelectionJSONRequestBody defines body for FinishEmailPasskeySelection for application/json ContentType.
-type FinishEmailPasskeySelectionJSONRequestBody = Assertion
+type FinishEmailPasskeySelectionJSONRequestBody = EmailPasskeyAssertion
 
 // StartOIDCLinkJSONRequestBody defines body for StartOIDCLink for application/json ContentType.
 type StartOIDCLinkJSONRequestBody = LinkInput

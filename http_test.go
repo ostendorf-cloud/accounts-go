@@ -3246,6 +3246,8 @@ func TestEmailPasskeyHTTP(t *testing.T) {
 					t.Fatal("expected user verification with only the eligible credential")
 				}
 			}
+			withoutHandle := f
+			withoutHandle.handle = nil
 			choice := api.EmailKeyChoice{CredentialId: encodeID(f.id)}
 			origin = "https://other.example.org"
 			post(settings+"begin", choice, 403)
@@ -3264,7 +3266,7 @@ func TestEmailPasskeyHTTP(t *testing.T) {
 			post(settings+"finish", assertion, 401)
 			options = post(settings+"begin", choice, 200)
 			var codes api.EmailKeyCodes
-			must(t, json.Unmarshal(post(settings+"finish", json.RawMessage(f.ceremonyResponse(t, options, 13, 1, true)), 200), &codes))
+			must(t, json.Unmarshal(post(settings+"finish", json.RawMessage(withoutHandle.ceremonyResponse(t, options, 13, 1, true)), 200), &codes))
 			if codes.PasskeyCodes == nil {
 				t.Fatal("no codes")
 			}
@@ -3311,6 +3313,7 @@ func TestEmailPasskeyHTTP(t *testing.T) {
 				expectError(t, err, ErrUnauthorized)
 			}
 			checkOptions(options)
+			f.handle = nil
 			attempt := api.EmailKeyAssertion{Challenge: challenge, Credential: f.ceremonyResponse(t, options, 13, 2, true)}
 			saved = browser
 			post(login+"finish", map[string]string{"unexpected": "field"}, 400)
