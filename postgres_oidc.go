@@ -242,6 +242,17 @@ func (p postgresStore) UnlinkIdentity(ctx context.Context, c Credential, h [32]b
 }
 
 func (p postgresStore) SignInSnapshot(ctx context.Context, id uuid.UUID, h [32]byte, clock Clock, f FirstFactors, limit int32, after []byte) (MethodSnapshot, error) {
+	m, _, _, err := p.snapshot(ctx, id, h, clock, f, limit, after, false)
+	return m, err
+}
+
+func (p postgresStore) EmailPasskeySnapshot(ctx context.Context, id uuid.UUID, h [32]byte, clock Clock, f FirstFactors, limit int32, after []byte) (MethodSnapshot, bool, [][]byte, error) {
+	return p.snapshot(ctx, id, h, clock, f, limit, after, true)
+}
+
+func (p postgresStore) snapshot(ctx context.Context, id uuid.UUID, h [32]byte, clock Clock, f FirstFactors, limit int32, after []byte, extended bool) (MethodSnapshot, bool, [][]byte, error) {
+	var enabled bool
+	var keys [][]byte
 	var m MethodSnapshot
 	err := pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		q := p.schema.Queries(tx)
@@ -252,6 +263,16 @@ func (p postgresStore) SignInSnapshot(ctx context.Context, id uuid.UUID, h [32]b
 		}
 		if a.ID != id {
 			return ErrUnauthorized
+		}
+		if extended {
+			enabled, err = q.EmailPolicy(ctx, id)
+			if err != nil {
+				return err
+			}
+			keys, err = emailSelections(ctx, q, id)
+			if err != nil {
+				return err
+			}
 		}
 		m, err = available(ctx, q, id, a.PasswordHash, f, now)
 		if err != nil {
@@ -291,7 +312,7 @@ func (p postgresStore) SignInSnapshot(ctx context.Context, id uuid.UUID, h [32]b
 		}
 		return nil
 	})
-	return m, err
+	return m, enabled, keys, err
 }
 
 func (p postgresStore) ClaimReturn(ctx context.Context, id string, state, browser [32]byte, now time.Time) (OIDCReturn, error) {

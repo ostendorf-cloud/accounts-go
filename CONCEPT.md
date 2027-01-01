@@ -22,6 +22,11 @@ can create, list, revoke and import invitations without a session. Imported link
 Apps can enable single-use sign-in links for previously confirmed addresses.
 If signup is open, a link can create an admitted passwordless account and
 confirm its address. An enrolled authenticator still requires a code.
+A person can require specific passkeys after an email link, including an
+invitation. Each selection and sign-in requires user verification. A separate
+recovery code lets the person register a replacement and prove it before
+signing in. An enrolled authenticator still applies. Standalone passkey
+sign-in stays independent.
 Apps can accept up to 100 addressed invitations together at first email signup.
 
 A password signup creates an account and a session together. Login checks the

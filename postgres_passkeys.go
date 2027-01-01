@@ -106,17 +106,9 @@ func (p postgresStore) RegisterPasskey(ctx context.Context, c Credential, h [32]
 		if err := complete(ctx, q, c, s, RegisterPasskey, state.Binding, now); err != nil {
 			return err
 		}
-		transports := make([]string, len(k.Transport))
-		for i, v := range k.Transport {
-			transports[i] = string(v)
-		}
 		now = now.Truncate(time.Microsecond)
-		n, err := q.SaveKey(ctx, db.SaveKeyParams{AccountID: c.ID, CredentialID: k.ID, PublicKey: k.PublicKey, SignCount: int64(k.Authenticator.SignCount), Aaguid: k.Authenticator.AAGUID, Transports: transports, BackupEligible: k.Flags.BackupEligible, BackupState: k.Flags.BackupState, UvInitialized: k.Flags.UserVerified, AttestationType: k.AttestationType, CreatedAt: now})
-		if err != nil {
+		if err := savePasskey(ctx, q, c, k, now); err != nil {
 			return err
-		}
-		if n == 0 {
-			return ErrConflict
 		}
 		result = Passkey{base64.RawURLEncoding.EncodeToString(k.ID), now}
 		return nil
@@ -126,6 +118,9 @@ func (p postgresStore) RegisterPasskey(ctx context.Context, c Credential, h [32]
 
 func (p postgresStore) RemovePasskey(ctx context.Context, c Credential, h [32]byte, clock Clock, id []byte, f FirstFactors, a Authorization) error {
 	return p.change(ctx, c, h, clock, RemovePasskey, a, func(q *db.Queries, r db.SaveAuthorizationParams) error {
+		if err := deselectEmail(ctx, q, c, id, r.CreatedAt, false); err != nil {
+			return err
+		}
 		key, err := q.DeleteKey(ctx, db.DeleteKeyParams{AccountID: c.ID, CredentialID: id})
 		if err != nil {
 			return lookupError(err)
@@ -226,6 +221,13 @@ func checkLoginBinding(ctx context.Context, q *db.Queries, c Credential, digest 
 		if owner.ID == c.ID && owner.Email == c.Email && !owner.DeletedAt.Valid && owner.EmailVerifiedAt.Valid {
 			d := emailBinding(c.Account, owner.EmailVerifiedAt.Time)
 			if bytes.Equal(d[:], digest) {
+				enabled, err := q.EmailPolicy(ctx, c.ID)
+				if err != nil {
+					return err
+				}
+				if enabled {
+					return ErrUnauthorized
+				}
 				return nil
 			}
 		}
@@ -337,4 +339,20 @@ func verifyPasskey(ctx context.Context, q *db.Queries, c Credential, clock Clock
 		return k, err
 	}
 	return k, nil
+}
+
+func savePasskey(ctx context.Context, q *db.Queries, c Credential, k webauthn.Credential, now time.Time) error {
+	transports := make([]string, len(k.Transport))
+	for i, v := range k.Transport {
+		transports[i] = string(v)
+	}
+	now = now.Truncate(time.Microsecond)
+	n, err := q.SaveKey(ctx, db.SaveKeyParams{AccountID: c.ID, CredentialID: k.ID, PublicKey: k.PublicKey, SignCount: int64(k.Authenticator.SignCount), Aaguid: k.Authenticator.AAGUID, Transports: transports, BackupEligible: k.Flags.BackupEligible, BackupState: k.Flags.BackupState, UvInitialized: k.Flags.UserVerified, AttestationType: k.AttestationType, CreatedAt: now})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrConflict
+	}
+	return nil
 }

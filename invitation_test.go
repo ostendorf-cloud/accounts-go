@@ -1224,3 +1224,35 @@ func TestInvitationLoopbackHTTP(t *testing.T) {
 		expectError(t, err, want)
 	})
 }
+
+func TestInvitedEmailPasskeyRevocation(t *testing.T) {
+	ctx := t.Context()
+	s, pool, g := invitationSetup(t)
+	b := new(mailbox)
+	s, err := verifiedEmailService(t, s, g, b).WithPasskeys(rpConfig())
+	must(t, err)
+	s, err = s.WithEmailPasskeyFactor()
+	must(t, err)
+	f := fixture(g.Account.ID)
+	must(t, enrollKey(t, s, g, f))
+	selectForEmail(t, s, g, f)
+	invite, err := s.CreateInvitation(ctx, g.Token, g.CSRF, invitationInput(s))
+	must(t, err)
+	must(t, s.RequestEmailSignInInvited(ctx, g.Account.Email, linkToken(t, invite)))
+	link := b.take(t, EmailSignIn, g.Account.Email)
+	_, err = s.ConfirmEmailSignIn(ctx, link.Token)
+	var pending *EmailPasskeyRequired
+	if !errors.As(err, &pending) {
+		t.Fatal("expected passkey", err)
+	}
+	options, err := s.BeginEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin)
+	must(t, err)
+	must(t, s.RevokeInvitation(ctx, g.Token, g.CSRF, invite.Invitation.Id))
+	_, _, err = s.FinishEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin, options.Browser, f.ceremonyResponse(t, options.Options, 13, 2, true), Proof{})
+	expectError(t, err, ErrInvitationRevoked)
+	var n int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM sessions").Scan(&n))
+	if n != 1 || len(b.messages) != 0 {
+		t.Fatal("grant for revoked invitation")
+	}
+}

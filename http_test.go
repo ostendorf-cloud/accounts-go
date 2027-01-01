@@ -3170,3 +3170,228 @@ func TestLegacySessionManagement(t *testing.T) {
 	_, err = s.Current(ctx, g.Token)
 	expectError(t, err, ErrUnauthorized)
 }
+
+func TestEmailPasskeyHTTP(t *testing.T) {
+	for _, invited := range []bool{false, true} {
+		t.Run(map[bool]string{true: "invited TOTP", false: "replacement"}[invited], func(t *testing.T) {
+			ctx := t.Context()
+			s, pool, g := invitationSetup(t)
+			b := new(mailbox)
+			s = verifiedEmailService(t, s, g, b)
+			s, err := s.WithPasskeys(rpConfig())
+			must(t, err)
+			s, err = s.WithEmailPasskeyFactor()
+			must(t, err)
+			f := fixture(g.Account.ID)
+			must(t, enrollKey(t, s, g, f))
+			handler, err := s.Handler(rpOrigin, "__Host-sid", "__Host-proof")
+			must(t, err)
+			mobile := startMobileLogin(t, s)
+			var browser, sessionToken string
+			origin, csrf := rpOrigin, g.CSRF
+			const settings = "/v1/accounts/current/email-passkeys/"
+			const login = "/v1/email-sign-ins/passkeys/"
+			media := "application/json"
+			post := func(path string, data any, status int) []byte {
+				t.Helper()
+				raw, err := json.Marshal(data)
+				must(t, err)
+				req := httptest.NewRequest("POST", path, bytes.NewReader(raw))
+				req.Header.Set("Content-Type", media)
+				req.Header.Set("Origin", origin)
+				req.Header.Set("X-CSRF-Token", csrf)
+				for name, value := range map[string]string{"__Host-sid": g.Token, "__Host-proof": csrf, "__Host-passkey": browser} {
+					if value != "" {
+						req.AddCookie(&http.Cookie{Name: name, Value: value})
+					}
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, req)
+				if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("%s got %d want %d", path, w.Code, status)
+				}
+				final := path == login+"finish" && status == 200
+				resp := w.Result()
+				t.Cleanup(func() { _ = resp.Body.Close() })
+				cookies := 0
+				for _, cookie := range resp.Cookies() {
+					if cookie.Name == "__Host-passkey" {
+						browser = cookie.Value
+						continue
+					}
+					if cookie.Name == "__Host-sid" {
+						sessionToken = cookie.Value
+					}
+					cookies++
+				}
+				var rows int
+				must(t, pool.QueryRow(ctx, "SELECT count(*) FROM sessions").Scan(&rows))
+				if final {
+					if rows != 2 || cookies != 2 || sessionToken == "" {
+						t.Fatal("missing session")
+					}
+					b.take(t, NewSignIn, g.Account.Email)
+					mobile.resume(t, resp.Cookies())
+				} else if rows != 1 || cookies != 0 || len(b.messages) != 0 {
+					t.Fatal("premature grant")
+				}
+				return w.Body.Bytes()
+			}
+			checkOptions := func(raw []byte) {
+				t.Helper()
+				var options api.EmailPasskeyRequestOptions
+				must(t, json.Unmarshal(raw, &options))
+				keys := options.PublicKey.AllowCredentials
+				if options.PublicKey.UserVerification != "required" || len(keys) != 1 || keys[0].Type != "public-key" || keys[0].Id != encodeID(f.id) {
+					t.Fatal("expected user verification with only the eligible credential")
+				}
+			}
+			withoutHandle := f
+			withoutHandle.handle = nil
+			choice := api.EmailKeyChoice{CredentialId: encodeID(f.id)}
+			origin = "https://other.example.org"
+			post(settings+"begin", choice, 403)
+			origin = rpOrigin
+			csrf = ""
+			post(settings+"begin", choice, 403)
+			csrf = g.CSRF
+			options := post(settings+"begin", choice, 200)
+			checkOptions(options)
+			saved := browser
+			assertion := json.RawMessage(f.ceremonyResponse(t, options, 13, 1, true))
+			media = "text/plain"
+			post(settings+"finish", assertion, 415)
+			media = "application/json"
+			browser = saved
+			post(settings+"finish", assertion, 401)
+			options = post(settings+"begin", choice, 200)
+			var codes api.EmailKeyCodes
+			must(t, json.Unmarshal(post(settings+"finish", json.RawMessage(withoutHandle.ceremonyResponse(t, options, 13, 1, true)), 200), &codes))
+			if codes.PasskeyCodes == nil {
+				t.Fatal("no codes")
+			}
+			var proof string
+			if invited {
+				input := handLink(t, s, g, invitationInput(s))
+				setup, err := s.BeginTOTP(ctx, g.Token, g.CSRF, CredentialProof{})
+				must(t, err)
+				recovery, err := s.ConfirmTOTP(ctx, g.Token, g.CSRF, authenticator(t, setup.URI, s.cfg.Clock.Now()))
+				must(t, err)
+				proof = recovery.Codes[0]
+				must(t, s.RequestEmailSignInInvited(ctx, g.Account.Email, input))
+			} else {
+				must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+			}
+			link := b.take(t, EmailSignIn, g.Account.Email)
+			var pending api.EmailPasskeyChallenge
+			must(t, json.Unmarshal(post("/v1/email-sign-ins/confirm", map[string]string{"token": link.Token}, 202), &pending))
+			if pending.NextStep != "email_passkey" || pending.TotpRequired != invited {
+				t.Fatal("wrong step")
+			}
+			challenge := pending.Challenge
+			if invited {
+				post(login+"recovery/begin", api.EmailKeyRecovery{Challenge: challenge, PasskeyCode: proof}, 401)
+				options = post(login+"begin", api.EmailKeyPending{Challenge: challenge}, 200)
+			} else {
+				f.id = []byte("replacement")
+				recoverInput := api.EmailKeyRecovery{Challenge: challenge, PasskeyCode: (*codes.PasskeyCodes)[0]}
+				options = post(login+"recovery/begin", recoverInput, 200)
+				post(login+"recovery/begin", recoverInput, 401)
+				saved = browser
+				registration := api.EmailKeyRegistration{Challenge: challenge, Credential: f.response(t, options, 77, 0)}
+				post(login+"recovery/finish", map[string]string{"unexpected": "field"}, 400)
+				browser = saved
+				post(login+"recovery/finish", registration, 401)
+
+				must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+				link = b.take(t, EmailSignIn, g.Account.Email)
+				must(t, json.Unmarshal(post("/v1/email-sign-ins/confirm", map[string]string{"token": link.Token}, 202), &pending))
+				challenge = pending.Challenge
+				options = post(login+"recovery/begin", api.EmailKeyRecovery{Challenge: challenge, PasskeyCode: (*codes.PasskeyCodes)[1]}, 200)
+				options = post(login+"recovery/finish", api.EmailKeyRegistration{Challenge: challenge, Credential: f.response(t, options, 77, 0)}, 200)
+				_, err = s.passkeys.PasskeyOwner(ctx, f.id)
+				expectError(t, err, ErrUnauthorized)
+			}
+			checkOptions(options)
+			f.handle = nil
+			attempt := api.EmailKeyAssertion{Challenge: challenge, Credential: f.ceremonyResponse(t, options, 13, 2, true)}
+			saved = browser
+			post(login+"finish", map[string]string{"unexpected": "field"}, 400)
+			browser = saved
+			if invited {
+				attempt.RecoveryCode = &proof
+			}
+			post(login+"finish", attempt, 401)
+			options = post(login+"begin", api.EmailKeyPending{Challenge: challenge}, 200)
+			attempt.Credential = f.ceremonyResponse(t, options, 13, 2, true)
+			if invited {
+				attempt.RecoveryCode = nil
+				post(login+"finish", attempt, 401)
+				options = post(login+"begin", api.EmailKeyPending{Challenge: challenge}, 200)
+				attempt.Credential = f.ceremonyResponse(t, options, 13, 3, true)
+				attempt.RecoveryCode = &proof
+			}
+			var result api.EmailKeyGrant
+			must(t, json.Unmarshal(post(login+"finish", attempt, 200), &result))
+			if result.Id != g.Account.ID || (result.PasskeyCodes != nil) == invited {
+				t.Fatal("wrong grant")
+			}
+			_, err = s.Current(ctx, sessionToken)
+			must(t, err)
+			if invited {
+				var moved bool
+				must(t, pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM invitation_flows f JOIN sessions s ON s.token_hash=f.binding_hash WHERE kind='session')").Scan(&moved))
+				if !moved {
+					t.Fatal("lost invitation")
+				}
+			} else {
+				_, err = s.Current(ctx, g.Token)
+				expectError(t, err, ErrUnauthorized)
+				if reflect.DeepEqual(result.PasskeyCodes, codes.PasskeyCodes) {
+					t.Fatal("codes unchanged")
+				}
+			}
+		})
+	}
+}
+
+func TestEmailPasskeyRouteGuards(t *testing.T) {
+	t.Parallel()
+	plain, err := New(config(NewPostgres(nil)))
+	must(t, err)
+	plain, err = plain.WithPasskeys(rpConfig())
+	must(t, err)
+	plain = emailService(t, plain, new(mailbox))
+	enabled, err := plain.WithEmailPasskeyFactor()
+	must(t, err)
+	for _, tc := range []struct {
+		name                       string
+		service                    *Service
+		method, path, origin, body string
+		status                     int
+	}{
+		{"disabled", plain, "POST", "/v1/email-sign-ins/passkeys/begin", rpOrigin, "{}", 404},
+		{"settings", enabled, "POST", "/v1/accounts/current/email-passkeys/begin", rpOrigin, `{"credential_id":"AQID"}`, 401},
+		{"delete", enabled, "DELETE", "/v1/accounts/current/email-passkeys/AQID", rpOrigin, "", 401},
+		{"foreign", enabled, "DELETE", "/v1/accounts/current/email-passkeys", "https://other.example.org", "", 403},
+		{"method", enabled, "GET", "/v1/email-sign-ins/passkeys/begin", rpOrigin, "", 405},
+		{"unknown", enabled, "POST", "/v1/email-sign-ins/passkeys/begin", rpOrigin, `{"token":"x"}`, 400},
+		{"duplicate", enabled, "POST", "/v1/email-sign-ins/passkeys/finish", rpOrigin, `{"credential":{},"credential":{}}`, 400},
+		{"large", enabled, "POST", "/v1/email-sign-ins/passkeys/recovery/finish", rpOrigin, strings.Repeat("x", 65537), 413},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := tc.service.Handler(rpOrigin, "__Host-sid", "__Host-proof")
+			must(t, err)
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Origin", tc.origin)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			var problem api.Problem
+			must(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			if w.Code != tc.status || problem.Status != tc.status || problem.Code == "" || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal(w.Code, problem.Code)
+			}
+		})
+	}
+}

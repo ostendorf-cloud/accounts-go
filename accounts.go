@@ -5,6 +5,7 @@ package accounts
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"net/mail"
@@ -68,6 +69,7 @@ type Service struct {
 	keys        *apiKeyService
 	notices     *mailService
 	emailLinks  EmailSignInStore
+	emailKeys   EmailPasskeyStore
 	oidc        *oidcService
 	apple       *AppleRevocationConfig
 	passkeys    *passkeyService
@@ -396,6 +398,10 @@ func (s *Service) AccountSignInMethods(ctx context.Context, token string, limit 
 }
 
 func (s *Service) accountSignInMethods(ctx context.Context, auth accountAuth, limit int32, cursor string) (AccountMethods, error) {
+	return s.methods(ctx, auth, limit, cursor, nil)
+}
+
+func (s *Service) methods(ctx context.Context, auth accountAuth, limit int32, cursor string, extended *ExtendedAccountMethods) (AccountMethods, error) {
 	var out AccountMethods
 	after, err := pageDigest(limit, cursor)
 	if err != nil {
@@ -405,7 +411,16 @@ func (s *Service) accountSignInMethods(ctx context.Context, auth accountAuth, li
 	if err != nil {
 		return out, err
 	}
-	m, err := s.cfg.Store.SignInSnapshot(ctx, c.ID, h, s.cfg.Clock, s.firstFactors(), limit, after)
+	var m MethodSnapshot
+	if extended != nil {
+		var keys [][]byte
+		m, extended.EmailPasskeyEnabled, keys, err = s.emailKeys.EmailPasskeySnapshot(ctx, c.ID, h, s.cfg.Clock, s.firstFactors(), limit, after)
+		for _, id := range keys {
+			extended.EmailPasskeyIDs = append(extended.EmailPasskeyIDs, base64.RawURLEncoding.EncodeToString(id))
+		}
+	} else {
+		m, err = s.cfg.Store.SignInSnapshot(ctx, c.ID, h, s.cfg.Clock, s.firstFactors(), limit, after)
+	}
 	if err != nil {
 		return out, err
 	}

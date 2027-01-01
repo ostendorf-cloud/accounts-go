@@ -24,6 +24,10 @@ DECLARE
         "api_keys": "account_id uuid!,created_at timestamptz!,expires_at timestamptz,id uuid!,last_used_at timestamptz,name text!,revoked_at timestamptz,scope text!,token_hash bytea!,updated_at timestamptz!",
         "credential_authorizations": "account_id uuid!,binding bytea,created_at timestamptz!,credential_digest bytea,expires_at timestamptz!,failed_attempts int4!,id uuid!,key_version text,locked_until timestamptz,operation text!,secret_ciphertext bytea,session_id uuid!,stage text!,updated_at timestamptz!,verified bool",
         "deletion_challenges": "account_id uuid!,challenge_hash bytea!,credential_digest bytea!,expires_at timestamptz!,session_id uuid!,verified bool!",
+        "email_passkey_policies": "account_id uuid!,created_at timestamptz!,id uuid!,updated_at timestamptz!",
+        "email_passkey_selections": "account_id uuid!,created_at timestamptz!,credential_id bytea!,id uuid!,updated_at timestamptz!",
+        "email_passkey_codes": "account_id uuid!,code_hash bytea!,consumed_at timestamptz,created_at timestamptz!,id uuid!,updated_at timestamptz!",
+        "email_passkey_challenges": "account_id uuid!,browser_hash bytea,ceremony jsonb,challenge_hash bytea!,created_at timestamptz!,email_binding bytea,enrollment_id uuid,expires_at timestamptz!,id uuid!,invited bool!,session_id uuid,stage text!,target bytea,updated_at timestamptz!",
         "email_sign_ins": "account_id uuid,consumed_at timestamptz,created_at timestamptz!,email text!,email_key text!,expires_at timestamptz!,id uuid!,proposed_id uuid,token_hash bytea!,updated_at timestamptz!",
         "invitation_acceptances": "account_id uuid,created_at timestamptz!,id uuid!,invitation_id uuid!,updated_at timestamptz!",
         "invitation_flows": "binding_hash bytea!,created_at timestamptz!,expires_at timestamptz!,id uuid!,invitation_id uuid!,kind text!,proof_hash bytea,updated_at timestamptz!",
@@ -61,7 +65,7 @@ BEGIN
     END LOOP;
 
     IF (SELECT array_agg(version_id ORDER BY version_id) FROM public.accounts_go_version)
-       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228140000, 20261228154000, 20261228183904, 20261229000500, 20261229002500, 20261229011000, 20261229015000, 20261229170005, 20261229174612, 20261229211020]::bigint[]
+       IS DISTINCT FROM ARRAY[0, 20261227083824, 20261227101552, 20261227104136, 20261227111927, 20261227114539, 20261227135804, 20261227173200, 20261227215002, 20261228002200, 20261228134532, 20261228135800, 20261228140000, 20261228154000, 20261228183904, 20261229000500, 20261229002500, 20261229011000, 20261229015000, 20261229170005, 20261229174612, 20261229211020, 20261231230200]::bigint[]
        OR EXISTS (SELECT FROM public.accounts_go_version WHERE NOT is_applied) THEN
         RAISE EXCEPTION 'Unexpected migration history';
     END IF;

@@ -306,7 +306,7 @@ func (s *Service) requestEmailSignIn(ctx context.Context, email string, input *I
 	return nil
 }
 
-// ConfirmEmailSignIn consumes a link for a session or *ChallengeRequired.
+// ConfirmEmailSignIn consumes a link for a session, *ChallengeRequired or *EmailPasskeyRequired.
 // Limit this operation by client. Unusable links return ErrInvalid.
 func (s *Service) ConfirmEmailSignIn(ctx context.Context, token string) (Grant, error) {
 	if !s.cfg.Allow(ctx, string(EmailSignIn)) {
@@ -341,7 +341,22 @@ func (s *Service) ConfirmEmailSignIn(ctx context.Context, token string) (Grant, 
 				d, _ := session.Digest(challenge)
 				h = &d
 			}
-			pending, err := links.RedeemEmailSignIn(ctx, target, digest, s.cfg.Clock, h, g)
+			var pending bool
+			var err error
+			if s.emailKeys != nil {
+				keys, ok := store.(EmailPasskeyStore)
+				if !ok {
+					return ErrInvalid
+				}
+				d, _ := session.Digest(challenge)
+				var required bool
+				pending, required, err = keys.RedeemEmailWithPasskeys(ctx, target, digest, s.cfg.Clock, d, s.factors != nil, ref != nil, g)
+				if err == nil && required {
+					return &EmailPasskeyRequired{challenge, g.CreatedAt.Add(5 * time.Minute), pending}
+				}
+			} else {
+				pending, err = links.RedeemEmailSignIn(ctx, target, digest, s.cfg.Clock, h, g)
+			}
 			if err != nil {
 				return emailLinkError(err)
 			}

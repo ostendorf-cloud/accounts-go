@@ -469,6 +469,8 @@ func (p postgresStore) pruneLogin(ctx context.Context, kind string, now time.Tim
 		if err := pruneProvider(ctx, q, now); err != nil {
 			return err
 		}
+	} else if err := q.PruneEmailChallenges(ctx, now); err != nil {
+		return err
 	} else if err := q.PruneEmailSignIns(ctx, now); err != nil {
 		return err
 	}
@@ -504,6 +506,7 @@ func (s *Service) bindLogin(ctx context.Context, ref invitationRef, kind, key st
 
 func (s *Service) invitedLogin(ctx context.Context, ref invitationRef, c Credential, g Session, create bool, save func(Store) error) error {
 	var challenge *ChallengeRequired
+	var key *EmailPasskeyRequired
 	err := s.invitationWork(ctx, func(w invitationWork) error {
 		if create {
 			// Reject unusable links before probing address uniqueness. Lock and
@@ -520,7 +523,7 @@ func (s *Service) invitedLogin(ctx context.Context, ref invitationRef, c Credent
 				return err
 			}
 		}
-		if err := save(w.store); err != nil && !errors.As(err, &challenge) {
+		if err := save(w.store); err != nil && !errors.As(err, &challenge) && !errors.As(err, &key) {
 			return err
 		}
 		r, err := w.resolve(ctx, ref, true)
@@ -545,8 +548,15 @@ func (s *Service) invitedLogin(ctx context.Context, ref invitationRef, c Credent
 			d, _ = session.Digest(challenge.Challenge)
 			expiry = challenge.ExpiresAt
 		}
+		if key != nil {
+			d, _ = session.Digest(key.Challenge)
+			expiry = key.ExpiresAt
+		}
 		return w.bind(ctx, r, "session", d, now, expiry)
 	})
+	if err == nil && key != nil {
+		return key
+	}
 	if err == nil && challenge != nil {
 		return challenge
 	}

@@ -74,7 +74,7 @@ Tabellen einzeln, ohne pauschale Standardrechte.
    Eigentümer, Historie und Tabellen mit [move.sql](../move.sql) ab.
    Eine Tabelle namens accounts reicht als Nachweis nicht aus. Führe
    die Paketfunktion Migrate in public aus, damit sie frühere Rollbacks
-   aufhebt und die Datenbank auf Version 20261229211020 bringt.
+   aufhebt und die Datenbank auf Version 20261231230200 bringt.
 2. Führe im Hauptverzeichnis als Eigentümer
    `psql -X -v ON_ERROR_STOP=1 -f docs/move.sql` aus. Das Zielschema
    muss frei sein. Die Transaktion prüft Eigentümer, Spalten und Historie.
@@ -436,39 +436,40 @@ verschiebt Rollback zuerst email_sign_ins und dann microsoft_identity_imports.
 
 | Schritt | Tabellen | Rollback im Standardfall | Rollback für public |
 | --- | --- | --- | --- |
-| 1 | Keine Änderung am aktiven Schema | Keines | Keines |
-| 2 | account_profiles (first_name, last_name), oidc_returns (Profildaten) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
-| 3 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
-| 4 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
-| 5 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
-| 6 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
-| 7 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
-| 8 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
-| 9 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
-| 10 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
-| 11 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
-| 12 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
-| 13 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
-| 14 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
-| 15 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
-| 16 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
-| 17 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
-| 18 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
-| 19 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
-| 20 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
-| 21 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
+| 1 | email_passkey_policies, email_passkey_selections, email_passkey_codes, email_passkey_challenges | ag_rb_accounts_go_20261231230200 | accounts_go_email_passkeys_rollback |
+| 2 | Keine Änderung am aktiven Schema | Keines | Keines |
+| 3 | account_profiles (first_name, last_name), oidc_returns (Profildaten) | ag_rb_accounts_go_20261229174612 | accounts_go_profile_seed_rollback |
+| 4 | mobile_authorizations, mobile_tokens | ag_rb_accounts_go_20261229170005 | accounts_go_mobile_rollback |
+| 5 | apple_refresh_tokens, oidc_returns (refresh_key_version, refresh_ciphertext) | ag_rb_accounts_go_20261229015000 | accounts_go_apple_tokens_rollback |
+| 6 | sessions.last_used_at, oidc_returns.email_verified | ag_rb_accounts_go_20261229011000 | accounts_go_session_use_rollback |
+| 7 | Löschlinks in account_mail_tokens | ag_rb_accounts_go_20261229002500 | accounts_go_deletion_links_rollback |
+| 8 | Einladungen mit Bereich oder vom Server samt Annahmen | ag_rb_accounts_go_20261229000500 | accounts_go_scoped_invitations_rollback |
+| 9 | invitations, invitation_acceptances, invitation_flows | ag_rb_accounts_go_20261228183904 | accounts_go_invitations_rollback |
+| 10 | microsoft_identity_imports | ag_rb_accounts_go_20261228154000 | accounts_go_microsoft_identity_imports_rollback |
+| 11 | email_sign_ins | ag_rb_accounts_go_20261228140000 | accounts_go_email_sign_ins_rollback |
+| 12 | oidc_returns | ag_rb_accounts_go_20261228135800 | accounts_go_oidc_returns_rollback |
+| 13 | account_profiles | ag_rb_accounts_go_20261228134532 | accounts_go_account_profiles_rollback |
+| 14 | oidc_identity_emails | ag_rb_accounts_go_20261228002200 | accounts_go_identity_emails_rollback |
+| 15 | credential_authorizations | ag_rb_accounts_go_20261227215002 | accounts_go_credential_authorizations_rollback |
+| 16 | account_deletions, deletion_challenges | ag_rb_accounts_go_20261227173200 | accounts_go_account_deletions_rollback |
+| 17 | api_keys | ag_rb_accounts_go_20261227135804 | accounts_go_api_keys_rollback |
+| 18 | account_mail_tokens | ag_rb_accounts_go_20261227114539 | accounts_go_mail_rollback |
+| 19 | oidc_identities und oidc_attempts | ag_rb_accounts_go_20261227111927 | accounts_go_oidc_rollback |
+| 20 | Passkey-Tabellen | ag_rb_accounts_go_20261227104136 | accounts_go_passkey_rollback |
+| 21 | TOTP-Tabellen | ag_rb_accounts_go_20261227101552 | accounts_go_totp_rollback |
+| 22 | Basistabellen | ag_rb_accounts_go_20261227083824 | accounts_go_rollback |
 
 Verwende für Rollback und Wiederherstellung durchgehend die Bibliothek mit
-Migration 20261229211020. Schritt 1 erhält die Daten von 0.8.0. Ab Schritt 2
+Migration 20261231230200. Schritt 2 erhält die Daten von 0.8.0. Ab Schritt 3
 löscht ein Fremdschlüssel beim Entfernen eines Profils auch die gesicherten
 Namen. Prüfe nach Migrate die Rechte erneut.
 
-Schritt 2 sichert ausgefüllte Felder unter der UUID der jeweiligen Zeile.
+Schritt 3 sichert ausgefüllte Felder unter der UUID der jeweiligen Zeile.
 Migrate stellt nur Felder vorhandener Zeilen wieder her. Verstoßen gesicherte
 Werte gegen die Regeln, bricht Migrate ab. Erhalte die Sicherung, während
 du den Konflikt behebst.
 
-Schritt 7 verschiebt nur Einladungen, die zu einem Bereich gehören oder
+Schritt 8 verschiebt nur Einladungen, die zu einem Bereich gehören oder
 vom Server stammen, samt Annahmen und laufenden Vorgängen. Alle anderen
 Einladungen bleiben nutzbar. Migrate stellt die Zeilen wieder her. Wurde das
 Konto dazu inzwischen gelöscht, bleibt der Verweis darauf leer.
@@ -930,7 +931,8 @@ wer sich anmelden darf, und übernimmt Warteschlange und Versand.
 5. Sende den Wert als token erst nach einem Klick zur Bestätigung per POST
    an `/v1/email-sign-ins/confirm`. Der jüngste Link gilt ab der Anfrage
    15 Minuten. Fordere bei 400 einen neuen an. Bei 202 bleiben die Cookies
-   aus. Sende die Challenge binnen fünf Minuten mit einem TOTP oder
+   aus. Bei next_step email_passkey folge dem nächsten Abschnitt. Sonst
+   sende die Challenge binnen fünf Minuten mit einem TOTP oder
    Wiederherstellungscode an `/v1/sessions/complete`. Admit prüft den Zugang
    erneut. Erst bei 200 erhältst du Cookies. Ein neues Konto hat eine
    bestätigte Adresse und kein Passwort. Bei einer erneuten Anmeldung
@@ -948,6 +950,51 @@ anlegst. Speichere dabei eine frische Sitzung oder binde die Challenge an
 Postfach und zweiten Faktor. Prüfe beim Abschluss beides und die Freigabe
 der Methode erneut. Sperre Nachweise bei Adressänderung und Löschung.
 Das [Beispiel](../../example_test.go) enthält beide Sprachfassungen.
+
+### Passkey nach dem Link verlangen
+
+1. Führe Migrate bis 20261231230200 aus und wende [serve.sql](../serve.sql)
+   an. Aktualisiere alle Instanzen und Hintergrundprozesse, bevor du die
+   Auswahl freigibst. Rufe WithEmailPasskeyFactor auf der Kopie mit
+   WithEmailSignIn und WithPasskeys auf. Behalte TOTP für bestehende
+   Einrichtungen bei. Halte während des Rollbacks alle Anfragen und
+   Hintergrundprozesse an. Schritt 1 verschiebt alle vier Tabellen zusammen.
+   Stelle sie mit Migrate wieder her und prüfe die Rechte, bevor du den
+   Betrieb mit kompatibler Software fortsetzt.
+2. Lies email_passkey_enabled und email_passkey_ids über die Kontomethoden
+   oder AccountSignInMethodsWithEmailPasskeys. Die Pflicht gilt auch bei
+   leerer Liste. Registriere bei Bedarf einen Passkey. Wähle ihn danach
+   ausdrücklich aus. Sende unter `/v1/accounts/current/email-passkeys`
+   credential_id per POST an `/begin` und die signierte Antwort an
+   `/finish`. Behalte das Cookie. Jede Änderung braucht eine bestätigte
+   Adresse, eine Browsersitzung, den CSRF-Nachweis und eine kürzlich
+   abgeschlossene Anmeldung. Melde dich bei Bedarf erneut an.
+3. Sichere passkey_codes bei der Aktivierung offline. Andere Sitzungen
+   enden auch auf Mobilgeräten. Wähle weitere Passkeys genauso aus. Die
+   Codes bleiben gültig. Entferne eine Auswahl per DELETE mit der ID.
+   Beim Abwählen oder Löschen muss ein ausgewählter Passkey bleiben.
+   DELETE auf der Sammlung hebt die Pflicht auf und löscht die Codes.
+   Änderungen machen offene Anmeldelinks und Challenges per E-Mail ungültig.
+4. Bei EmailPasskeyRequired oder 202 mit next_step email_passkey sende
+   challenge per POST an `/v1/email-sign-ins/passkeys/begin`. Sende
+   challenge und die signierte Antwort als credential an
+   `/v1/email-sign-ins/passkeys/finish`. Bei totp_required kommt totp_code
+   oder ein ungenutzter recovery_code des Authenticators hinzu. Die
+   Benutzerverifikation ersetzt diesen Nachweis auch bei Einladungen nicht.
+5. Fehlen alle ausgewählten Passkeys, sende challenge und passkey_code
+   an `/v1/email-sign-ins/passkeys/recovery/begin`. Das verbraucht den
+   Code. Sende challenge und die Registrierung als credential an
+   `/recovery/finish` unter derselben Passkey-Route. Nutze die Optionen
+   und das neue Cookie für die abschließende Signatur. Erst
+   FinishEmailPasskeyLogin erstellt die Sitzung, aktiviert den Ersatz als
+   einzige Auswahl, erneuert die Codes und beendet frühere Sitzungen.
+   Alte Passkeys bleiben für die direkte Anmeldung registriert. Die
+   E-Mail allein reicht zur Wiederherstellung nicht aus.
+6. Die fünf Minuten laufen ab Bestätigung des Links. Halte Geheimnisse
+   aus URLs und Protokollen heraus. Implementiere EmailPasskeyStore auch
+   innerhalb von Einladungstransaktionen. Sperre das Konto bei Änderungen
+   und Anmeldung. Lehne ältere Abschlüsse für geschützte Konten ab.
+   Speichere alle Nachweise, Einladung und Sitzung in einer Transaktion.
 
 ## E-Mails für Benutzerkonten einrichten
 
@@ -1322,7 +1369,7 @@ dieser Version den Link. Ältere Instanzen sperren das Konto ohne Link.
    Löschanfragen wieder zu.
 
 Für den Rückweg stoppst du Datenverkehr und Hintergrundaufgaben und rufst
-Rollback bis einschließlich Schritt 6 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
+Rollback bis einschließlich Schritt 7 auf. Dieser Schritt verschiebt offene Löschlinks in das geschützte
 Schema. Das nächste Migrate macht sie mit ihrem alten Ablauf wieder gültig. Lass
 den Datenverkehr von Rollback bis Migrate gestoppt. Die alte Version kann einen
 verschobenen Link nicht entfernen. Er würde deshalb eine Änderung oder ein
@@ -1511,11 +1558,11 @@ unter dem die API erreichbar ist. Prüfe das Zertifikat und lehne bei
 Anfragen mit Zugangsdaten Weiterleitungen ab.
 
 1. Reserviere mobile_authorizations und mobile_tokens im gewählten Schema.
-   Halte Anfragen und Hintergrundprozesse an. Führe Migrate bis 20261229211020
+   Halte Anfragen und Hintergrundprozesse an. Führe Migrate bis 20261231230200
    aus und vergib die Rechte aus [serve.sql](../serve.sql). Aktualisiere alle
    Instanzen, bevor du die Routen freigibst. Bestehende Browsersitzungen
    bleiben gültig. Halte beim Rollback den Betrieb bis zum nächsten Migrate
-   an. Schritt 3 verschiebt beide Tabellen mit Indizes und Fremdschlüsseln
+   an. Schritt 4 verschiebt beide Tabellen mit Indizes und Fremdschlüsseln
    in das geschützte Schema aus der Tabelle zum Rollback. Prüfe Eigentümer
    und Rechte dort und nach der Wiederherstellung die Rechte der Anwendung.
 2. Verwende die Kopie aus `s.WithMobileClients(map[string][]string{"my-wishes": {callback}})`.

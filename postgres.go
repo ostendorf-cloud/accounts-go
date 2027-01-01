@@ -673,7 +673,7 @@ func disableAccount(ctx context.Context, q *db.Queries, id uuid.UUID, now time.T
 	if err := q.ErasePasskeyCeremonies(ctx, owner); err != nil {
 		return err
 	}
-	for _, erase := range []func(context.Context, uuid.UUID) error{q.ClearMicrosoftChallenges, q.EraseDeletionChallenges, q.EraseTotpChallenges, q.EraseAccountMailTokens} {
+	for _, erase := range []func(context.Context, uuid.UUID) error{q.ClearEmailChallenges, q.ClearMicrosoftChallenges, q.EraseDeletionChallenges, q.EraseTotpChallenges, q.EraseAccountMailTokens} {
 		if err := erase(ctx, id); err != nil {
 			return err
 		}
@@ -732,7 +732,7 @@ func (p postgresStore) CompleteDeletion(ctx context.Context, id uuid.UUID, now t
 		if a.Verified {
 			recipient = a.Email
 		}
-		for _, erase := range []func(context.Context, uuid.UUID) error{q.EraseAddressed, q.EraseTotpRecoveryCodes, q.EraseTotpEnrollments, q.ErasePasskeyCredentials, q.EraseOidcIdentities, q.EraseApiKeys, q.EraseSessions} {
+		for _, erase := range []func(context.Context, uuid.UUID) error{q.EraseAddressed, q.EraseTotpRecoveryCodes, q.DisableEmailPolicy, q.EraseTotpEnrollments, q.ErasePasskeyCredentials, q.EraseOidcIdentities, q.EraseApiKeys, q.EraseSessions} {
 			if err = erase(ctx, id); err != nil {
 				return err
 			}

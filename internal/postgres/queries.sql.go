@@ -80,6 +80,21 @@ func (q *Queries) AcceptedContinuation(ctx context.Context, arg AcceptedContinua
 	return exists, err
 }
 
+const activateEmailPolicy = `-- name: ActivateEmailPolicy :exec
+INSERT INTO public.email_passkey_policies(id,account_id,created_at,updated_at) VALUES ($1,$2,$3,$3)
+`
+
+type ActivateEmailPolicyParams struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	CreatedAt time.Time
+}
+
+func (q *Queries) ActivateEmailPolicy(ctx context.Context, arg ActivateEmailPolicyParams) error {
+	_, err := q.db.Exec(ctx, activateEmailPolicy, arg.ID, arg.AccountID, arg.CreatedAt)
+	return err
+}
+
 const active = `-- name: Active :one
 SELECT a.id,a.email,a.email_key,a.password_hash,s.csrf_hash FROM public.sessions s
 JOIN public.accounts a ON a.id=s.account_id
@@ -345,6 +360,31 @@ func (q *Queries) ChallengeAccount(ctx context.Context, challengeHash []byte) (C
 	return i, err
 }
 
+const changeEmailChallenge = `-- name: ChangeEmailChallenge :exec
+UPDATE public.email_passkey_challenges SET stage=$2,target=$3,browser_hash=$4,ceremony=$5,updated_at=$6 WHERE id=$1
+`
+
+type ChangeEmailChallengeParams struct {
+	ID          uuid.UUID
+	Stage       string
+	Target      []byte
+	BrowserHash []byte
+	Ceremony    []byte
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) ChangeEmailChallenge(ctx context.Context, arg ChangeEmailChallengeParams) error {
+	_, err := q.db.Exec(ctx, changeEmailChallenge,
+		arg.ID,
+		arg.Stage,
+		arg.Target,
+		arg.BrowserHash,
+		arg.Ceremony,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
 const claimReturn = `-- name: ClaimReturn :one
 UPDATE public.oidc_returns SET phase='verifying',updated_at=$1
 WHERE state_hash=$2 AND phase='pending' AND expires_at>$1
@@ -374,6 +414,29 @@ DELETE FROM public.credential_authorizations WHERE account_id=$1
 
 func (q *Queries) ClearAuthorizations(ctx context.Context, accountID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, clearAuthorizations, accountID)
+	return err
+}
+
+const clearEmailChallenges = `-- name: ClearEmailChallenges :exec
+DELETE FROM public.email_passkey_challenges WHERE account_id=$1
+`
+
+func (q *Queries) ClearEmailChallenges(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearEmailChallenges, accountID)
+	return err
+}
+
+const clearEmailSelection = `-- name: ClearEmailSelection :exec
+DELETE FROM public.email_passkey_challenges WHERE account_id=$1 AND stage='selection' AND target=$2
+`
+
+type ClearEmailSelectionParams struct {
+	AccountID uuid.UUID
+	Target    []byte
+}
+
+func (q *Queries) ClearEmailSelection(ctx context.Context, arg ClearEmailSelectionParams) error {
+	_, err := q.db.Exec(ctx, clearEmailSelection, arg.AccountID, arg.Target)
 	return err
 }
 
@@ -574,6 +637,15 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 	return err
 }
 
+const deleteEmailChallenge = `-- name: DeleteEmailChallenge :exec
+DELETE FROM public.email_passkey_challenges WHERE id=$1
+`
+
+func (q *Queries) DeleteEmailChallenge(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteEmailChallenge, id)
+	return err
+}
+
 const deleteKey = `-- name: DeleteKey :one
 DELETE FROM public.passkey_credentials WHERE credential_id=$1 AND account_id=$2 RETURNING public_key,created_at
 `
@@ -706,6 +778,23 @@ func (q *Queries) DeletionStatus(ctx context.Context, arg DeletionStatusParams) 
 	return i, err
 }
 
+const deselectEmailKey = `-- name: DeselectEmailKey :execrows
+DELETE FROM public.email_passkey_selections WHERE account_id=$1 AND credential_id=$2
+`
+
+type DeselectEmailKeyParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
+}
+
+func (q *Queries) DeselectEmailKey(ctx context.Context, arg DeselectEmailKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deselectEmailKey, arg.AccountID, arg.CredentialID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const disableAccount = `-- name: DisableAccount :exec
 UPDATE public.accounts SET deleted_at=$2::timestamptz,updated_at=$2 WHERE id=$1
 `
@@ -718,6 +807,53 @@ type DisableAccountParams struct {
 func (q *Queries) DisableAccount(ctx context.Context, arg DisableAccountParams) error {
 	_, err := q.db.Exec(ctx, disableAccount, arg.ID, arg.UpdatedAt)
 	return err
+}
+
+const disableEmailPolicy = `-- name: DisableEmailPolicy :exec
+DELETE FROM public.email_passkey_policies WHERE account_id=$1
+`
+
+func (q *Queries) DisableEmailPolicy(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, disableEmailPolicy, accountID)
+	return err
+}
+
+const discardEmailCeremony = `-- name: DiscardEmailCeremony :exec
+UPDATE public.email_passkey_challenges SET browser_hash=NULL,updated_at=$2 WHERE browser_hash=$1
+`
+
+type DiscardEmailCeremonyParams struct {
+	BrowserHash []byte
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) DiscardEmailCeremony(ctx context.Context, arg DiscardEmailCeremonyParams) error {
+	_, err := q.db.Exec(ctx, discardEmailCeremony, arg.BrowserHash, arg.UpdatedAt)
+	return err
+}
+
+const emailChallengeOwner = `-- name: EmailChallengeOwner :one
+SELECT a.id,a.email,a.email_key,a.password_hash FROM public.email_passkey_challenges c JOIN public.accounts a ON a.id=c.account_id
+WHERE c.challenge_hash=$1 AND a.deleted_at IS NULL
+`
+
+type EmailChallengeOwnerRow struct {
+	ID           uuid.UUID
+	Email        string
+	EmailKey     string
+	PasswordHash *string
+}
+
+func (q *Queries) EmailChallengeOwner(ctx context.Context, challengeHash []byte) (EmailChallengeOwnerRow, error) {
+	row := q.db.QueryRow(ctx, emailChallengeOwner, challengeHash)
+	var i EmailChallengeOwnerRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailKey,
+		&i.PasswordHash,
+	)
+	return i, err
 }
 
 const emailOwner = `-- name: EmailOwner :one
@@ -741,6 +877,49 @@ func (q *Queries) EmailOwner(ctx context.Context, emailKey string) (EmailOwnerRo
 		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const emailPolicy = `-- name: EmailPolicy :one
+SELECT EXISTS(SELECT FROM public.email_passkey_policies WHERE account_id=$1)
+`
+
+func (q *Queries) EmailPolicy(ctx context.Context, accountID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, emailPolicy, accountID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const emailSelections = `-- name: EmailSelections :many
+SELECT s.credential_id FROM public.email_passkey_selections s JOIN public.passkey_credentials k
+ON k.credential_id=s.credential_id AND k.account_id=s.account_id
+WHERE s.account_id=$1 ORDER BY s.credential_id LIMIT $2 OFFSET $3
+`
+
+type EmailSelectionsParams struct {
+	AccountID uuid.UUID
+	Limit     int32
+	Offset    int32
+}
+
+func (q *Queries) EmailSelections(ctx context.Context, arg EmailSelectionsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, emailSelections, arg.AccountID, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var credential_id []byte
+		if err := rows.Scan(&credential_id); err != nil {
+			return nil, err
+		}
+		items = append(items, credential_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const emailSignInCandidate = `-- name: EmailSignInCandidate :one
@@ -787,6 +966,7 @@ func (q *Queries) EraseAccount(ctx context.Context, id uuid.UUID) (int64, error)
 const eraseAccountBindings = `-- name: EraseAccountBindings :exec
 DELETE FROM public.invitation_flows WHERE binding_hash IN (
  SELECT token_hash FROM public.sessions s WHERE s.account_id=$1
+ UNION ALL SELECT challenge_hash FROM public.email_passkey_challenges WHERE account_id=$1
  UNION ALL SELECT challenge_hash FROM public.totp_challenges c JOIN public.totp_enrollments e ON c.enrollment_id=e.id WHERE e.account_id=$1
  UNION ALL SELECT token_hash FROM public.email_sign_ins m WHERE m.account_id=$1)
  OR invitation_id IN (SELECT id FROM public.invitations WHERE issuer_id=$1 AND scope IS NULL)
@@ -1582,6 +1762,37 @@ func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) er
 	return err
 }
 
+const invalidateEmailProofs = `-- name: InvalidateEmailProofs :exec
+UPDATE public.email_sign_ins SET consumed_at=$2::timestamptz,updated_at=$2 WHERE account_id=$1 AND consumed_at IS NULL
+`
+
+type InvalidateEmailProofsParams struct {
+	AccountID pgtype.UUID
+	UpdatedAt time.Time
+}
+
+func (q *Queries) InvalidateEmailProofs(ctx context.Context, arg InvalidateEmailProofsParams) error {
+	_, err := q.db.Exec(ctx, invalidateEmailProofs, arg.AccountID, arg.UpdatedAt)
+	return err
+}
+
+const invalidateEmailTOTP = `-- name: InvalidateEmailTOTP :exec
+UPDATE public.totp_challenges SET consumed_at=$3::timestamptz,updated_at=$3
+WHERE enrollment_id IN (SELECT id FROM public.totp_enrollments WHERE account_id=$1)
+AND password_digest=$2 AND consumed_at IS NULL
+`
+
+type InvalidateEmailTOTPParams struct {
+	AccountID      uuid.UUID
+	PasswordDigest []byte
+	UpdatedAt      time.Time
+}
+
+func (q *Queries) InvalidateEmailTOTP(ctx context.Context, arg InvalidateEmailTOTPParams) error {
+	_, err := q.db.Exec(ctx, invalidateEmailTOTP, arg.AccountID, arg.PasswordDigest, arg.UpdatedAt)
+	return err
+}
+
 const invalidatePending = `-- name: InvalidatePending :exec
 WITH retained AS (
     UPDATE public.credential_authorizations
@@ -2119,6 +2330,55 @@ func (q *Queries) LockDeletionChallenge(ctx context.Context, arg LockDeletionCha
 	row := q.db.QueryRow(ctx, lockDeletionChallenge, arg.ChallengeHash, arg.AccountID, arg.SessionID)
 	var i LockDeletionChallengeRow
 	err := row.Scan(&i.CredentialDigest, &i.Verified, &i.ExpiresAt)
+	return i, err
+}
+
+const lockEmailChallenge = `-- name: LockEmailChallenge :one
+SELECT id,account_id,challenge_hash,stage,session_id,email_binding,enrollment_id,target,browser_hash,ceremony,created_at,updated_at,expires_at,invited
+FROM public.email_passkey_challenges WHERE account_id=$1 AND challenge_hash=$2 FOR UPDATE
+`
+
+type LockEmailChallengeParams struct {
+	AccountID     uuid.UUID
+	ChallengeHash []byte
+}
+
+type LockEmailChallengeRow struct {
+	ID            uuid.UUID
+	AccountID     uuid.UUID
+	ChallengeHash []byte
+	Stage         string
+	SessionID     pgtype.UUID
+	EmailBinding  []byte
+	EnrollmentID  pgtype.UUID
+	Target        []byte
+	BrowserHash   []byte
+	Ceremony      []byte
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	ExpiresAt     time.Time
+	Invited       bool
+}
+
+func (q *Queries) LockEmailChallenge(ctx context.Context, arg LockEmailChallengeParams) (LockEmailChallengeRow, error) {
+	row := q.db.QueryRow(ctx, lockEmailChallenge, arg.AccountID, arg.ChallengeHash)
+	var i LockEmailChallengeRow
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.ChallengeHash,
+		&i.Stage,
+		&i.SessionID,
+		&i.EmailBinding,
+		&i.EnrollmentID,
+		&i.Target,
+		&i.BrowserHash,
+		&i.Ceremony,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExpiresAt,
+		&i.Invited,
+	)
 	return i, err
 }
 
@@ -2688,6 +2948,15 @@ func (q *Queries) PruneDeletionChallenges(ctx context.Context, expiresAt time.Ti
 	return err
 }
 
+const pruneEmailChallenges = `-- name: PruneEmailChallenges :exec
+DELETE FROM public.email_passkey_challenges WHERE expires_at<=$1
+`
+
+func (q *Queries) PruneEmailChallenges(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneEmailChallenges, expiresAt)
+	return err
+}
+
 const pruneEmailSignIns = `-- name: PruneEmailSignIns :exec
 DELETE FROM public.email_sign_ins WHERE expires_at <= $1
 `
@@ -3179,6 +3448,28 @@ func (q *Queries) SaveDeletionChallenge(ctx context.Context, arg SaveDeletionCha
 	return err
 }
 
+const saveEmailCodes = `-- name: SaveEmailCodes :exec
+INSERT INTO public.email_passkey_codes(id,account_id,code_hash,created_at,updated_at)
+SELECT unnest($3::uuid[]),$1,unnest($4::bytea[]),$2,$2
+`
+
+type SaveEmailCodesParams struct {
+	AccountID uuid.UUID
+	CreatedAt time.Time
+	Ids       []uuid.UUID
+	Hashes    [][]byte
+}
+
+func (q *Queries) SaveEmailCodes(ctx context.Context, arg SaveEmailCodesParams) error {
+	_, err := q.db.Exec(ctx, saveEmailCodes,
+		arg.AccountID,
+		arg.CreatedAt,
+		arg.Ids,
+		arg.Hashes,
+	)
+	return err
+}
+
 const saveEmailSignIn = `-- name: SaveEmailSignIn :execrows
 INSERT INTO public.email_sign_ins AS old
 (id,email_key,email,account_id,proposed_id,token_hash,created_at,updated_at,expires_at)
@@ -3596,6 +3887,32 @@ func (q *Queries) ScopedInvitationPage(ctx context.Context, arg ScopedInvitation
 	return items, nil
 }
 
+const selectEmailKey = `-- name: SelectEmailKey :execrows
+INSERT INTO public.email_passkey_selections(id,account_id,credential_id,created_at,updated_at)
+SELECT $3::uuid,k.account_id,k.credential_id,$4::timestamptz,$4
+FROM public.passkey_credentials k WHERE k.account_id=$1 AND k.credential_id=$2 ON CONFLICT DO NOTHING
+`
+
+type SelectEmailKeyParams struct {
+	AccountID    uuid.UUID
+	CredentialID []byte
+	ID           uuid.UUID
+	AtTime       time.Time
+}
+
+func (q *Queries) SelectEmailKey(ctx context.Context, arg SelectEmailKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, selectEmailKey,
+		arg.AccountID,
+		arg.CredentialID,
+		arg.ID,
+		arg.AtTime,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const sessionCursor = `-- name: SessionCursor :one
 SELECT created_at,id FROM public.sessions
 WHERE account_id=$1 AND sha256(uuid_send(account_id)||uuid_send(id))=$2::bytea
@@ -3731,6 +4048,25 @@ func (q *Queries) SpendCode(ctx context.Context, arg SpendCodeParams) error {
 	return err
 }
 
+const spendEmailCode = `-- name: SpendEmailCode :execrows
+UPDATE public.email_passkey_codes SET consumed_at=$3::timestamptz,updated_at=$3
+WHERE account_id=$1 AND code_hash=$2 AND consumed_at IS NULL
+`
+
+type SpendEmailCodeParams struct {
+	AccountID uuid.UUID
+	CodeHash  []byte
+	UpdatedAt time.Time
+}
+
+func (q *Queries) SpendEmailCode(ctx context.Context, arg SpendEmailCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, spendEmailCode, arg.AccountID, arg.CodeHash, arg.UpdatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const spendEmailSignIn = `-- name: SpendEmailSignIn :one
 UPDATE public.email_sign_ins SET consumed_at=$2::timestamptz,updated_at=$2,
 account_id=coalesce(account_id,proposed_id),proposed_id=NULL
@@ -3799,6 +4135,46 @@ func (q *Queries) StartChallenge(ctx context.Context, arg StartChallengeParams) 
 		arg.PasswordDigest,
 		arg.ExpiresAt,
 		arg.CreatedAt,
+	)
+	return err
+}
+
+const startEmailChallenge = `-- name: StartEmailChallenge :exec
+INSERT INTO public.email_passkey_challenges(id,account_id,challenge_hash,stage,session_id,email_binding,enrollment_id,target,browser_hash,ceremony,created_at,updated_at,expires_at,invited)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13)
+`
+
+type StartEmailChallengeParams struct {
+	ID            uuid.UUID
+	AccountID     uuid.UUID
+	ChallengeHash []byte
+	Stage         string
+	SessionID     pgtype.UUID
+	EmailBinding  []byte
+	EnrollmentID  pgtype.UUID
+	Target        []byte
+	BrowserHash   []byte
+	Ceremony      []byte
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	Invited       bool
+}
+
+func (q *Queries) StartEmailChallenge(ctx context.Context, arg StartEmailChallengeParams) error {
+	_, err := q.db.Exec(ctx, startEmailChallenge,
+		arg.ID,
+		arg.AccountID,
+		arg.ChallengeHash,
+		arg.Stage,
+		arg.SessionID,
+		arg.EmailBinding,
+		arg.EnrollmentID,
+		arg.Target,
+		arg.BrowserHash,
+		arg.Ceremony,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+		arg.Invited,
 	)
 	return err
 }
@@ -3948,6 +4324,32 @@ type TouchSessionParams struct {
 
 func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, touchSession, arg.TokenHash, arg.AtTime, arg.IdleAfter)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const transferEmailInvitation = `-- name: TransferEmailInvitation :execrows
+UPDATE public.invitation_flows SET binding_hash=$1,updated_at=$2
+WHERE binding_hash=$3 AND kind='session' AND expires_at>$2
+AND invitation_id=$4
+`
+
+type TransferEmailInvitationParams struct {
+	Replacement  []byte
+	AtTime       time.Time
+	Previous     []byte
+	InvitationID uuid.UUID
+}
+
+func (q *Queries) TransferEmailInvitation(ctx context.Context, arg TransferEmailInvitationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, transferEmailInvitation,
+		arg.Replacement,
+		arg.AtTime,
+		arg.Previous,
+		arg.InvitationID,
+	)
 	if err != nil {
 		return 0, err
 	}

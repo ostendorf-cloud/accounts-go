@@ -47,3 +47,31 @@ func TestSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestEmailPasskeySchema(t *testing.T) {
+	t.Parallel()
+	const version = "20261231230200"
+	data, err := migrations.ReadFile("migrations/" + version + "_email_passkeys.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "tenant_2", "public", strings.Repeat("x", 42)} {
+		s, err := Resolve(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql := s.render(version, string(data))
+		backup := "ag_rb_" + string(s) + "_" + version
+		if s == Public {
+			backup = "accounts_go_email_passkeys_rollback"
+		}
+		if len(backup) > 63 || !strings.Contains(sql, "REVOKE ALL ON SCHEMA "+backup+" FROM PUBLIC") {
+			t.Fatal(name)
+		}
+		for _, table := range []string{"policies", "selections", "codes", "challenges"} {
+			if !strings.Contains(sql, "ALTER TABLE "+backup+".email_passkey_"+table+" SET SCHEMA "+string(s)+";") || !strings.Contains(sql, "ALTER TABLE "+string(s)+".email_passkey_"+table+" SET SCHEMA "+backup+";") {
+				t.Fatal(name, table)
+			}
+		}
+	}
+}

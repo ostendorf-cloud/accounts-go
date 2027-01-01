@@ -38,6 +38,11 @@ func encodeID(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) 
 
 func (f authenticatorFixture) response(t *testing.T, options []byte, flags byte, count uint32) []byte {
 	t.Helper()
+	return f.ceremonyResponse(t, options, flags, count, false)
+}
+
+func (f authenticatorFixture) ceremonyResponse(t *testing.T, options []byte, flags byte, count uint32, email bool) []byte {
+	t.Helper()
 	var opts struct {
 		PublicKey struct {
 			Challenge              string
@@ -54,6 +59,10 @@ func (f authenticatorFixture) response(t *testing.T, options []byte, flags byte,
 		kind = "webauthn.create"
 		if p.User.ID != encodeID(f.handle) || p.AuthenticatorSelection.ResidentKey != "required" || p.AuthenticatorSelection.UserVerification != "required" {
 			t.Fatal("registration options")
+		}
+	} else if email {
+		if p.UserVerification != "required" || len(p.AllowCredentials) == 0 {
+			t.Fatal("missing email constraints")
 		}
 	} else if p.UserVerification != "preferred" || p.AllowCredentials != nil {
 		t.Fatal("login options")
@@ -83,7 +92,9 @@ func (f authenticatorFixture) response(t *testing.T, options []byte, flags byte,
 		}
 		fields["signature"] = encodeID(signature)
 		fields["authenticatorData"] = encodeID(auth)
-		fields["userHandle"] = encodeID(f.handle)
+		if f.handle != nil {
+			fields["userHandle"] = encodeID(f.handle)
+		}
 	}
 	raw, err := json.Marshal(map[string]any{"id": encodeID(f.id), "rawId": encodeID(f.id), "type": "public-key", "response": fields, "clientExtensionResults": map[string]any{}})
 	must(t, err)
@@ -169,6 +180,7 @@ func TestPasskeyRefusals(t *testing.T) {
 	must(t, enrollKey(t, s, g, f))
 	for name, change := range map[string]func(*authenticatorFixture){
 		"unknown":   func(x *authenticatorFixture) { x.id = []byte("unknown") },
+		"omitted":   func(x *authenticatorFixture) { x.handle = nil },
 		"handle":    func(x *authenticatorFixture) { x.handle = []byte("wrong") },
 		"signature": func(x *authenticatorFixture) { x.badSignature = true },
 		"RP":        func(x *authenticatorFixture) { x.rp = "other.example.org" },
@@ -597,4 +609,230 @@ func TestPasskeyCounterReports(t *testing.T) {
 	if !clean {
 		t.Fatal("unexpected session or challenge")
 	}
+}
+
+func TestEmailPasskeyCeremony(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, err := New(config(NewPostgres(nil)))
+	must(t, err)
+	_, err = s.WithEmailPasskeyFactor()
+	expectError(t, err, ErrInvalid)
+	s, err = s.WithPasskeys(rpConfig())
+	must(t, err)
+	s = emailService(t, s, new(mailbox))
+	s, err = s.WithEmailPasskeyFactor()
+	must(t, err)
+	c := Credential{Account: Account{uuid.New(), factorEmail}}
+	f := fixture(c.ID)
+	var o PasskeyOptions
+	raw, err := s.emailOptions(c, rpOrigin, nil, true, nil, &o)
+	must(t, err)
+	var state emailCeremony
+	must(t, json.Unmarshal(raw, &state))
+	k, err := s.registrationKey(c, rpOrigin, state.Data, f.response(t, o.Options, 77, 0))
+	must(t, err)
+	raw, err = s.emailOptions(c, rpOrigin, [][]byte{k.ID}, false, k, &o)
+	must(t, err)
+	var staged emailCeremony
+	must(t, json.Unmarshal(raw, &staged))
+	for _, test := range []string{"valid", "omitted", "null", "backup", "unlisted", "empty", "no UV", "other user", "other RP", "bad signature"} {
+		t.Run(test, func(t *testing.T) {
+			other := f
+			data := staged.Data
+			flags := byte(13)
+			switch test {
+			case "backup":
+				data.AllowedCredentialIDs = [][]byte{[]byte("another"), k.ID}
+				other.handle = nil
+			case "unlisted":
+				data.AllowedCredentialIDs = [][]byte{[]byte("another")}
+			case "omitted":
+				other.handle = nil
+			case "empty":
+				other.handle = []byte{}
+			case "no UV":
+				flags = 9
+			case "other user":
+				other.handle = make([]byte, 16)
+			case "other RP":
+				other.rp = "other.example.org"
+			case "bad signature":
+				other.badSignature = true
+			}
+			body := other.ceremonyResponse(t, o.Options, flags, 1, true)
+			if test == "null" {
+				body = bytes.Replace(body, []byte(`"userHandle":"`+encodeID(f.handle)+`"`), []byte(`"userHandle":null`), 1)
+			}
+			_, a, err := s.parseAssertion(ctx, rpOrigin, Ceremony{}, data, body, &c)
+			if err == nil {
+				err = a.Verify(*staged.Staged)
+			}
+			if test == "valid" || test == "omitted" || test == "null" || test == "backup" {
+				must(t, err)
+			} else {
+				expectError(t, err, ErrUnauthorized)
+			}
+		})
+	}
+}
+
+func selectForEmail(t *testing.T, s *Service, g Grant, f authenticatorFixture) RecoveryCodes {
+	t.Helper()
+	ctx := t.Context()
+	o, err := s.BeginEmailPasskeySelection(ctx, g.Token, g.CSRF, rpOrigin, encodeID(f.id))
+	must(t, err)
+	codes, err := s.FinishEmailPasskeySelection(ctx, g.Token, g.CSRF, rpOrigin, o.Browser, f.ceremonyResponse(t, o.Options, 13, 1, true))
+	must(t, err)
+	return codes
+}
+
+func TestEmailPasskeyPolicy(t *testing.T) {
+	s, pool, g, f := passkeySetup(t)
+	b := new(mailbox)
+	legacy := verifiedEmailService(t, s, g, b)
+	s, err := legacy.WithEmailPasskeyFactor()
+	must(t, err)
+	ctx := t.Context()
+	must(t, enrollKey(t, s, g, f))
+	backup := f
+	backup.id = []byte("backup")
+	must(t, enrollKey(t, s, g, backup))
+	snapshot := func(enabled bool, n int) {
+		t.Helper()
+		m, err := s.AccountSignInMethodsWithEmailPasskeys(ctx, g.Token, 10, "")
+		must(t, err)
+		if m.EmailPasskeyEnabled != enabled || len(m.EmailPasskeyIDs) != n {
+			t.Fatal("unexpected policy")
+		}
+	}
+	snapshot(false, 0)
+	_, err = s.BeginEmailPasskeySelection(ctx, g.Token, "", rpOrigin, encodeID(f.id))
+	expectError(t, err, ErrForbidden)
+	codes := selectForEmail(t, s, g, f)
+	if len(codes.Codes) != 10 {
+		t.Fatal("missing recovery codes")
+	}
+	snapshot(true, 1)
+	expectError(t, s.DeselectEmailPasskey(ctx, g.Token, g.CSRF, encodeID(f.id)), ErrConflict)
+	expectError(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(f.id), CredentialProof{}), ErrConflict)
+	must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+	link := b.take(t, EmailSignIn, g.Account.Email)
+	_, err = legacy.ConfirmEmailSignIn(ctx, link.Token)
+	expectError(t, err, ErrInvalid)
+	_, err = s.ConfirmEmailSignIn(ctx, link.Token)
+	var pending *EmailPasskeyRequired
+	if !errors.As(err, &pending) || pending.TOTPRequired {
+		t.Fatal("missing email challenge", err)
+	}
+	o, err := s.BeginEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin)
+	must(t, err)
+	_, _, err = s.FinishEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin, o.Browser, backup.ceremonyResponse(t, o.Options, 13, 2, true), Proof{})
+	expectError(t, err, ErrUnauthorized)
+	o, err = s.BeginEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin)
+	must(t, err)
+	if more := selectForEmail(t, s, g, backup); len(more.Codes) != 0 {
+		t.Fatal("rotated codes on backup")
+	}
+	snapshot(true, 2)
+	_, _, err = s.FinishEmailPasskeyLogin(ctx, pending.Challenge, rpOrigin, o.Browser, f.ceremonyResponse(t, o.Options, 13, 2, true), Proof{})
+	expectError(t, err, ErrUnauthorized)
+	must(t, s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(backup.id), CredentialProof{}))
+	snapshot(true, 1)
+	var count int
+	must(t, pool.QueryRow(ctx, "SELECT count(*) FROM sessions").Scan(&count))
+	if count != 1 || len(b.messages) != 0 {
+		t.Fatal("unexpected session or notice")
+	}
+	must(t, s.DisableEmailPasskeys(ctx, g.Token, g.CSRF))
+	snapshot(false, 0)
+	s.cfg.Clock.(*clock).now = s.cfg.Clock.Now().Add(11 * time.Minute)
+	_, err = s.BeginEmailPasskeySelection(ctx, g.Token, g.CSRF, rpOrigin, encodeID(f.id))
+	expectError(t, err, ErrFreshAuthenticationRequired)
+}
+
+func TestEmailPasskeyConcurrentRemoval(t *testing.T) {
+	s, _, g, f := passkeySetup(t)
+	s, err := verifiedEmailService(t, s, g, new(mailbox)).WithEmailPasskeyFactor()
+	must(t, err)
+	ctx := t.Context()
+	results := make(chan error, 2)
+	for _, id := range [][]byte{f.id, []byte("second")} {
+		f.id = id
+		must(t, enrollKey(t, s, g, f))
+		selectForEmail(t, s, g, f)
+	}
+	for _, id := range [][]byte{fixture(g.Account.ID).id, f.id} {
+		go func() {
+			results <- s.RemovePasskey(ctx, g.Token, g.CSRF, encodeID(id), CredentialProof{})
+		}()
+	}
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	must(t, a)
+	expectError(t, b, ErrConflict)
+	m, err := s.AccountSignInMethodsWithEmailPasskeys(ctx, g.Token, 1, "")
+	must(t, err)
+	if !m.EmailPasskeyEnabled || len(m.EmailPasskeyIDs) != 1 {
+		t.Fatal("lost the final selection")
+	}
+}
+
+func TestEmailPasskeyRejectedFinishes(t *testing.T) {
+	s, _, g, f := passkeySetup(t)
+	b := new(mailbox)
+	s, err := verifiedEmailService(t, s, g, b).WithEmailPasskeyFactor()
+	must(t, err)
+	ctx := t.Context()
+	must(t, enrollKey(t, s, g, f))
+	o, err := s.BeginEmailPasskeySelection(ctx, g.Token, g.CSRF, rpOrigin, encodeID(f.id))
+	must(t, err)
+	selection := f.ceremonyResponse(t, o.Options, 13, 1, true)
+	_, err = s.FinishEmailPasskeySelection(ctx, g.Token, "", rpOrigin, o.Browser, selection)
+	expectError(t, err, ErrForbidden)
+	_, err = s.FinishEmailPasskeySelection(ctx, g.Token, g.CSRF, rpOrigin, o.Browser, selection)
+	expectError(t, err, ErrUnauthorized)
+	codes := selectForEmail(t, s, g, f)
+
+	pending := func() string {
+		t.Helper()
+		must(t, s.RequestEmailSignIn(ctx, g.Account.Email))
+		_, err := s.ConfirmEmailSignIn(ctx, b.take(t, EmailSignIn, g.Account.Email).Token)
+		var required *EmailPasskeyRequired
+		if !errors.As(err, &required) {
+			t.Fatal("missing email challenge", err)
+		}
+		return required.Challenge
+	}
+	f.id = []byte("replacement")
+	challenge := pending()
+	o, err = s.BeginEmailPasskeyRecovery(ctx, challenge, rpOrigin, codes.Codes[0])
+	must(t, err)
+	registration := f.response(t, o.Options, 77, 0)
+	limited := *s
+	limited.cfg.Allow = func(context.Context, string) bool { return false }
+	_, err = limited.FinishEmailPasskeyRecovery(ctx, challenge, rpOrigin, o.Browser, registration)
+	expectError(t, err, ErrLimited)
+	_, err = s.FinishEmailPasskeyRecovery(ctx, challenge, rpOrigin, o.Browser, registration)
+	expectError(t, err, ErrUnauthorized)
+
+	challenge = pending()
+	o, err = s.BeginEmailPasskeyRecovery(ctx, challenge, rpOrigin, codes.Codes[1])
+	must(t, err)
+	o, err = s.FinishEmailPasskeyRecovery(ctx, challenge, rpOrigin, o.Browser, f.response(t, o.Options, 77, 0))
+	must(t, err)
+	assertion := f.ceremonyResponse(t, o.Options, 13, 2, true)
+	denied := *s
+	denied.cfg.Admit = func(context.Context, Account) bool { return false }
+	_, _, err = denied.FinishEmailPasskeyLogin(ctx, challenge, rpOrigin, o.Browser, assertion, Proof{})
+	expectError(t, err, ErrForbidden)
+	_, _, err = s.FinishEmailPasskeyLogin(ctx, challenge, rpOrigin, o.Browser, assertion, Proof{})
+	expectError(t, err, ErrUnauthorized)
+	o, err = s.BeginEmailPasskeyLogin(ctx, challenge, rpOrigin)
+	must(t, err)
+	assertion = f.ceremonyResponse(t, o.Options, 13, 3, true)
+	_, _, err = s.FinishEmailPasskeyLogin(ctx, challenge, rpOrigin, o.Browser, assertion, Proof{})
+	must(t, err)
 }

@@ -103,6 +103,66 @@ func (e DeletionResultStatus) Valid() bool {
 	}
 }
 
+// Defines values for EmailPasskeyAssertionType.
+const (
+	EmailPasskeyAssertionTypePublicKey EmailPasskeyAssertionType = "public-key"
+)
+
+// Valid indicates whether the value is a known member of the EmailPasskeyAssertionType enum.
+func (e EmailPasskeyAssertionType) Valid() bool {
+	switch e {
+	case EmailPasskeyAssertionTypePublicKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailPasskeyChallengeNextStep.
+const (
+	EmailPasskey EmailPasskeyChallengeNextStep = "email_passkey"
+)
+
+// Valid indicates whether the value is a known member of the EmailPasskeyChallengeNextStep enum.
+func (e EmailPasskeyChallengeNextStep) Valid() bool {
+	switch e {
+	case EmailPasskey:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType.
+const (
+	EmailPasskeyRequestOptionsPublicKeyAllowCredentialsTypePublicKey EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType = "public-key"
+)
+
+// Valid indicates whether the value is a known member of the EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType enum.
+func (e EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType) Valid() bool {
+	switch e {
+	case EmailPasskeyRequestOptionsPublicKeyAllowCredentialsTypePublicKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailPasskeyRequestOptionsPublicKeyUserVerification.
+const (
+	Required EmailPasskeyRequestOptionsPublicKeyUserVerification = "required"
+)
+
+// Valid indicates whether the value is a known member of the EmailPasskeyRequestOptionsPublicKeyUserVerification enum.
+func (e EmailPasskeyRequestOptionsPublicKeyUserVerification) Valid() bool {
+	switch e {
+	case Required:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for InvitationConfirmationInputLocale.
 const (
 	InvitationConfirmationInputLocaleDe InvitationConfirmationInputLocale = "de"
@@ -753,6 +813,74 @@ type DeletionStatus struct {
 // Example: reader@example.org
 type Email = string
 
+// EmailKeyAssertion defines model for EmailKeyAssertion.
+type EmailKeyAssertion struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge  ChallengeValue  `json:"challenge"`
+	Credential json.RawMessage `json:"credential"`
+
+	// RecoveryCode Example: abcde-23456-789ab-cdef0
+	RecoveryCode *string `json:"recovery_code,omitempty"`
+
+	// TotpCode Six decimal digits from an authenticator.
+	//
+	// Example: 123456
+	TotpCode *AuthenticatorCode `json:"totp_code,omitempty"`
+}
+
+// EmailKeyChoice defines model for EmailKeyChoice.
+type EmailKeyChoice struct {
+	// CredentialId Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	CredentialId CredentialID `json:"credential_id"`
+}
+
+// EmailKeyCodes defines model for EmailKeyCodes.
+type EmailKeyCodes struct {
+	PasskeyCodes *[]string `json:"passkey_codes,omitempty"`
+}
+
+// EmailKeyGrant defines model for EmailKeyGrant.
+type EmailKeyGrant struct {
+	// Email Example: reader@example.org
+	Email string `json:"email"`
+
+	// Id Example: 01942af0-2450-7011-8802-818191919191
+	Id           openapi_types.UUID `json:"id"`
+	PasskeyCodes *[]string          `json:"passkey_codes,omitempty"`
+}
+
+// EmailKeyPending defines model for EmailKeyPending.
+type EmailKeyPending struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge ChallengeValue `json:"challenge"`
+}
+
+// EmailKeyRecovery defines model for EmailKeyRecovery.
+type EmailKeyRecovery struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge ChallengeValue `json:"challenge"`
+
+	// PasskeyCode Example: abcde-23456-789ab-cdef0
+	PasskeyCode string `json:"passkey_code"`
+}
+
+// EmailKeyRegistration defines model for EmailKeyRegistration.
+type EmailKeyRegistration struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge  ChallengeValue  `json:"challenge"`
+	Credential json.RawMessage `json:"credential"`
+}
+
 // EmailLoginInput defines model for EmailLoginInput.
 type EmailLoginInput struct {
 	// Email At most 254 UTF-8 bytes before trimming whitespace.
@@ -762,6 +890,99 @@ type EmailLoginInput struct {
 
 	// InvitedSignup After preview and an explicit click, submit the fragment token and any independent confirmation. For existing identities finish login and any challenge, then preview and accept with an empty object in the new session.
 	InvitedSignup *InvitedSignup `json:"invited_signup,omitempty"`
+}
+
+// EmailPasskeyAssertion Account-bound assertion. If supplied, the user handle must match the 16-byte account UUID.
+//
+// Example: {"id":"AQID","rawId":"AQID","response":{"authenticatorData":"AQID","clientDataJSON":"e30","signature":"AQID"},"type":"public-key"}
+type EmailPasskeyAssertion struct {
+	// Id Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	Id CredentialID `json:"id"`
+
+	// RawId Unpadded base64url credential ID.
+	//
+	// Example: AQID
+	RawId CredentialID `json:"rawId"`
+
+	// Response Authenticator response with unpadded base64url binary fields.
+	Response struct {
+		AuthenticatorData string  `json:"authenticatorData"`
+		ClientDataJSON    string  `json:"clientDataJSON"`
+		Signature         string  `json:"signature"`
+		UserHandle        *string `json:"userHandle"`
+	} `json:"response"`
+	Type EmailPasskeyAssertionType `json:"type"`
+}
+
+// EmailPasskeyAssertionType defines model for EmailPasskeyAssertion.Type.
+type EmailPasskeyAssertionType string
+
+// EmailPasskeyChallenge defines model for EmailPasskeyChallenge.
+type EmailPasskeyChallenge struct {
+	// Challenge Opaque proof bound to the first credential and operation.
+	//
+	// Example: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	Challenge ChallengeValue `json:"challenge"`
+
+	// ExpiresAt Example: 2027-01-01T10:05:00Z
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// NextStep Example: email_passkey
+	NextStep EmailPasskeyChallengeNextStep `json:"next_step"`
+
+	// TotpRequired Example: true
+	TotpRequired bool `json:"totp_required"`
+}
+
+// EmailPasskeyChallengeNextStep Example: email_passkey
+type EmailPasskeyChallengeNextStep string
+
+// EmailPasskeyRequestOptions Verify the selected key, an eligible sign-in key or the staged replacement.
+//
+// Example: {"publicKey":{"allowCredentials":[{"id":"BAUG","type":"public-key"}],"challenge":"AQID","rpId":"example.org","userVerification":"required"}}
+type EmailPasskeyRequestOptions struct {
+	PublicKey struct {
+		AllowCredentials []struct {
+			// Id Unpadded base64url credential ID.
+			//
+			// Example: AQID
+			Id   CredentialID                                            `json:"id"`
+			Type EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType `json:"type"`
+		} `json:"allowCredentials"`
+		Challenge        string                                              `json:"challenge"`
+		RpId             string                                              `json:"rpId"`
+		UserVerification EmailPasskeyRequestOptionsPublicKeyUserVerification `json:"userVerification"`
+	} `json:"publicKey"`
+}
+
+// EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType defines model for EmailPasskeyRequestOptions.PublicKey.AllowCredentials.Type.
+type EmailPasskeyRequestOptionsPublicKeyAllowCredentialsType string
+
+// EmailPasskeyRequestOptionsPublicKeyUserVerification defines model for EmailPasskeyRequestOptions.PublicKey.UserVerification.
+type EmailPasskeyRequestOptionsPublicKeyUserVerification string
+
+// ExtendedAccountMethods defines model for ExtendedAccountMethods.
+type ExtendedAccountMethods struct {
+	// EmailPasskeyEnabled Example: true
+	EmailPasskeyEnabled *bool           `json:"email_passkey_enabled,omitempty"`
+	EmailPasskeyIds     *[]CredentialID `json:"email_passkey_ids,omitempty"`
+	Identities          struct {
+		Items []LinkedIdentity `json:"items"`
+
+		// NextCursor Example:
+		NextCursor string `json:"next_cursor"`
+	} `json:"identities"`
+
+	// PasswordSet Example: true
+	PasswordSet bool `json:"password_set"`
+
+	// RecoveryCodesRemaining Example: 0
+	RecoveryCodesRemaining int64 `json:"recovery_codes_remaining"`
+
+	// TotpEnabled Example: false
+	TotpEnabled bool `json:"totp_enabled"`
 }
 
 // InvitationConfirmationInput defines model for InvitationConfirmationInput.
@@ -1360,6 +1581,30 @@ type RequestEmailConfirmationParams struct {
 	Origin Origin `json:"Origin"`
 }
 
+// DisableEmailPasskeysParams defines parameters for DisableEmailPasskeys.
+type DisableEmailPasskeysParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// BeginEmailPasskeySelectionParams defines parameters for BeginEmailPasskeySelection.
+type BeginEmailPasskeySelectionParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// FinishEmailPasskeySelectionParams defines parameters for FinishEmailPasskeySelection.
+type FinishEmailPasskeySelectionParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// DeselectEmailPasskeyParams defines parameters for DeselectEmailPasskey.
+type DeselectEmailPasskeyParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
 // StartOIDCLinkParams defines parameters for StartOIDCLink.
 type StartOIDCLinkParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
@@ -1483,6 +1728,35 @@ type RequestEmailSignInParams struct {
 
 // ConfirmEmailSignInParams defines parameters for ConfirmEmailSignIn.
 type ConfirmEmailSignInParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// ConfirmEmailSignIn202JSONResponseBody defines the 202 response body for ConfirmEmailSignIn for application/json ContentType.
+type ConfirmEmailSignIn202JSONResponseBody struct {
+	union json.RawMessage
+}
+
+// BeginEmailPasskeyLoginParams defines parameters for BeginEmailPasskeyLogin.
+type BeginEmailPasskeyLoginParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// FinishEmailPasskeyLoginParams defines parameters for FinishEmailPasskeyLogin.
+type FinishEmailPasskeyLoginParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// BeginEmailPasskeyRecoveryParams defines parameters for BeginEmailPasskeyRecovery.
+type BeginEmailPasskeyRecoveryParams struct {
+	// Origin Exact trusted HTTPS origin without a trailing slash.
+	Origin Origin `json:"Origin"`
+}
+
+// FinishEmailPasskeyRecoveryParams defines parameters for FinishEmailPasskeyRecovery.
+type FinishEmailPasskeyRecoveryParams struct {
 	// Origin Exact trusted HTTPS origin without a trailing slash.
 	Origin Origin `json:"Origin"`
 }
@@ -1680,6 +1954,12 @@ type StartDeletionOIDCJSONRequestBody = ProviderChoice
 // FinishDeletionPasskeyJSONRequestBody defines body for FinishDeletionPasskey for application/json ContentType.
 type FinishDeletionPasskeyJSONRequestBody = Assertion
 
+// BeginEmailPasskeySelectionJSONRequestBody defines body for BeginEmailPasskeySelection for application/json ContentType.
+type BeginEmailPasskeySelectionJSONRequestBody = EmailKeyChoice
+
+// FinishEmailPasskeySelectionJSONRequestBody defines body for FinishEmailPasskeySelection for application/json ContentType.
+type FinishEmailPasskeySelectionJSONRequestBody = EmailPasskeyAssertion
+
 // StartOIDCLinkJSONRequestBody defines body for StartOIDCLink for application/json ContentType.
 type StartOIDCLinkJSONRequestBody = LinkInput
 
@@ -1721,6 +2001,18 @@ type RequestEmailSignInJSONRequestBody = EmailLoginInput
 
 // ConfirmEmailSignInJSONRequestBody defines body for ConfirmEmailSignIn for application/json ContentType.
 type ConfirmEmailSignInJSONRequestBody = ConfirmEmailInput
+
+// BeginEmailPasskeyLoginJSONRequestBody defines body for BeginEmailPasskeyLogin for application/json ContentType.
+type BeginEmailPasskeyLoginJSONRequestBody = EmailKeyPending
+
+// FinishEmailPasskeyLoginJSONRequestBody defines body for FinishEmailPasskeyLogin for application/json ContentType.
+type FinishEmailPasskeyLoginJSONRequestBody = EmailKeyAssertion
+
+// BeginEmailPasskeyRecoveryJSONRequestBody defines body for BeginEmailPasskeyRecovery for application/json ContentType.
+type BeginEmailPasskeyRecoveryJSONRequestBody = EmailKeyRecovery
+
+// FinishEmailPasskeyRecoveryJSONRequestBody defines body for FinishEmailPasskeyRecovery for application/json ContentType.
+type FinishEmailPasskeyRecoveryJSONRequestBody = EmailKeyRegistration
 
 // CreateInvitationJSONRequestBody defines body for CreateInvitation for application/json ContentType.
 type CreateInvitationJSONRequestBody = InvitationInput
@@ -1922,6 +2214,68 @@ func (t *DeletionProof) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsChallenge returns the union data inside the ConfirmEmailSignIn202JSONResponseBody as a Challenge
+func (t ConfirmEmailSignIn202JSONResponseBody) AsChallenge() (Challenge, error) {
+	var body Challenge
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromChallenge overwrites any union data inside the ConfirmEmailSignIn202JSONResponseBody as the provided Challenge
+func (t *ConfirmEmailSignIn202JSONResponseBody) FromChallenge(v Challenge) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeChallenge performs a merge with any union data inside the ConfirmEmailSignIn202JSONResponseBody, using the provided Challenge
+func (t *ConfirmEmailSignIn202JSONResponseBody) MergeChallenge(v Challenge) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsEmailPasskeyChallenge returns the union data inside the ConfirmEmailSignIn202JSONResponseBody as a EmailPasskeyChallenge
+func (t ConfirmEmailSignIn202JSONResponseBody) AsEmailPasskeyChallenge() (EmailPasskeyChallenge, error) {
+	var body EmailPasskeyChallenge
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromEmailPasskeyChallenge overwrites any union data inside the ConfirmEmailSignIn202JSONResponseBody as the provided EmailPasskeyChallenge
+func (t *ConfirmEmailSignIn202JSONResponseBody) FromEmailPasskeyChallenge(v EmailPasskeyChallenge) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeEmailPasskeyChallenge performs a merge with any union data inside the ConfirmEmailSignIn202JSONResponseBody, using the provided EmailPasskeyChallenge
+func (t *ConfirmEmailSignIn202JSONResponseBody) MergeEmailPasskeyChallenge(v EmailPasskeyChallenge) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t ConfirmEmailSignIn202JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *ConfirmEmailSignIn202JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// ConfirmDeletion Confirm account deletion
@@ -1972,6 +2326,18 @@ type ServerInterface interface {
 	// RequestEmailConfirmation Request address confirmation
 	// (POST /v1/accounts/current/email-confirmation)
 	RequestEmailConfirmation(w http.ResponseWriter, r *http.Request, params RequestEmailConfirmationParams)
+	// DisableEmailPasskeys Disable the email passkey requirement
+	// (DELETE /v1/accounts/current/email-passkeys)
+	DisableEmailPasskeys(w http.ResponseWriter, r *http.Request, params DisableEmailPasskeysParams)
+	// BeginEmailPasskeySelection Verify a registered passkey for email
+	// (POST /v1/accounts/current/email-passkeys/begin)
+	BeginEmailPasskeySelection(w http.ResponseWriter, r *http.Request, params BeginEmailPasskeySelectionParams)
+	// FinishEmailPasskeySelection Select a verified passkey and show codes on activation
+	// (POST /v1/accounts/current/email-passkeys/finish)
+	FinishEmailPasskeySelection(w http.ResponseWriter, r *http.Request, params FinishEmailPasskeySelectionParams)
+	// DeselectEmailPasskey Deselect one of several email passkeys
+	// (DELETE /v1/accounts/current/email-passkeys/{credentialId})
+	DeselectEmailPasskey(w http.ResponseWriter, r *http.Request, credentialId CredentialID, params DeselectEmailPasskeyParams)
 	// StartOIDCLink Link a provider to this session
 	// (POST /v1/accounts/current/oidc/start)
 	StartOIDCLink(w http.ResponseWriter, r *http.Request, params StartOIDCLinkParams)
@@ -2032,6 +2398,18 @@ type ServerInterface interface {
 	// ConfirmEmailSignIn Sign in with an email link
 	// (POST /v1/email-sign-ins/confirm)
 	ConfirmEmailSignIn(w http.ResponseWriter, r *http.Request, params ConfirmEmailSignInParams)
+	// BeginEmailPasskeyLogin Request an assertion from a selected or staged passkey
+	// (POST /v1/email-sign-ins/passkeys/begin)
+	BeginEmailPasskeyLogin(w http.ResponseWriter, r *http.Request, params BeginEmailPasskeyLoginParams)
+	// FinishEmailPasskeyLogin Sign in with a verified assertion and any required authenticator proof
+	// (POST /v1/email-sign-ins/passkeys/finish)
+	FinishEmailPasskeyLogin(w http.ResponseWriter, r *http.Request, params FinishEmailPasskeyLoginParams)
+	// BeginEmailPasskeyRecovery Spend a dedicated code to register a replacement
+	// (POST /v1/email-sign-ins/passkeys/recovery/begin)
+	BeginEmailPasskeyRecovery(w http.ResponseWriter, r *http.Request, params BeginEmailPasskeyRecoveryParams)
+	// FinishEmailPasskeyRecovery Stage a replacement and request its assertion
+	// (POST /v1/email-sign-ins/passkeys/recovery/finish)
+	FinishEmailPasskeyRecovery(w http.ResponseWriter, r *http.Request, params FinishEmailPasskeyRecoveryParams)
 	// ListInvitations List your invitations
 	// (GET /v1/invitations)
 	ListInvitations(w http.ResponseWriter, r *http.Request, params ListInvitationsParams)
@@ -2811,6 +3189,195 @@ func (siw *ServerInterfaceWrapper) RequestEmailConfirmation(w http.ResponseWrite
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RequestEmailConfirmation(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DisableEmailPasskeys operation middleware
+func (siw *ServerInterfaceWrapper) DisableEmailPasskeys(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DisableEmailPasskeysParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DisableEmailPasskeys(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// BeginEmailPasskeySelection operation middleware
+func (siw *ServerInterfaceWrapper) BeginEmailPasskeySelection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params BeginEmailPasskeySelectionParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.BeginEmailPasskeySelection(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FinishEmailPasskeySelection operation middleware
+func (siw *ServerInterfaceWrapper) FinishEmailPasskeySelection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params FinishEmailPasskeySelectionParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishEmailPasskeySelection(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeselectEmailPasskey operation middleware
+func (siw *ServerInterfaceWrapper) DeselectEmailPasskey(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "credentialId" -------------
+	var credentialId CredentialID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "credentialId", r.PathValue("credentialId"), &credentialId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "credentialId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeselectEmailPasskeyParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeselectEmailPasskey(w, r, credentialId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3693,6 +4260,186 @@ func (siw *ServerInterfaceWrapper) ConfirmEmailSignIn(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ConfirmEmailSignIn(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// BeginEmailPasskeyLogin operation middleware
+func (siw *ServerInterfaceWrapper) BeginEmailPasskeyLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params BeginEmailPasskeyLoginParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.BeginEmailPasskeyLogin(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FinishEmailPasskeyLogin operation middleware
+func (siw *ServerInterfaceWrapper) FinishEmailPasskeyLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params FinishEmailPasskeyLoginParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishEmailPasskeyLogin(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// BeginEmailPasskeyRecovery operation middleware
+func (siw *ServerInterfaceWrapper) BeginEmailPasskeyRecovery(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params BeginEmailPasskeyRecoveryParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.BeginEmailPasskeyRecovery(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FinishEmailPasskeyRecovery operation middleware
+func (siw *ServerInterfaceWrapper) FinishEmailPasskeyRecovery(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params FinishEmailPasskeyRecoveryParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Origin" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Origin")]; found {
+		var Origin Origin
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Origin", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Origin", valueList[0], &Origin, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Origin", Err: err})
+			return
+		}
+
+		params.Origin = Origin
+
+	} else {
+		err := fmt.Errorf("Header parameter Origin is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Origin", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishEmailPasskeyRecovery(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4954,6 +5701,14 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/api-keys/{id}", wrapper.RevokeAPIKey)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/email-confirmation", wrapper.RequestEmailConfirmation)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-confirmations/confirm", wrapper.ConfirmEmail)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/email-passkeys/begin", wrapper.BeginEmailPasskeySelection)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/accounts/current/email-passkeys/finish", wrapper.FinishEmailPasskeySelection)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/email-passkeys/{credentialId}", wrapper.DeselectEmailPasskey)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/accounts/current/email-passkeys", wrapper.DisableEmailPasskeys)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-sign-ins/passkeys/begin", wrapper.BeginEmailPasskeyLogin)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-sign-ins/passkeys/finish", wrapper.FinishEmailPasskeyLogin)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-sign-ins/passkeys/recovery/begin", wrapper.BeginEmailPasskeyRecovery)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-sign-ins/passkeys/recovery/finish", wrapper.FinishEmailPasskeyRecovery)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-sign-ins", wrapper.RequestEmailSignIn)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/email-sign-ins/confirm", wrapper.ConfirmEmailSignIn)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/password-resets", wrapper.RequestPasswordReset)
