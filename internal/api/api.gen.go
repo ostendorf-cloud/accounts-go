@@ -747,7 +747,7 @@ type DeletionPreview struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// DeletionProof Use one first factor and at most one code.
+// DeletionProof Use one first factor and at most one code. Omit all of them to rely on a recent sign-in.
 //
 // Example: {"current_password":"synthetic example","expected_email_confirmation_required":false}
 type DeletionProof struct {
@@ -782,6 +782,9 @@ type DeletionProof0 = any
 // DeletionProof1 defines model for DeletionProof.1.
 type DeletionProof1 = any
 
+// DeletionProof2 defines model for DeletionProof.2.
+type DeletionProof2 = any
+
 // DeletionResult defines model for DeletionResult.
 type DeletionResult struct {
 	// Status The account stays usable while confirmation_pending. It is disabled once accepted.
@@ -797,7 +800,7 @@ type DeletionResultStatus string
 
 // DeletionStatus defines model for DeletionStatus.
 type DeletionStatus struct {
-	// EmailConfirmationRequired False when mail is off or the address is unconfirmed. Deletion then takes effect with the request.
+	// EmailConfirmationRequired False when mail is off or the address is unconfirmed. Explicit proof then disables the account with the request, and a recent sign-in alone is refused.
 	//
 	// Example: true
 	EmailConfirmationRequired bool `json:"email_confirmation_required"`
@@ -2104,6 +2107,32 @@ func (t *DeletionProof) FromDeletionProof1(v DeletionProof1) error {
 
 // MergeDeletionProof1 performs a merge with any union data inside the DeletionProof, using the provided DeletionProof1
 func (t *DeletionProof) MergeDeletionProof1(v DeletionProof1) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsDeletionProof2 returns the union data inside the DeletionProof as a DeletionProof2
+func (t DeletionProof) AsDeletionProof2() (DeletionProof2, error) {
+	var body DeletionProof2
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDeletionProof2 overwrites any union data inside the DeletionProof as the provided DeletionProof2
+func (t *DeletionProof) FromDeletionProof2(v DeletionProof2) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeDeletionProof2 performs a merge with any union data inside the DeletionProof, using the provided DeletionProof2
+func (t *DeletionProof) MergeDeletionProof2(v DeletionProof2) error {
 	b, err := runtime.JSONMarshal(v)
 	if err != nil {
 		return err

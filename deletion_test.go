@@ -14,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/ostendorf-cloud/accounts-go/internal/password"
+	"github.com/ostendorf-cloud/accounts-go/internal/session"
 )
 
 func deleting(t *testing.T, s *Service) *Service {
@@ -1199,4 +1201,359 @@ func TestEmailPasskeyErasure(t *testing.T) {
 	if !cleared {
 		t.Fatal("retained email passkey state")
 	}
+}
+
+// deletionStub answers one session without a database and records intents.
+type deletionStub struct {
+	Store
+	DeletionStore
+	MailStore
+	credential Credential
+	csrf       [32]byte
+	confirm    bool
+	intents    *[]DeletionIntent
+}
+
+func (d deletionStub) Active(context.Context, [32]byte, time.Time) (Credential, [32]byte, error) {
+	return d.credential, d.csrf, nil
+}
+
+func (d deletionStub) RequestDeletion(_ context.Context, _ Credential, _ [32]byte, _ Clock, v DeletionIntent) (bool, error) {
+	*d.intents = append(*d.intents, v)
+	return d.confirm, nil
+}
+
+type recentStub struct{ deletionStub }
+
+func (recentStub) SupportsRecentDeletion() {}
+
+func newDeletionStub(hash *string) (deletionStub, Grant) {
+	g := Grant{Account: Account{uuid.New(), "Reader@example.org"}, Token: session.New(), CSRF: session.New()}
+	csrf, _ := session.Digest(g.CSRF)
+	return deletionStub{credential: Credential{g.Account, factorEmail, hash}, csrf: csrf, confirm: true, intents: new([]DeletionIntent)}, g
+}
+
+func stubService(t *testing.T, store Store, b *mailbox) *Service {
+	t.Helper()
+	s, err := New(config(store))
+	must(t, err)
+	s, err = s.WithMail(b.config(t.Context()))
+	must(t, err)
+	return deleting(t, s)
+}
+
+func TestRecentDeletionService(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	b := new(mailbox)
+	stub, g := newDeletionStub(nil)
+	s := stubService(t, recentStub{stub}, b)
+	s.cfg.FreshAuthMaxAge = 3 * time.Minute
+	s.emailLinks = struct{ EmailSignInStore }{}
+	var charged []string
+	s.cfg.Allow = func(_ context.Context, key string) bool { charged = append(charged, key); return true }
+	required := true
+	outcome, err := s.deleteAccount(ctx, g.Token, g.CSRF, DeletionProof{}, &required)
+	must(t, err)
+	link := b.take(t, DeletionConfirmation, g.Account.Email)
+	if outcome != DeletionPending || len(charged) != 1 || charged[0] != factorEmail {
+		t.Fatal("outcome or rate limit", outcome, charged)
+	}
+	if len(*stub.intents) != 1 {
+		t.Fatal("unexpected requests", len(*stub.intents))
+	}
+	v := (*stub.intents)[0]
+	digest := sha256.Sum256([]byte(link.Token))
+	if v.Password || v.Challenge != nil || v.Factor != nil || v.MaxAge != 3*time.Minute || v.FirstFactors.EmailSignIn || !v.FirstFactors.Password || v.ExpectedEmailConfirmationRequired != &required || v.Link == nil || v.Link.Digest != digest {
+		t.Fatalf("intent %+v", v)
+	}
+
+	refuse := func(s *Service, want error, requests int) {
+		t.Helper()
+		*stub.intents = nil
+		outcome, err := s.DeleteAccount(ctx, g.Token, g.CSRF, DeletionProof{})
+		expectError(t, err, want)
+		if outcome != "" || len(b.messages) != 0 || len(*stub.intents) != requests {
+			t.Fatal("effects of a refused request", outcome, len(b.messages), len(*stub.intents))
+		}
+	}
+	limited := *s
+	limited.cfg.Allow = func(context.Context, string) bool { return false }
+	refuse(&limited, ErrLimited, 0)
+	stub.confirm = false
+	refuse(stubService(t, recentStub{stub}, b), ErrInvalid, 1)
+	stub.confirm = true
+	refuse(stubService(t, stub, b), ErrInvalid, 0)
+	wrapper := struct {
+		Store
+		DeletionStore
+		MailStore
+	}{recentStub{stub}, recentStub{stub}, recentStub{stub}}
+	refuse(stubService(t, wrapper, b), ErrInvalid, 0)
+
+	// Explicit proof still works with a store that lacks the marker.
+	hash := password.Hash(factorPassword)
+	*stub.intents = nil
+	stub.credential.PasswordHash = &hash
+	requestLink(t, stubService(t, stub, b), g, b, passwordProof)
+	if v := (*stub.intents)[0]; !v.Password || v.MaxAge != 0 || v.FirstFactors.Issuers != nil {
+		t.Fatalf("explicit intent %+v", v)
+	}
+}
+
+func TestDeletionIntentProof(t *testing.T) {
+	t.Parallel()
+	store := NewPostgres(nil).(DeletionStore)
+	challenge := new([32]byte)
+	verify := func(SealedFactor, int64, time.Time) (int64, *[32]byte, error) { return 0, nil, nil }
+	for name, v := range map[string]DeletionIntent{
+		"zero":                   {},
+		"factor alone":           {Factor: verify},
+		"negative age":           {MaxAge: -time.Minute},
+		"password, negative age": {Password: true, MaxAge: -time.Minute},
+		"password and challenge": {Password: true, Challenge: challenge},
+		"password and recent":    {Password: true, MaxAge: time.Minute},
+		"challenge and recent":   {Challenge: challenge, MaxAge: time.Minute},
+		"recent with factor":     {MaxAge: time.Minute, Factor: verify},
+	} {
+		confirm, err := store.RequestDeletion(t.Context(), Credential{}, [32]byte{}, &clock{}, v)
+		if confirm || !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s: confirm=%t err=%v", name, confirm, err)
+		}
+	}
+}
+
+// signInRecent completes the sign-in of a passwordless account. Pass no code
+// unless the account has an authenticator.
+func signInRecent(t *testing.T, s *Service, b *mailbox, organization bool, code string) Grant {
+	t.Helper()
+	ctx := t.Context()
+	var g Grant
+	var err error
+	if organization {
+		g, err = s.SignInVerifiedIdentity(ctx, VerifiedIdentity{Identity: Identity{"https://login.example.org", "person"}, Email: factorEmail})
+	} else {
+		must(t, s.RequestEmailSignIn(ctx, factorEmail))
+		g, err = s.ConfirmEmailSignIn(ctx, b.take(t, EmailSignIn, factorEmail).Token)
+	}
+	if code != "" {
+		var required *ChallengeRequired
+		if !errors.As(err, &required) {
+			t.Fatal("expected second factor", err)
+		}
+		g, err = s.CompleteLogin(ctx, required.Challenge, Proof{RecoveryCode: code})
+	}
+	must(t, err)
+	// Drop the sign-in notice of a returning person.
+	b.messages = nil
+	return g
+}
+
+// recentSetup returns a freshly signed-in account that has no password, passkey
+// or operator provider. Its address is verified.
+func recentSetup(t *testing.T, organization bool, check DeletionCheck) (*Service, *pgxpool.Pool, Grant, *mailbox) {
+	t.Helper()
+	ctx := t.Context()
+	pool := database(t)
+	b := new(mailbox)
+	s, err := NewWithTOTP(config(NewPostgres(pool)), testKeys())
+	must(t, err)
+	s, err = s.WithPasskeys(rpConfig())
+	must(t, err)
+	s, err = emailService(t, s, b).WithDeletion(DeletionConfig{Check: check, Cleanup: func(context.Context, uuid.UUID, time.Time) (bool, error) { return true, nil }})
+	must(t, err)
+	g := signInRecent(t, s, b, organization, "")
+	if organization {
+		must(t, s.RequestEmailConfirmation(ctx, g.Token, g.CSRF))
+		must(t, s.ConfirmEmail(ctx, b.take(t, Confirmation, factorEmail).Token))
+	}
+	return s, pool, g, b
+}
+
+// refuseRecent expects a refusal that leaves no link, mail or disabled account.
+func refuseRecent(t *testing.T, s *Service, pool *pgxpool.Pool, g Grant, b *mailbox, expected *bool, want error) {
+	t.Helper()
+	outcome, err := s.deleteAccount(t.Context(), g.Token, g.CSRF, DeletionProof{}, expected)
+	expectError(t, err, want)
+	if outcome != "" || len(b.messages) != 0 {
+		t.Fatal("outcome or mail after refusal", outcome, len(b.messages))
+	}
+	var linked bool
+	must(t, pool.QueryRow(t.Context(), "SELECT EXISTS(SELECT FROM account_mail_tokens WHERE purpose='deletion')").Scan(&linked))
+	if linked {
+		t.Fatal("link after refusal")
+	}
+	checkUntouched(t, s, pool)
+}
+
+func TestRecentDeletion(t *testing.T) {
+	t.Parallel()
+	for _, organization := range []bool{false, true} {
+		for _, factor := range []bool{false, true} {
+			t.Run(fmt.Sprintf("organization=%t/totp=%t", organization, factor), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				s, pool, g, b := recentSetup(t, organization, nil)
+				if factor {
+					codes := confirmForDeletion(t, s, g)
+					// A new authenticator ends the freshness of the kept session.
+					refuseRecent(t, s, pool, g, b, nil, ErrFreshAuthenticationRequired)
+					now := s.cfg.Clock.(*clock)
+					now.now = now.now.Add(time.Minute)
+					g = signInRecent(t, s, b, organization, codes.Codes[0])
+				}
+				checkDeletionState(t, s, g, true, false)
+				first := requestLink(t, s, g, b, DeletionProof{})
+				if first.ExpiresAt.Sub(first.EventTime) != 30*time.Minute {
+					t.Fatal("link lifetime")
+				}
+				checkDeletionState(t, s, g, true, true)
+				checkUntouched(t, s, pool, g)
+				must(t, s.WithdrawAccountDeletion(ctx, g.Token, g.CSRF))
+				checkDeletionState(t, s, g, true, false)
+				replaced := requestLink(t, s, g, b, DeletionProof{})
+				link := requestLink(t, s, g, b, DeletionProof{})
+				for _, old := range []Message{first, replaced} {
+					expectError(t, s.ConfirmAccountDeletion(ctx, old.Token), ErrInvalid)
+				}
+				checkUntouched(t, s, pool, g)
+				must(t, s.ConfirmAccountDeletion(ctx, link.Token))
+				_, err := s.Current(ctx, g.Token)
+				expectError(t, err, ErrUnauthorized)
+				must(t, s.RunPendingDeletions(ctx))
+				b.take(t, DeletionCompleted, factorEmail)
+			})
+		}
+	}
+}
+
+func TestRecentDeletionDelivery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, b := recentSetup(t, false, nil)
+	full := b.config(ctx)
+	full.Submit = func(func(context.Context)) bool { return false }
+	busy, err := s.WithMail(full)
+	must(t, err)
+	refuseRecent(t, busy, pool, g, b, nil, ErrLimited)
+	b.send = func(Message) error { return context.DeadlineExceeded }
+	failed := requestLink(t, s, g, b, DeletionProof{})
+	expectError(t, s.ConfirmAccountDeletion(ctx, failed.Token), ErrInvalid)
+	checkDeletionState(t, s, g, true, false)
+	checkUntouched(t, s, pool, g)
+}
+
+func TestRecentDeletionFreshness(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, b := recentSetup(t, false, nil)
+	s.cfg.FreshAuthMaxAge = 3 * time.Minute
+	now := s.cfg.Clock.(*clock)
+	start := now.now
+	now.now = start.Add(3 * time.Minute)
+	requestLink(t, s, g, b, DeletionProof{})
+	must(t, s.WithdrawAccountDeletion(ctx, g.Token, g.CSRF))
+	now.now = now.now.Add(time.Microsecond)
+	refuseRecent(t, s, pool, g, b, nil, ErrFreshAuthenticationRequired)
+
+	// The session passes the first lookup and expires before the account lock.
+	late := *s
+	late.cfg.Allow = func(context.Context, string) bool { now.now = g.ExpiresAt; return true }
+	refuseRecent(t, &late, pool, g, b, nil, ErrUnauthorized)
+
+	now.now = start.Add(time.Minute)
+	for name, stmt := range map[string]string{
+		"expired": "UPDATE credential_authorizations SET created_at=$1::timestamptz-interval '1 minute',expires_at=$1 WHERE stage='session'",
+		"future":  "UPDATE credential_authorizations SET created_at=$1::timestamptz+interval '1 second',expires_at=$1::timestamptz+interval '1 minute' WHERE stage='session'",
+	} {
+		t.Log(name)
+		_, err := pool.Exec(ctx, stmt, now.now)
+		must(t, err)
+		refuseRecent(t, s, pool, g, b, nil, ErrFreshAuthenticationRequired)
+	}
+	_, err := pool.Exec(ctx, "DELETE FROM credential_authorizations")
+	must(t, err)
+	refuseRecent(t, s, pool, g, b, nil, ErrFreshAuthenticationRequired)
+	checkUntouched(t, s, pool, g)
+}
+
+func TestRecentDeletionCheck(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var check func() error
+	s, pool, g, b := recentSetup(t, false, func(context.Context, pgx.Tx, uuid.UUID) error { return check() })
+	now := s.cfg.Clock.(*clock)
+	start := now.now
+	check = func() error { return DeletionRefusal("last_owner") }
+	refuseRecent(t, s, pool, g, b, nil, DeletionRefusal("last_owner"))
+	// The check can wait until the sign-in is stale or the session has ended.
+	for _, tc := range []struct {
+		at   time.Time
+		want error
+	}{{start.Add(10*time.Minute + time.Microsecond), ErrFreshAuthenticationRequired}, {g.ExpiresAt, ErrUnauthorized}} {
+		check = func() error { now.now = tc.at; return nil }
+		refuseRecent(t, s, pool, g, b, nil, tc.want)
+		now.now = start
+	}
+	check = func() error { now.now = start.Add(10 * time.Minute); return nil }
+	requestLink(t, s, g, b, DeletionProof{})
+	checkUntouched(t, s, pool, g)
+	must(t, s.WithdrawAccountDeletion(ctx, g.Token, g.CSRF))
+}
+
+func TestRecentDeletionCredentials(t *testing.T) {
+	t.Parallel()
+	t.Run("password", func(t *testing.T) {
+		t.Parallel()
+		s, pool, g, _, b := linkSetup(t, nil)
+		refuseRecent(t, s, pool, g, b, nil, ErrInvalid)
+		off, err := s.WithSignInPolicy(SignInPolicy{DisablePasswordLogin: true})
+		must(t, err)
+		refuseRecent(t, off, pool, g, b, nil, ErrInvalid)
+		// A stale sign-in must not suggest that signing in again would help.
+		now := s.cfg.Clock.(*clock)
+		now.now = now.now.Add(11 * time.Minute)
+		refuseRecent(t, s, pool, g, b, nil, ErrInvalid)
+	})
+	t.Run("passkey", func(t *testing.T) {
+		t.Parallel()
+		s, pool, g, b := recentSetup(t, false, nil)
+		must(t, enrollKey(t, s, g, fixture(g.Account.ID)))
+		refuseRecent(t, s, pool, g, b, nil, ErrInvalid)
+		off := *s
+		off.passkeys = nil
+		requestLink(t, &off, g, b, DeletionProof{})
+	})
+	for _, organization := range []bool{false, true} {
+		t.Run(fmt.Sprintf("provider/organization=%t", organization), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s, pool, g, b := recentSetup(t, organization, nil)
+			operated, _ := testProvider(t, s, googleIssuer)
+			requestLink(t, operated, g, b, DeletionProof{})
+			must(t, s.WithdrawAccountDeletion(ctx, g.Token, g.CSRF))
+			must(t, s.AttachOIDCIdentity(ctx, g.Account.ID, Identity{googleIssuer, "person"}, factorEmail))
+			refuseRecent(t, operated, pool, g, b, nil, ErrInvalid)
+			// Without operator login nobody can prove the linked identity.
+			requestLink(t, s, g, b, DeletionProof{})
+		})
+	}
+}
+
+func TestRecentDeletionMail(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, pool, g, b := recentSetup(t, true, nil)
+	yes, no := true, false
+	refuseRecent(t, s, pool, g, b, &no, ErrConflict)
+	off := silent(s)
+	refuseRecent(t, off, pool, g, b, &yes, ErrConflict)
+	refuseRecent(t, off, pool, g, b, &no, ErrInvalid)
+	refuseRecent(t, off, pool, g, b, nil, ErrInvalid)
+	_, err := pool.Exec(ctx, "UPDATE accounts SET email_verified_at=NULL")
+	must(t, err)
+	refuseRecent(t, s, pool, g, b, &yes, ErrConflict)
+	refuseRecent(t, s, pool, g, b, &no, ErrInvalid)
+	refuseRecent(t, s, pool, g, b, nil, ErrInvalid)
+	checkUntouched(t, s, pool, g)
 }

@@ -810,8 +810,17 @@ paths:
         Supply the current password or a deletion challenge and any required second factor.
         With mail and a confirmed address the account stays usable until the person opens
         the emailed link and confirms within 30 minutes. A new request replaces the link.
-        Otherwise the account is disabled at once. A 429 can also mean that the mail queue is full.
+        Otherwise this explicit proof disables the account at once. A 429 can also mean that the mail queue is full.
         Nothing is disabled then and the person can try again.
+
+        An account without a password, usable passkey or usable linked provider can send {}
+        or only expected_email_confirmation_required. A stored password counts even when
+        password login is off. This needs mail, a confirmed address and a full sign-in of
+        this session, including required factors, within ten minutes by default. The only
+        success is 202 confirmation_pending. It never disables the account. On 403
+        fresh_authentication_required sign in again and repeat the request. Every other
+        account, missing mail or an unconfirmed address returns 400 invalid.
+
         Copy email_confirmation_required from GET into expected_email_confirmation_required.
         If true would disable the account immediately or false would require a link,
         the server returns 409 conflict without taking either action. Fetch the status
@@ -824,7 +833,9 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Origin'
       requestBody:
-        description: Supply the current password or a deletion challenge and any required second factor.
+        description: >-
+          Supply the current password or a deletion challenge and any required second factor.
+          An eligible account can rely on its recent sign-in and omit all of them. The JSON object stays required.
         required: true
         content:
           application/json:
@@ -832,7 +843,9 @@ paths:
               $ref: '#/components/schemas/DeletionProof'
       responses:
         '202':
-          description: Read status. The link is queued or the account is disabled and cleanup is pending.
+          description: >-
+            Read status. With confirmation_pending the link is queued. With accepted the
+            account is disabled and cleanup is pending. Only explicit proof can return accepted.
           headers:
             Set-Cookie:
               description: Only for accepted. Clear both Lax cookies with Max-Age=0 and past Expires.
@@ -3912,16 +3925,21 @@ components:
           maxLength: 64
           example: abcde-23456
     DeletionProof:
-      description: Use one first factor and at most one code.
+      description: Use one first factor and at most one code. Omit all of them to rely on a recent sign-in.
       type: object
       additionalProperties: false
-      minProperties: 1
       maxProperties: 3
       not:
         required: [totp_code, recovery_code]
       oneOf:
         - required: [current_password]
         - required: [challenge]
+        - not:
+            anyOf:
+              - required: [current_password]
+              - required: [challenge]
+              - required: [totp_code]
+              - required: [recovery_code]
       example:
         current_password: synthetic example
         expected_email_confirmation_required: false
@@ -3951,7 +3969,7 @@ components:
       properties:
         email_confirmation_required:
           type: boolean
-          description: False when mail is off or the address is unconfirmed. Deletion then takes effect with the request.
+          description: False when mail is off or the address is unconfirmed. Explicit proof then disables the account with the request, and a recent sign-in alone is refused.
           example: true
         pending:
           type: boolean

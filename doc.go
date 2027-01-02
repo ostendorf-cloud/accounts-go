@@ -31,9 +31,10 @@
 // Service.WithAPIKeys enables session-only key management. Give the
 // creation secret to the owner once. Call Service.VerifyAPIKey for each
 // permitted application operation. Email recovery revokes every key.
-// Service.WithDeletion requires an idempotent app cleanup hook. DeleteAccount
-// requires fresh proof. With mail and a verified address it queues a link and
-// ConfirmAccountDeletion revokes access. Otherwise it revokes access immediately.
+// Service.WithDeletion requires an idempotent app cleanup hook. With mail and a
+// verified address DeleteAccount queues a link and ConfirmAccountDeletion
+// revokes access. Otherwise explicit proof revokes access immediately. A recent
+// sign-in alone suffices only for the link and only without another credential.
 // DeletionConfig.Check can refuse both. RunPendingDeletions retries cleanup by
 // UUID and releases identifiers only after success.
 // After WithOIDC, Service.WithAppleRevocation stores encrypted Apple refresh

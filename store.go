@@ -242,15 +242,22 @@ type APIKeyStore interface {
 	UseAPIKey(context.Context, Account, APIKey, [32]byte, time.Time) error
 }
 
-// DeletionIntent carries what the service verified for one deletion request. A
-// nil Challenge means it verified the supplied password snapshot. A nil Link
-// means mail is off. Never retain Factor or Check.
+// DeletionIntent carries one deletion request. Use keyed literals. Exactly one
+// of Password, Challenge and a positive MaxAge names the proof. Return
+// ErrInvalid for any other combination. Password means the service verified the
+// supplied password snapshot. MaxAge asks the store to check a recent full
+// sign-in as described by RecentDeletionStore and excludes Factor. A nil Link
+// means mail is off. Never retain Factor, FirstFactors or Check.
 type DeletionIntent struct {
 	ExpectedEmailConfirmationRequired *bool
+	Password                          bool
 	Challenge                         *[32]byte
-	Factor                            FactorVerifier
-	Link                              *MailLink
-	Check                             DeletionCheck
+	MaxAge                            time.Duration
+	// FirstFactors describes the installation without email sign-in.
+	FirstFactors FirstFactors
+	Factor       FactorVerifier
+	Link         *MailLink
+	Check        DeletionCheck
 }
 
 // DeletionCheck runs app policy inside the transaction that locks the account.
@@ -263,14 +270,16 @@ type DeletionCheck func(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) err
 type DeletionStore interface {
 	VerifyDeletionPasskey(context.Context, Credential, [32]byte, Clock, uuid.UUID, PasskeyAttempt) error
 	VerifyDeletionIdentity(context.Context, Credential, Clock, OIDCAttempt, Identity, [32]byte) error
-	// RequestDeletion spends the proofs, then runs Check, then rechecks every
-	// expiry. Under the account lock, compare a non-nil ExpectedEmailConfirmationRequired
-	// with whether Link is non-nil and the address is verified. On mismatch,
-	// roll back the transaction and return ErrConflict before taking either path.
-	// With a link and a verified address it replaces only the deletion
-	// link of this account and returns true. Otherwise it disables access,
-	// invalidates flows, revokes all sessions and keys and records one pending
-	// request. All of it is one transaction. Failed factor attempts still count.
+	// RequestDeletion refuses an intent without exactly one proof. It spends the
+	// proof, then runs Check, then rechecks every expiry. Support for MaxAge is
+	// optional, see RecentDeletionStore. Under the account lock, compare a
+	// non-nil ExpectedEmailConfirmationRequired with whether Link is non-nil and
+	// the address is verified. On mismatch, roll back the transaction and return
+	// ErrConflict before taking either path. With a link and a verified address
+	// it replaces only the deletion link of this account and returns true.
+	// Otherwise explicit proof disables access, invalidates flows, revokes all
+	// sessions and keys and records one pending request. All of it is one
+	// transaction. Failed factor attempts still count.
 	RequestDeletion(context.Context, Credential, [32]byte, Clock, DeletionIntent) (confirm bool, err error)
 	// DeletionState reports whether the active account has a verified address
 	// and whether a live link waits for confirmation.
@@ -293,6 +302,25 @@ type DeletionStore interface {
 	// address. It is empty for an unverified address or a completed request.
 	CompleteDeletion(context.Context, uuid.UUID, time.Time) (recipient string, err error)
 }
+
+// RecentDeletionStore is optional. It promises that RequestDeletion handles a
+// positive DeletionIntent.MaxAge. Without it the service refuses a request
+// without explicit proof. Under the account and session locks, apply in order:
+//
+//   - Return ErrUnauthorized for an expired or revoked session.
+//   - Return ErrInvalid if a password is stored, even with password login
+//     disabled, or if FirstFactors leaves a usable passkey or linked issuer.
+//   - Return ErrFreshAuthenticationRequired unless this session has a full
+//     sign-in no older than MaxAge, including every required factor.
+//   - Run Check, read Clock again and repeat the session and sign-in checks.
+//   - Compare ExpectedEmailConfirmationRequired and return ErrConflict on mismatch.
+//   - Return ErrInvalid without a Link or a verified address.
+//
+// Then save the link and return true. Never disable the account on this path.
+// A wrapper that embeds DeletionStore does not inherit the marker. Implement it
+// only after forwarding the whole intent and adding any further issuers that
+// the app accepts for sign-in to FirstFactors.
+type RecentDeletionStore interface{ SupportsRecentDeletion() }
 
 // CeremonyAccess binds signed-in starts to the admitted session. Save
 // authorization with the ceremony and require its binding again at finish.
