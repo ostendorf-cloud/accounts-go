@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.10.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.9.0...v0.10.0) (2027-01-02)
+
+### Features
+
+- request account deletion by email after a recent sign-in ([#57](https://github.com/ostendorf-cloud/accounts-go/pull/57))
+- require selected passkeys after email sign-in ([#56](https://github.com/ostendorf-cloud/accounts-go/pull/56))
+- **mailrender:** render branded HTML and plain text email together ([#53](https://github.com/ostendorf-cloud/accounts-go/pull/53))
+
 ## [v0.9.0](https://github.com/ostendorf-cloud/accounts-go/compare/v0.8.0...v0.9.0) (2026-12-31)
 
 ### Breaking Changes
