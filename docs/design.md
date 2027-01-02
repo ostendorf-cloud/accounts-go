@@ -309,7 +309,8 @@ even for the session you keep.
    In redirect mode the callback returns 303 and the result POST returns
    202 with the challenge. Send it in CredentialProof.Challenge
    or JSON `challenge` in the same session before five minutes elapse
-   from the start. Deletion always needs its own proof.
+   from the start. Deletion needs its own proof, except for the emailed link
+   described under [Delete with a recent sign-in](#delete-with-a-recent-sign-in).
 4. If enrolled, add a fresh code in CredentialProof.Factor or JSON
    `totp_code` or `recovery_code`. You can omit it when the existing
    passkey verified the user at enrollment and assertion.
@@ -971,7 +972,9 @@ a bounded queue and admission policy.
    runs again. Only 200 sets cookies. A new account has a verified address
    and no password. A completed return visit triggers a sign-in notice.
 
-Email links grant no separate proof for credential changes or deletion.
+Email links grant no separate proof for credential changes or deletion. They
+count as a full sign-in. An account that has no other credential can use it to
+[request a deletion link](#delete-with-a-recent-sign-in).
 For custom storage, implement EmailSignInStore. Lock the owner before the
 proof. Order replacements by request time and UUIDv7. Keep the latest
 marker through consumption and delivery failure. Prune expired rows on
@@ -1195,7 +1198,8 @@ Recheck access in sensitive writes and coordinate app cleanup with in-flight wor
    both cookies and X-CSRF-Token. The existing provider callback uses its
    own browser proof. A key, sign-in challenge or app assertion cannot
    authorize deletion.
-3. Choose one first factor. For a password, set DeletionProof.Password
+3. Choose one first factor. An account that has none follows
+   [Delete with a recent sign-in](#delete-with-a-recent-sign-in). For a password, set DeletionProof.Password
    or send `current_password`. For a passkey, call BeginDeletionPasskey
    and FinishDeletionPasskey. In a browser, POST to `/passkeys/begin`
    under the deletion path. Pass publicKey to navigator.credentials.get
@@ -1229,12 +1233,14 @@ Recheck access in sensitive writes and coordinate app cleanup with in-flight wor
 The link applies when WithMail is on and the stored address was confirmed
 through this library. An Apple relay address counts once it is confirmed.
 The claim of a provider alone does not count, so an account that only uses a
-provider takes the immediate path until its address is confirmed.
+provider takes the immediate path until its address is confirmed. That path
+always needs explicit proof from steps 3 to 5 above.
 
 1. GET the deletion path or call AccountDeletion before you show the form.
    If `email_confirmation_required` is false, say on the page that the
-   account is disabled as soon as the person submits. If `pending` is true,
-   offer to withdraw.
+   account is disabled as soon as the person submits. An account without a
+   confirmation method cannot be deleted in that state. Ask the person to
+   confirm the address first. If `pending` is true, offer to withdraw.
 2. Render Message.Purpose DeletionConfirmation in Send. Build the link from a
    fixed HTTPS app origin and put the token in a fragment, as for
    [account mail](#account-mail). Never log the token.
@@ -1250,7 +1256,7 @@ provider takes the immediate path until its address is confirmed.
    CSRF proof, or call WithdrawAccountDeletion. It needs no fresh proof and
    returns 204 also without a link.
 
-A link lasts 30 minutes and works once. A new request with fresh proof
+A link lasts 30 minutes and works once. A new accepted request
 replaces it. A password change or reset, a changed address and a new
 confirmation of the address end it. Logout does not. If your app changes the
 address outside the library, clear email_verified_at and delete the rows of
@@ -1261,10 +1267,58 @@ A full mail queue returns 429, and a failed send removes the link. The
 account stays usable in both cases and is never deleted without the link.
 Preview and confirmation charge `deletion` in Config.Allow. Limit it by client.
 
+### Delete with a recent sign-in
+
+A person who signs in only by email link or through an identity provider of
+their organization may have nothing to prove again. They can request the
+emailed link with the sign-in of the current session. Only the link can then
+disable the account.
+
+1. Offer this if the account has no password, no usable passkey and no linked
+   provider that is set up for sign-in here. A stored password counts even if
+   DisablePasswordLogin is on. A passkey does not count while WithPasskeys is off.
+   An identity from SignInVerifiedIdentity does not count unless WithOIDC
+   accepts its issuer.
+2. Call DeleteAccount with `DeletionProof{}` or POST `{}` to the deletion path.
+   You can add `expected_email_confirmation_required`, but no other field. Keep
+   the session, Origin and CSRF proof. The answer is DeletionPending, or 202
+   with `confirmation_pending`. Both cookies and all sessions stay valid.
+3. On ErrFreshAuthenticationRequired, or 403 with the code
+   `fresh_authentication_required`, ask the person to sign in again and repeat
+   the request. The full sign-in of this session, with every required factor,
+   must be at most Config.FreshAuthMaxAge old. The default is ten minutes. A
+   change to the authenticator also ends this interval.
+
+| Answer | Reason |
+| --- | --- |
+| 400 `invalid` | The account has another credential, mail is off, the address is unconfirmed or the store lacks support. |
+| 401 `unauthorized` | The session has ended. |
+| 403 `fresh_authentication_required` | The sign-in is too old or its record is missing. |
+| 409 `conflict` | The expected email confirmation differs from the actual one. |
+| 409 `deletion_refused` | DeletionConfig.Check refused. |
+| 429 `limited` | Config.Allow refused the address key or the mail queue is full. |
+
+None of these answers disables the account or changes an existing link, except
+that a full mail queue also drops the link it would have replaced.
+
+NewPostgres supports this. Upgrade every replica before clients send `{}`.
+Older handlers answer 400. A custom store opts in with RecentDeletionStore
+once its RequestDeletion handles DeletionIntent.MaxAge. Without it the service
+answers ErrInvalid. Check under the account and session locks, in the order
+listed in [store.go](../store.go), and repeat the session and sign-in checks
+after DeletionConfig.Check. Build DeletionIntent with keyed fields. Password,
+Challenge and MaxAge exclude each other. A nil Challenge no longer stands for a
+password, so read the Password field and refuse an intent without any proof.
+
+A wrapper around the store does not opt in by embedding DeletionStore. Add
+SupportsRecentDeletion only after it forwards the whole intent. If your app
+accepts sign-ins from further issuers that can also confirm a deletion, add
+them to DeletionIntent.FirstFactors first. Otherwise those accounts skip their proof.
+
 ### Check the deletion path before submitting
 
 If GET returns `"email_confirmation_required": false`, include
-`"expected_email_confirmation_required": false` alongside the proof in POST.
+`"expected_email_confirmation_required": false` alongside the explicit proof in POST.
 Copy `true` the same way. If you omit the field, the server uses its mail
 settings and the current verification state of the address.
 

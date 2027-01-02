@@ -133,7 +133,9 @@ request "$current"
 Without `ACCOUNTS_SMTP_HOST`, the 202 has the status `accepted`. It clears
 both cookies and ends all sessions and API key access. The read returns 401.
 With mail and a confirmed address, the status is `confirmation_pending` and
-the account works until the person confirms through the emailed link. Once cleanup finishes, signup with the same address
+the account works until the person confirms through the emailed link. People
+without a password, usable passkey or usable linked provider can request that
+link with `{}` after a recent sign-in. Once cleanup finishes, signup with the same address
 returns a new UUID. See [account deletion](docs/design.md#account-deletion)
 for the link, refusals, required factors, provider callbacks and retries.
 
