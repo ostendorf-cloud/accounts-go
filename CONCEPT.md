@@ -73,7 +73,10 @@ Operators can confirm deletion without email under the same policy.
 Users can request deletion after fresh authentication.
 With mail and a confirmed address, the person also confirms through a link
 that lasts 30 minutes. Until then the account works and the person can
-withdraw. Without either, deletion takes effect at once. The app can refuse
+withdraw. Without either, deletion takes effect at once, but only after the
+person proved a password, passkey or linked provider for this request. A
+person who has none of these can ask for the link with a recent full sign-in.
+That sign-in alone never disables the account. The app can refuse
 with a reason before anything is disabled. Acceptance revokes every session and API key. The app retries cleanup by UUID.
 Once cleanup succeeds, the library erases the account and releases its email,
 passkeys and linked identities, and a last email tells the person. Only the UUID and lifecycle timestamps remain.

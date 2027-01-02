@@ -359,7 +359,8 @@ die Frist auch für die verbleibende Sitzung.
    Übergib die Challenge vor Ablauf
    von fünf Minuten ab Beginn in derselben Sitzung als
    CredentialProof.Challenge oder `challenge`. Zum Löschen brauchst du
-   immer einen eigenen Nachweis.
+   einen eigenen Nachweis. Eine Ausnahme ist der Link per E-Mail unter
+   [Nach kürzlicher Anmeldung löschen](#nach-kürzlicher-anmeldung-löschen).
 4. Ergänze bei aktivem Authenticator einen frischen Code in
    CredentialProof.Factor oder als `totp_code` oder `recovery_code`.
    Der Code entfällt, wenn der vorhandene Passkey dich bei der Einrichtung
@@ -939,7 +940,8 @@ wer sich anmelden darf, und übernimmt Warteschlange und Versand.
    erhältst du nach Abschluss eine Nachricht.
 
 Für Änderungen an Zugangsdaten und zum Löschen gilt der Link als Anmeldung
-ohne eigenen weiteren Nachweis. Implementiere bei eigener Speicherung
+ohne eigenen weiteren Nachweis. Hat das Konto keine anderen Zugangsdaten, kannst
+du damit [einen Löschlink anfordern](#nach-kürzlicher-anmeldung-löschen). Implementiere bei eigener Speicherung
 EmailSignInStore. Sperre zuerst das Konto und dann den Nachweis. Ordne
 Anfragen nach Zeitpunkt und UUIDv7. Behalte den jüngsten Stand auch nach
 dem Einlösen und bei Versandfehlern. Entferne abgelaufene Einträge bei der
@@ -1196,7 +1198,9 @@ dem Aufräumen auf laufende Schreibzugriffe.
    den exakten Origin, beide Cookies und X-CSRF-Token. Beim Rückruf des
    Anbieters gilt dessen eigener Browsernachweis. API-Schlüssel, Nachweise
    aus der Anmeldung und Zusicherungen der App reichen nicht aus.
-3. Setze für ein Passwort DeletionProof.Password oder sende
+3. Hat das Konto weder Passwort noch Passkey oder Anbieter, gehe wie unter
+   [Nach kürzlicher Anmeldung löschen](#nach-kürzlicher-anmeldung-löschen) vor.
+   Setze für ein Passwort DeletionProof.Password oder sende
    `current_password`. Für einen Passkey verwendest du BeginDeletionPasskey
    und FinishDeletionPasskey. Rufe im Browser unter dem Löschpfad
    `/passkeys/begin` per POST auf und übergib publicKey an
@@ -1235,11 +1239,14 @@ Den Link gibt es, wenn WithMail eingerichtet ist und die gespeicherte Adresse
 über diese Bibliothek bestätigt wurde. Das gilt auch für eine Relay-Adresse
 von Apple. Die Angabe eines Anbieters reicht nicht aus. Wer sich nur über
 einen Anbieter anmeldet und die Adresse nie bestätigt hat, löscht das Konto
-deshalb sofort.
+deshalb sofort. Dafür ist immer ein eigener Nachweis aus den Schritten 3 bis 5
+nötig.
 
 1. Frage den Löschpfad per GET ab oder rufe AccountDeletion auf, bevor du das
    Formular zeigst. Ist `email_confirmation_required` false, weise darauf hin,
-   dass das Konto mit dem Absenden gesperrt wird. Ist `pending` true, biete an,
+   dass das Konto mit dem Absenden gesperrt wird. Hat das Konto keine
+   Zugangsdaten für einen Nachweis, lässt es sich so nicht löschen. Bitte die
+   Person dann, zuerst ihre Adresse zu bestätigen. Ist `pending` true, biete an,
    die Löschung zurückzuziehen.
 2. Schreibe in Send die Nachricht für den Zweck DeletionConfirmation. Baue den
    Link aus einer festen HTTPS-Origin der App und hänge das Token als Fragment
@@ -1258,8 +1265,8 @@ deshalb sofort.
    den Löschpfad oder rufst WithdrawAccountDeletion auf. Ein frischer Nachweis
    ist nicht nötig. Auch ohne offenen Link kommt 204 zurück.
 
-Der Link gilt 30 Minuten und nur einmal. Eine neue Anfrage mit frischem
-Nachweis ersetzt ihn. Er wird auch ungültig, wenn sich das Passwort oder die
+Der Link gilt 30 Minuten und nur einmal. Eine neue angenommene Anfrage
+ersetzt ihn. Er wird auch ungültig, wenn sich das Passwort oder die
 Adresse ändert oder die Adresse neu bestätigt wird. Nach dem Abmelden gilt er
 weiter. Wenn deine App die Adresse außerhalb der Bibliothek ändert, leere in
 derselben Transaktion email_verified_at und lösche die Zeilen des Kontos in
@@ -1270,10 +1277,63 @@ Versand, entfernt er den Link. In beiden Fällen bleibt das Konto nutzbar.
 Vorschau und Bestätigung prüfen Config.Allow mit dem Schlüssel `deletion`.
 Begrenze ihn pro Client.
 
+### Nach kürzlicher Anmeldung löschen
+
+Wer sich nur per E-Mail-Link oder über den Anbieter seiner Organisation
+anmeldet, kann womöglich nichts erneut nachweisen. Dann reicht die Anmeldung der
+aktuellen Sitzung, um den Löschlink anzufordern. Gesperrt wird das Konto erst
+über diesen Link.
+
+1. Biete diesen Weg an, wenn das Konto kein Passwort, keinen nutzbaren Passkey
+   und keinen verknüpften Anbieter hat, der hier für die Anmeldung eingerichtet
+   ist. Ein gespeichertes Passwort zählt auch bei aktivem DisablePasswordLogin.
+   Ohne WithPasskeys zählt ein Passkey nicht. Eine Identität aus
+   SignInVerifiedIdentity zählt nur, wenn WithOIDC ihren Issuer akzeptiert.
+2. Rufe DeleteAccount mit `DeletionProof{}` auf oder sende `{}` per POST an den
+   Löschpfad. Zusätzlich erlaubt ist nur `expected_email_confirmation_required`.
+   Sitzung, Origin und CSRF-Nachweis brauchst du weiterhin. Du erhältst
+   DeletionPending oder 202 mit `confirmation_pending`. Beide Cookies und alle
+   Sitzungen bleiben gültig.
+3. Bei ErrFreshAuthenticationRequired oder 403 mit dem Code
+   `fresh_authentication_required` bittest du die Person, sich neu anzumelden,
+   und wiederholst die Anfrage. Die vollständige Anmeldung dieser Sitzung samt
+   allen nötigen Faktoren darf höchstens so alt sein wie Config.FreshAuthMaxAge,
+   standardmäßig zehn Minuten. Auch eine Änderung am Authenticator beendet
+   diese Frist.
+
+| Antwort | Grund |
+| --- | --- |
+| 400 `invalid` | Das Konto hat andere Zugangsdaten, der Versand ist aus, die Adresse ist unbestätigt oder der Speicher unterstützt den Weg nicht. |
+| 401 `unauthorized` | Die Sitzung ist beendet. |
+| 403 `fresh_authentication_required` | Die Anmeldung ist zu alt oder ihr Eintrag fehlt. |
+| 409 `conflict` | Die erwartete Bestätigung per E-Mail weicht vom tatsächlichen Wert ab. |
+| 409 `deletion_refused` | DeletionConfig.Check hat abgelehnt. |
+| 429 `limited` | Config.Allow hat den Schlüssel der Adresse abgelehnt oder alle Versandplätze sind belegt. |
+
+Keine dieser Antworten sperrt das Konto. Ein vorhandener Link bleibt gültig,
+außer wenn alle Versandplätze belegt sind. Dann entfällt auch der Link, den der
+neue ersetzen sollte.
+
+NewPostgres unterstützt diesen Weg. Aktualisiere alle Replikate, bevor Clients
+`{}` senden. Ältere Versionen antworten mit 400. Ein eigener Speicher meldet ihn mit
+RecentDeletionStore an, sobald RequestDeletion den Wert DeletionIntent.MaxAge
+verarbeitet. Sonst antwortet der Dienst mit ErrInvalid. Prüfe bei gesperrter
+Konto- und Sitzungszeile in der Reihenfolge aus [store.go](../../store.go).
+Wiederhole die Prüfung von Sitzung und Anmeldung nach DeletionConfig.Check.
+Schreibe DeletionIntent mit Feldnamen. Password, Challenge und MaxAge schließen
+einander aus. Challenge mit dem Wert nil steht nicht mehr für ein Passwort. Lies
+dafür das Feld Password und lehne eine Anfrage ohne Nachweis ab.
+
+Bettet ein Wrapper DeletionStore ein, ist er damit noch nicht angemeldet.
+Ergänze SupportsRecentDeletion erst, wenn er alle Felder weitergibt. Akzeptiert
+deine App Anmeldungen weiterer Issuer, die auch eine Löschung bestätigen können,
+ergänze diese zuerst in DeletionIntent.FirstFactors. Sonst entfällt für solche
+Konten der eigene Nachweis.
+
 ### Löschablauf vor dem Absenden prüfen
 
 Liefert GET `"email_confirmation_required": false`, sende im POST neben dem
-Nachweis auch `"expected_email_confirmation_required": false`. Übernimm
+eigenen Nachweis auch `"expected_email_confirmation_required": false`. Übernimm
 `true` genauso. Ohne das Feld entscheidet der Server anhand seiner
 Maileinstellungen und des aktuellen Bestätigungsstands der Adresse.
 

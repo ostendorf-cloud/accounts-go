@@ -1523,6 +1523,90 @@ func TestDeletionLinkHTTP(t *testing.T) {
 	call(s, "POST", path, prefix+"false}", 202, `{"status":"accepted"}`)
 }
 
+func TestRecentDeletionBodyHTTP(t *testing.T) {
+	t.Parallel()
+	b := new(mailbox)
+	stub, g := newDeletionStub(nil)
+	s := stubService(t, recentStub{stub}, b)
+	const path = "/v1/accounts/current/deletion"
+	const expected = `"expected_email_confirmation_required"`
+	origin, csrf := appOrigin, g.CSRF
+	refuse := func(body string, status int, want string) {
+		t.Helper()
+		deletionRequest(t, s, g, origin, csrf, "POST", path, body, status, want)
+		if len(*stub.intents) != 0 || len(b.messages) != 0 {
+			t.Fatal("effects of a rejected body", body)
+		}
+	}
+	for _, body := range []string{
+		``, `null`, `[]`, `"text"`, `{`, `{} {}`, `{"unknown":true}`,
+		`{"totp_code":"123456"}`, `{"recovery_code":"abcde-23456"}`, `{"totp_code":"123456",` + expected + `:true}`,
+		`{"totp_code":"123456","recovery_code":"abcde-23456"}`,
+		`{"current_password":"synthetic example","challenge":"` + session.New() + `"}`,
+		`{"current_password":""}`, `{"challenge":""}`, `{"totp_code":""}`, `{"recovery_code":""}`,
+		`{"current_password":null}`, `{"challenge":false}`, `{"totp_code":123456}`, `{"recovery_code":[]}`,
+		`{` + expected + `:null}`, `{` + expected + `:"true"}`, `{` + expected + `:1}`, `{` + expected + `:true,` + expected + `:true}`,
+	} {
+		refuse(body, 400, `"code":"invalid"`)
+	}
+	origin = "https://other.example.org"
+	refuse(`{}`, 403, `"code":"forbidden"`)
+	origin, csrf = appOrigin, session.New()
+	refuse(`{}`, 403, `"code":"forbidden"`)
+	csrf = g.CSRF
+	for body, want := range map[string]*bool{`{}`: nil, `{` + expected + `:true}`: new(true), `{` + expected + `:false}`: new(false)} {
+		*stub.intents = nil
+		deletionRequest(t, s, g, origin, csrf, "POST", path, body, 202, `{"status":"confirmation_pending"}`)
+		b.take(t, DeletionConfirmation, g.Account.Email)
+		if got := (*stub.intents)[0].ExpectedEmailConfirmationRequired; !reflect.DeepEqual(got, want) {
+			t.Fatal("expectation", body)
+		}
+	}
+}
+
+func TestRecentDeletionHTTP(t *testing.T) {
+	t.Parallel()
+	const path = "/v1/accounts/current/deletion"
+	const agreed = `{"expected_email_confirmation_required":true}`
+	for _, organization := range []bool{false, true} {
+		t.Run("organization="+strconv.FormatBool(organization), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s, pool, g, b := recentSetup(t, organization, nil)
+			post := func(s *Service, body string, status int, want string) {
+				t.Helper()
+				deletionRequest(t, s, g, appOrigin, g.CSRF, "POST", path, body, status, want)
+				if status != 202 && len(b.messages) != 0 {
+					t.Fatal("mail after refusal")
+				}
+			}
+			post(s, `{"expected_email_confirmation_required":false}`, 409, `"code":"conflict"`)
+			post(silent(s), agreed, 409, `"code":"conflict"`)
+			post(silent(s), `{}`, 400, `"code":"invalid"`)
+			now := s.cfg.Clock.(*clock)
+			start := now.now
+			now.now = start.Add(10*time.Minute + time.Microsecond)
+			post(s, `{}`, 403, `"code":"fresh_authentication_required"`)
+			now.now = g.ExpiresAt
+			post(s, `{}`, 401, `"code":"unauthorized"`)
+			now.now = start
+			checkDeletionState(t, s, g, true, false)
+			var link Message
+			for _, body := range []string{`{}`, agreed} {
+				post(s, body, 202, `{"status":"confirmation_pending"}`)
+				link = b.take(t, DeletionConfirmation, factorEmail)
+				checkUntouched(t, s, pool, g)
+			}
+			deletionRequest(t, s, g, appOrigin, g.CSRF, "DELETE", path, "", 204, "")
+			expectError(t, s.ConfirmAccountDeletion(ctx, link.Token), ErrInvalid)
+			post(s, `{}`, 202, `{"status":"confirmation_pending"}`)
+			link = b.take(t, DeletionConfirmation, factorEmail)
+			deletionRequest(t, s, Grant{}, appOrigin, g.CSRF, "POST", "/v1/account-deletions/confirm", `{"token":"`+link.Token+`"}`, 202, `{"status":"accepted"}`)
+			post(s, `{}`, 401, `"code":"unauthorized"`)
+		})
+	}
+}
+
 type methodStore struct {
 	Store
 	hash     [32]byte

@@ -204,9 +204,12 @@ func (p postgresStore) ChallengeCredential(ctx context.Context, h [32]byte) (Cre
 type factorAttempt struct {
 	acceptsImport func(string, string) bool
 	policy        SignInPolicy
-	// Both are set only for a deletion request.
-	check     func(context.Context, pgx.Tx) error
-	settle    func(*db.Queries, time.Time) error
+	// check and settle are set only for a deletion request.
+	check  func(context.Context, pgx.Tx) error
+	settle func(*db.Queries, time.Time) error
+	// A positive maxAge replaces explicit deletion proof with a recent sign-in.
+	maxAge    time.Duration
+	factors   FirstFactors
 	deadline  time.Time
 	challenge *[32]byte
 	session   *Session
@@ -247,7 +250,23 @@ func (p postgresStore) attempt(ctx context.Context, c Credential, h [32]byte, cl
 			if !live(now) {
 				return ErrUnauthorized
 			}
+			if a.maxAge > 0 {
+				if err := requireRecentSignIn(ctx, q, c.ID, s.ID, now, a.maxAge); err != nil {
+					return err
+				}
+			}
 			return a.settle(q, now)
+		}
+		// checkDeletionProof takes a nil challenge for a verified password.
+		if a.settle != nil && a.maxAge > 0 {
+			now := clock.Now().UTC()
+			if !live(now) {
+				return ErrUnauthorized
+			}
+			if err := recentDeletion(ctx, q, c, s.ID, now, a); err != nil {
+				return err
+			}
+			return settle()
 		}
 		if a.settle != nil {
 			proof, err := checkDeletionProof(ctx, q, c, s, a.challenge)
@@ -541,10 +560,41 @@ func (p postgresStore) UseAPIKey(ctx context.Context, a Account, k APIKey, diges
 	return err
 }
 
+var _ RecentDeletionStore = postgresStore{}
+
+func (postgresStore) SupportsRecentDeletion() {}
+
+func (v DeletionIntent) valid() bool {
+	proofs := 0
+	for _, supplied := range []bool{v.Password, v.Challenge != nil, v.MaxAge > 0} {
+		if supplied {
+			proofs++
+		}
+	}
+	return proofs == 1 && v.MaxAge >= 0 && (v.MaxAge == 0 || v.Factor == nil)
+}
+
+// recentDeletion admits only accounts that cannot supply explicit proof.
+func recentDeletion(ctx context.Context, q *db.Queries, c Credential, sid uuid.UUID, now time.Time, a factorAttempt) error {
+	f := a.factors
+	f.EmailSignIn = false
+	state, err := available(ctx, q, c.ID, c.PasswordHash, f, now)
+	if err != nil {
+		return err
+	}
+	if state.PasswordSet || state.Remains(false) {
+		return ErrInvalid
+	}
+	return requireRecentSignIn(ctx, q, c.ID, sid, now, a.maxAge)
+}
+
 func (p postgresStore) RequestDeletion(ctx context.Context, c Credential, h [32]byte, clock Clock, v DeletionIntent) (bool, error) {
+	if !v.valid() {
+		return false, ErrInvalid
+	}
 	confirm := false
 	err := p.attempt(ctx, c, h, clock, factorAttempt{
-		challenge: v.Challenge, verify: v.Factor,
+		challenge: v.Challenge, verify: v.Factor, maxAge: v.MaxAge, factors: v.FirstFactors,
 		check: func(ctx context.Context, tx pgx.Tx) error { return v.Check(ctx, tx, c.ID) },
 		settle: func(q *db.Queries, now time.Time) error {
 			a, err := q.MailAddress(ctx, c.ID)
@@ -556,6 +606,10 @@ func (p postgresStore) RequestDeletion(ctx context.Context, c Credential, h [32]
 				return ErrConflict
 			}
 			if !required {
+				// Only the emailed link may disable an account without explicit proof.
+				if v.MaxAge > 0 {
+					return ErrInvalid
+				}
 				return disableAccount(ctx, q, c.ID, now)
 			}
 			if v.Link.Purpose != DeletionConfirmation || !now.Before(v.Link.ExpiresAt) {

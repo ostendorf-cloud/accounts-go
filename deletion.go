@@ -107,7 +107,8 @@ type DeletionRequest struct {
 }
 
 // DeletionProof carries either a password or a deletion challenge and
-// the second factor required by the account's sign-in policy.
+// the second factor required by the account's sign-in policy. Its zero value
+// relies on the recent full sign-in. See Service.DeleteAccount for who may use it.
 type DeletionProof struct {
 	Password, Challenge string `json:"-"`
 	Factor              Proof
@@ -126,12 +127,18 @@ type DeletionChallenge struct {
 func (DeletionChallenge) Error() string    { return "deletion confirmation required" }
 func (DeletionChallenge) GoString() string { return "[deletion challenge]" }
 
-// DeleteAccount requests deletion of the current account with fresh proof. With
-// mail and a verified address it queues a link and returns DeletionPending.
-// ConfirmAccountDeletion then disables the account. Otherwise it disables the
-// account, revokes all sessions and keys and returns DeletionAccepted. Cleanup
-// runs separately. ErrLimited also reports a full mail queue. The account then
-// stays usable and the caller can retry.
+// DeleteAccount requests deletion of the current account. With mail and a
+// verified address it queues a link and returns DeletionPending.
+// ConfirmAccountDeletion then disables the account. Otherwise explicit proof
+// disables the account, revokes all sessions and keys and returns
+// DeletionAccepted. Cleanup runs separately. ErrLimited also reports a full mail
+// queue. The account then stays usable and the caller can retry.
+//
+// A zero proof serves accounts without a password, usable passkey or usable
+// linked provider. It needs a RecentDeletionStore, mail and a verified address,
+// and never returns DeletionAccepted. ErrFreshAuthenticationRequired means that
+// the full sign-in of this session is older than Config.FreshAuthMaxAge. Sign in
+// again. ErrInvalid means that this path is closed to the account.
 func (s *Service) DeleteAccount(ctx context.Context, token, csrf string, p DeletionProof) (DeletionOutcome, error) {
 	return s.deleteAccount(ctx, token, csrf, p, nil)
 }
@@ -148,12 +155,20 @@ func (s *Service) deleteAccount(ctx context.Context, token, csrf string, p Delet
 	if err != nil {
 		return "", err
 	}
-	if a.MaxAge != 0 {
-		return "", ErrInvalid
-	}
 	intent := DeletionIntent{
-		Challenge: a.Challenge, Factor: a.Factor, Check: s.deletion.check,
+		Password: a.Password, Challenge: a.Challenge, Factor: a.Factor, Check: s.deletion.check,
 		ExpectedEmailConfirmationRequired: expected,
+	}
+	recent := a.MaxAge != 0
+	if recent {
+		if _, ok := s.deletion.DeletionStore.(RecentDeletionStore); !ok {
+			return "", ErrInvalid
+		}
+		if !s.cfg.Allow(ctx, c.EmailKey) {
+			return "", ErrLimited
+		}
+		intent.MaxAge, intent.FirstFactors = a.MaxAge, s.firstFactors()
+		intent.FirstFactors.EmailSignIn = false
 	}
 	var msg Message
 	if s.notices != nil {
@@ -167,6 +182,9 @@ func (s *Service) deleteAccount(ctx context.Context, token, csrf string, p Delet
 		return "", factorError(err)
 	}
 	if !confirm {
+		if recent {
+			return "", ErrInvalid
+		}
 		return DeletionAccepted, nil
 	}
 	if err := s.submitLink(ctx, msg, intent.Link.Digest, s.notices.ForgetMail); err != nil {
